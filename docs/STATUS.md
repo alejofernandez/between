@@ -17,9 +17,8 @@ M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [W
 
 ## Next steps
 
-1. Review the browser investigation limitations and recommended M0 direction in ADR 0003.
-2. Drill and assign [US-001](stories/US-001.md), the Rust project and local verification scaffold.
-3. Retain the browser investigation limitations in the M0 implementation and verification plan.
+1. Assign [US-001](stories/US-001.md), the Rust project and local verification scaffold. Its brief is drilled and uses the available Rust 1.85 toolchain.
+2. Retain the browser investigation limitations in the M0 implementation and verification plan.
 
 ## Open technical decisions
 

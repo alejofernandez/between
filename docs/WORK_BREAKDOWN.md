@@ -25,7 +25,7 @@ Goal: establish the local authentication, authorization, and browser isolation m
 | ID | Story | Dependencies | Status | Assignee |
 | --- | --- | --- | --- | --- |
 | [SPIKE-001](stories/SPIKE-001.md) | Investigate browser isolation and message channel | Documentation baseline | `landed` | Implementer (Codex), Lead recovery and evidence review |
-| [US-001](stories/US-001.md) | Establish Rust project and local verification | SPIKE-001 | `planned` | Unassigned |
+| [US-001](stories/US-001.md) | Establish Rust project and local verification | SPIKE-001 | `drilled` | Unassigned |
 | [US-002](stories/US-002.md) | Implement session lifecycle and authorization core | US-001 | `planned` | Unassigned |
 | [US-003](stories/US-003.md) | Implement standalone CLI and authenticated loopback transport | US-002 | `planned` | Unassigned |
 | [US-004](stories/US-004.md) | Implement trusted host and sandboxed synthetic viewer | SPIKE-001, US-003 | `planned` | Unassigned |
