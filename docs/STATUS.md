@@ -19,7 +19,7 @@ M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [W
 
 ## Next steps
 
-1. Drill and assign [US-002](stories/US-002.md) against the integrated scaffold.
+1. Assign [US-002](stories/US-002.md), the session lifecycle and authorization core. Its brief is drilled against the integrated Rust scaffold.
 2. Retain the browser investigation limitations in the M0 implementation and verification plan.
 
 ## Open technical decisions
