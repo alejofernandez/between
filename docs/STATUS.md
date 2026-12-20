@@ -5,7 +5,7 @@
 - Git repository initialized locally on `main` with the initial documentation baseline.
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
-- The isolated browser investigation fixture is integrated. No production application code or verified production security properties exist yet.
+- The isolated browser investigation fixture and dependency-free Rust CLI scaffold are integrated. The executable supports help and version. No session, browser viewer, repository access, or verified production security properties exist yet.
 
 ## Active milestone
 
@@ -13,11 +13,13 @@ M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [W
 
 ## In progress
 
-[SPIKE-001](stories/SPIKE-001.md) is complete as an investigation with limitations. Its fixture landed at `eb4f4c7`, and the saved evidence contains 141 observations across Chromium, Firefox, and WebKit. The Lead reviewed the recorded results and source. An independent browser rerun was blocked by automated approval review and was not repeated. [ADR 0003](adr/0003-browser-isolation-spike.md) records the findings and M0 recommendation. No story is currently assigned.
+[SPIKE-001](stories/SPIKE-001.md) is complete as an investigation with limitations. Its fixture landed at `eb4f4c7`, and the saved evidence contains 141 observations across Chromium, Firefox, and WebKit. The Lead reviewed the recorded results and source. An independent browser rerun was blocked by automated approval review and was not repeated. [ADR 0003](adr/0003-browser-isolation-spike.md) records the findings and M0 recommendation.
+
+[US-001](stories/US-001.md) landed at `2e99964` after independent Lead review. The dependency-free Rust package builds, all five CLI integration tests pass, and the local verification script passes all four stages from the worktree and integrated `main`. No active work is assigned.
 
 ## Next steps
 
-1. Assign [US-001](stories/US-001.md), the Rust project and local verification scaffold. Its brief is drilled and uses the available Rust 1.85 toolchain.
+1. Drill and assign [US-002](stories/US-002.md) against the integrated scaffold.
 2. Retain the browser investigation limitations in the M0 implementation and verification plan.
 
 ## Open technical decisions
