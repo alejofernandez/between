@@ -1,0 +1,65 @@
+use std::process::{Command, Output};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_between"))
+        .args(args)
+        .output()
+        .expect("run Between executable")
+}
+
+#[test]
+fn help_describes_the_available_options() {
+    let output = run(&["--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).expect("UTF-8 help");
+    assert!(help.contains("Usage:"));
+    assert!(help.contains("--help"));
+    assert!(help.contains("--version"));
+    assert!(help.contains("viewer is not implemented"));
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn version_matches_package_metadata() {
+    let output = run(&["--version"]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("UTF-8 version"),
+        format!("between {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn unsupported_argument_is_rejected() {
+    let output = run(&["--unsupported"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).expect("UTF-8 diagnostic");
+    assert!(error.contains("unsupported arguments"));
+    assert!(error.contains("--help"));
+}
+
+#[test]
+fn extra_argument_is_rejected() {
+    let output = run(&["--help", "extra"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("unsupported arguments")
+    );
+}
+
+#[test]
+fn without_arguments_reports_that_viewer_is_unavailable() {
+    let output = run(&[]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("viewer is not implemented")
+    );
+}

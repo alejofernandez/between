@@ -2,7 +2,24 @@
 
 Between is a local, security-first tool for understanding code changes. The first product is a standalone CLI that provides a single-use URL to a browser-based diff viewer. The longer-term goal is to expose the same authorized capabilities to other interfaces, including headless tools and MCP Apps.
 
-The project is planned in Rust and will use the MIT license. It is still in the design stage. The security properties in these documents are requirements and proposals, not verified guarantees.
+The initial Rust CLI scaffold is available, with MIT license metadata. The viewer is not implemented yet. The security properties in these documents are requirements and proposals, not verified guarantees.
+
+## Quick start
+
+Install Rust 1.85 or newer with Cargo, rustfmt, and Clippy. The scaffold was tested on macOS with Rust and Cargo 1.85.0, rustfmt 1.8.0, and Clippy 0.1.85. The package uses Rust edition 2024 and has no external dependencies. `Cargo.lock` records the dependency resolution.
+
+From the repository root:
+
+```sh
+cargo build --locked --offline
+./target/debug/between --help
+./target/debug/between --version
+./scripts/verify.sh
+```
+
+The executable currently supports `--help` and `--version`. An invocation without arguments reports that the viewer is unavailable and exits with an error. Unsupported arguments also return an error.
+
+The verification command runs formatting, Clippy, tests, and build in order and reports any failed stage. It can also be run via its absolute path from another working directory. Browser isolation experiments under `experiments/` are separate from Rust verification and are not run by this command.
 
 ## Documentation status
 
