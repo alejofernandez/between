@@ -24,7 +24,7 @@ Goal: establish the local authentication, authorization, and browser isolation m
 
 | ID | Story | Dependencies | Status | Assignee |
 | --- | --- | --- | --- | --- |
-| [SPIKE-001](stories/SPIKE-001.md) | Investigate browser isolation and message channel | Documentation baseline | `drilled` | Unassigned |
+| [SPIKE-001](stories/SPIKE-001.md) | Investigate browser isolation and message channel | Documentation baseline | `landed` | Implementer (Codex), Lead recovery and evidence review |
 | [US-001](stories/US-001.md) | Establish Rust project and local verification | SPIKE-001 | `planned` | Unassigned |
 | [US-002](stories/US-002.md) | Implement session lifecycle and authorization core | US-001 | `planned` | Unassigned |
 | [US-003](stories/US-003.md) | Implement standalone CLI and authenticated loopback transport | US-002 | `planned` | Unassigned |
@@ -33,7 +33,9 @@ Goal: establish the local authentication, authorization, and browser isolation m
 
 ### Assignment record
 
-No active assignments. When assigning work, record the story ID, role, actual agent/model, branch, worktree, base commit, and any dependent review. When work is handed back, record its commit and switch the story to `in-review`. On integration, record the reviewed and landed commits and update the story outcome and [STATUS.md](STATUS.md).
+- **SPIKE-001:** Implementer, Codex sub-agent (GPT-6.2-sol). Branch `spike/m0-browser-isolation`, dedicated worktree `between-spike-001/Code diff tool`, base `f79ec1e`. Experimental fixture recovered and integrated at `eb4f4c7`. The Lead reviewed the saved 141 observations and source text. An independent browser rerun was blocked and not repeated. Outcome and limitations are in [ADR 0003](adr/0003-browser-isolation-spike.md). No active assignments.
+
+When assigning work, record the story ID, role, actual agent/model, branch, worktree, base commit, and any dependent review. When work is handed back, record its commit and switch the story to `in-review`. On integration, record the reviewed and landed commits and update the story outcome and [STATUS.md](STATUS.md).
 
 ## Later milestones
 

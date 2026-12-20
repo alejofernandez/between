@@ -16,7 +16,7 @@
 | Mutable comparisons | Agreed | Stable snapshot with manual refresh within the session's immutable resource scope |
 | UI boundary | Agreed | Sandboxed opaque-origin iframe with strict CSP |
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
-| Host-viewer channel | Proposed | Dedicated `MessageChannel`, pending tests |
+| Host-viewer channel | Proposed with spike evidence | Dedicated `MessageChannel` as M0 candidate; transferable authority and navigation limitations require M0 verification |
 | Git implementation | Open investigation | Compare `git2`, `gix`, and carefully constrained Git CLI use |
 | Frontend | Open investigation | Compare Preact, vanilla TypeScript, Lit, and other small maintained options |
 | OS sandbox | Future | Deferred until after the initial release |
@@ -91,7 +91,7 @@ The leading communication proposal is:
 4. every message is still schema-checked and authorized; and
 5. navigation, session revocation, or shutdown closes the port.
 
-This is not yet a guarantee. Testing must cover iframe replacement and navigation, replayed initialization, port transfer, unrelated windows, protocol confusion, and browser differences. A simpler or different channel may be chosen if evidence shows the proposal is unsafe or incompatible.
+This is not yet a guarantee. [SPIKE-001](adr/0003-browser-isolation-spike.md) recorded positive synthetic channel and opaque-origin isolation results, as well as limitations involving iframe navigation and transferable port authority. Production tests must cover those boundaries. A simpler or different channel may be chosen if evidence shows the proposal is unsafe or incompatible.
 
 The viewer should use a host-independent, typed request and response contract. JSON-RPC is the proposed protocol, with future MCP Apps compatibility as an evaluation criterion. Only the standalone host communicates with the HTTP backend. The browser isolation spike will also evaluate navigation-based data disclosure, which CSP alone may be unable to prevent.
 

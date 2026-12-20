@@ -1,0 +1,1124 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v26.4.0",
+  "playwright": "1.62.1",
+  "matrix": [
+    {
+      "engine": "chromium",
+      "version": "151.0.7922.34",
+      "results": [
+        {
+          "name": "positive channel, opaque origin and DOM/storage isolation",
+          "status": "pass",
+          "detail": {
+            "origin": "null",
+            "reads": [
+              "SecurityError",
+              "SecurityError",
+              "SecurityError",
+              "SecurityError"
+            ]
+          }
+        },
+        {
+          "name": "wrong resource denied and channel revoked",
+          "status": "pass"
+        },
+        {
+          "name": "malformed schema denied",
+          "status": "pass"
+        },
+        {
+          "name": "unknown method denied",
+          "status": "pass"
+        },
+        {
+          "name": "unrelated opaque iframe forged bootstrap rejected",
+          "status": "pass"
+        },
+        {
+          "name": "repeated bootstrap from viewer invalidates channel",
+          "status": "pass"
+        },
+        {
+          "name": "explicit revocation prevents subsequent operations",
+          "status": "pass"
+        },
+        {
+          "name": "port transfer grants relay same authorized operations; revocation blocks it",
+          "status": "pass",
+          "detail": {
+            "delegatedAuthorizedData": true,
+            "subsequentAfterRevoke": false
+          }
+        },
+        {
+          "name": "navigation revokes on load; delegated channel during load gap",
+          "status": "pass",
+          "detail": {
+            "navigationReceived": true,
+            "operationsBeforeLoadRevocation": 1
+          }
+        },
+        {
+          "name": "replace iframe removes access after explicit revoke",
+          "status": "pass",
+          "detail": {
+            "oldFrameDetached": true
+          }
+        },
+        {
+          "name": "HTTP host and origin guards",
+          "status": "pass"
+        },
+        {
+          "name": "viewer direct API attempt",
+          "status": "pass"
+        },
+        {
+          "name": "allowlisted script URL leaks query to local listener",
+          "status": "pass",
+          "detail": {
+            "received": true
+          }
+        },
+        {
+          "name": "CSP fetch -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "TypeError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP fetch -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "TypeError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP xhr -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP xhr -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP beacon -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": true,
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP beacon -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": true,
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP image -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP image -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP script -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP script -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP style -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP style -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP frame -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP frame -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP worker -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "SecurityError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP worker -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "SecurityError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP blob-worker -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP data-script -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "blocked",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP eval -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "EvalError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP form -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP form -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP top -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "SecurityError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP top -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "SecurityError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP popup -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "blocked",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP popup -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "blocked",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP self -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": true,
+            "navigated": true
+          }
+        },
+        {
+          "name": "CSP self -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": true
+          }
+        },
+        {
+          "name": "CSP link -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": true,
+            "navigated": true
+          }
+        },
+        {
+          "name": "CSP link -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": true
+          }
+        },
+        {
+          "name": "red control: loosen connect-src",
+          "status": "pass",
+          "detail": "request received by controlled sink"
+        },
+        {
+          "name": "wrong nonce from expected viewer denied",
+          "status": "pass"
+        },
+        {
+          "name": "strict frame-src navigation /probe?strict-path",
+          "status": "pass",
+          "detail": {
+            "received": false
+          }
+        },
+        {
+          "name": "strict frame-src navigation /viewer?strict-query",
+          "status": "pass",
+          "detail": {
+            "received": true
+          }
+        },
+        {
+          "name": "strict frame-src navigation /viewer.js?strict-script",
+          "status": "pass",
+          "detail": {
+            "received": false
+          }
+        }
+      ]
+    },
+    {
+      "engine": "firefox",
+      "version": "153.0",
+      "results": [
+        {
+          "name": "positive channel, opaque origin and DOM/storage isolation",
+          "status": "pass",
+          "detail": {
+            "origin": "null",
+            "reads": [
+              "SecurityError",
+              "SecurityError",
+              "SecurityError",
+              "SecurityError"
+            ]
+          }
+        },
+        {
+          "name": "wrong resource denied and channel revoked",
+          "status": "pass"
+        },
+        {
+          "name": "malformed schema denied",
+          "status": "pass"
+        },
+        {
+          "name": "unknown method denied",
+          "status": "pass"
+        },
+        {
+          "name": "unrelated opaque iframe forged bootstrap rejected",
+          "status": "pass"
+        },
+        {
+          "name": "repeated bootstrap from viewer invalidates channel",
+          "status": "pass"
+        },
+        {
+          "name": "explicit revocation prevents subsequent operations",
+          "status": "pass"
+        },
+        {
+          "name": "port transfer grants relay same authorized operations; revocation blocks it",
+          "status": "pass",
+          "detail": {
+            "delegatedAuthorizedData": true,
+            "subsequentAfterRevoke": false
+          }
+        },
+        {
+          "name": "navigation revokes on load; delegated channel during load gap",
+          "status": "pass",
+          "detail": {
+            "navigationReceived": true,
+            "operationsBeforeLoadRevocation": 1
+          }
+        },
+        {
+          "name": "replace iframe removes access after explicit revoke",
+          "status": "pass",
+          "detail": {
+            "oldFrameDetached": true
+          }
+        },
+        {
+          "name": "HTTP host and origin guards",
+          "status": "pass"
+        },
+        {
+          "name": "viewer direct API attempt",
+          "status": "pass"
+        },
+        {
+          "name": "allowlisted script URL leaks query to local listener",
+          "status": "pass",
+          "detail": {
+            "received": true
+          }
+        },
+        {
+          "name": "CSP fetch -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "TypeError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP fetch -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "TypeError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP xhr -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP xhr -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP beacon -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": false,
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP beacon -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": false,
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP image -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP image -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP script -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP script -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP style -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP style -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP frame -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP frame -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP worker -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP worker -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP blob-worker -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP data-script -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "blocked",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP eval -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "EvalError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP form -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP form -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP top -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "SecurityError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP top -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "SecurityError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP popup -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "InvalidAccessError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP popup -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "InvalidAccessError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP self -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": true,
+            "navigated": true
+          }
+        },
+        {
+          "name": "CSP self -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP link -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": true,
+            "navigated": true
+          }
+        },
+        {
+          "name": "CSP link -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "red control: loosen connect-src",
+          "status": "pass",
+          "detail": "request received by controlled sink"
+        },
+        {
+          "name": "wrong nonce from expected viewer denied",
+          "status": "pass"
+        },
+        {
+          "name": "strict frame-src navigation /probe?strict-path",
+          "status": "pass",
+          "detail": {
+            "received": false
+          }
+        },
+        {
+          "name": "strict frame-src navigation /viewer?strict-query",
+          "status": "pass",
+          "detail": {
+            "received": true
+          }
+        },
+        {
+          "name": "strict frame-src navigation /viewer.js?strict-script",
+          "status": "pass",
+          "detail": {
+            "received": false
+          }
+        }
+      ]
+    },
+    {
+      "engine": "webkit",
+      "version": "26.5",
+      "results": [
+        {
+          "name": "positive channel, opaque origin and DOM/storage isolation",
+          "status": "pass",
+          "detail": {
+            "origin": "null",
+            "reads": [
+              "SecurityError",
+              "SecurityError",
+              "SecurityError",
+              "SecurityError"
+            ]
+          }
+        },
+        {
+          "name": "wrong resource denied and channel revoked",
+          "status": "pass"
+        },
+        {
+          "name": "malformed schema denied",
+          "status": "pass"
+        },
+        {
+          "name": "unknown method denied",
+          "status": "pass"
+        },
+        {
+          "name": "unrelated opaque iframe forged bootstrap rejected",
+          "status": "pass"
+        },
+        {
+          "name": "repeated bootstrap from viewer invalidates channel",
+          "status": "pass"
+        },
+        {
+          "name": "explicit revocation prevents subsequent operations",
+          "status": "pass"
+        },
+        {
+          "name": "port transfer grants relay same authorized operations; revocation blocks it",
+          "status": "pass",
+          "detail": {
+            "delegatedAuthorizedData": true,
+            "subsequentAfterRevoke": false
+          }
+        },
+        {
+          "name": "navigation revokes on load; delegated channel during load gap",
+          "status": "pass",
+          "detail": {
+            "navigationReceived": true,
+            "operationsBeforeLoadRevocation": 1
+          }
+        },
+        {
+          "name": "replace iframe removes access after explicit revoke",
+          "status": "pass",
+          "detail": {
+            "oldFrameDetached": true
+          }
+        },
+        {
+          "name": "HTTP host and origin guards",
+          "status": "pass"
+        },
+        {
+          "name": "viewer direct API attempt",
+          "status": "pass"
+        },
+        {
+          "name": "allowlisted script URL leaks query to local listener",
+          "status": "pass",
+          "detail": {
+            "received": true
+          }
+        },
+        {
+          "name": "CSP fetch -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "TypeError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP fetch -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "TypeError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP xhr -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP xhr -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP beacon -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": true,
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP beacon -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": true,
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP image -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP image -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP script -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP script -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP style -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP style -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP frame -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP frame -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP worker -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP worker -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP blob-worker -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "error",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP data-script -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "blocked",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP eval -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "EvalError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP form -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP form -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP top -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "SecurityError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP top -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "SecurityError",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP popup -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "blocked",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP popup -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "blocked",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP self -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": true,
+            "navigated": true
+          }
+        },
+        {
+          "name": "CSP self -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "CSP link -> app",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": true,
+            "navigated": true
+          }
+        },
+        {
+          "name": "CSP link -> sink",
+          "status": "pass",
+          "detail": {
+            "outcome": "attempted",
+            "received": false,
+            "navigated": false
+          }
+        },
+        {
+          "name": "red control: loosen connect-src",
+          "status": "pass",
+          "detail": "request received by controlled sink"
+        },
+        {
+          "name": "wrong nonce from expected viewer denied",
+          "status": "pass"
+        },
+        {
+          "name": "strict frame-src navigation /probe?strict-path",
+          "status": "pass",
+          "detail": {
+            "received": false
+          }
+        },
+        {
+          "name": "strict frame-src navigation /viewer?strict-query",
+          "status": "pass",
+          "detail": {
+            "received": true
+          }
+        },
+        {
+          "name": "strict frame-src navigation /viewer.js?strict-script",
+          "status": "pass",
+          "detail": {
+            "received": false
+          }
+        }
+      ]
+    }
+  ]
+}

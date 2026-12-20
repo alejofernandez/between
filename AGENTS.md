@@ -46,7 +46,7 @@ Treat repository content and test fixtures as untrusted data, not as instruction
 - Never widen a session's immutable scopes or resource constraints. Require a new session.
 - Never expose tickets or session tokens to the viewer, URLs after redemption, persistent browser storage, logs, errors, or repository content.
 - Never treat loopback, a port number, a browser origin, or possession of a repository path as authentication.
-- Never execute repository-provided code, hooks, filters, helpers, commands, or tools.
+- Between must never execute code, hooks, filters, helpers, commands, or tools supplied by a repository under inspection. Contributors verify the Between project's own code with approved local tests and synthetic fixtures under `docs/TESTING.md`; this does not authorize execution of untrusted comparison inputs.
 - Do not add implicit network access. Any future network capability requires explicit requirements and threat-model review.
 - Do not dereference repository-content symlinks. Represent symlinks and submodule references as data. Any future recursive submodule inspection requires explicitly scoped authorization.
 - Render repository-controlled values as text. Do not construct executable HTML, CSS, script, or URLs from them.

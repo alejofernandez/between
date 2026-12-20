@@ -44,4 +44,4 @@ Git integration, real source data, remote access, a production frontend framewor
 
 ## Outcome
 
-Pending. The Lead will record the handback, review evidence, and ADR after the investigation.
+Investigation recovered and integrated at `eb4f4c7`. The complete recorded browser evidence was recovered after the agent's safety stop. Chromium, Firefox, and WebKit each recorded 47 passing observations, including checks whose purpose was to identify limitations. The Lead inspected the fixture and recorded results. The independent browser rerun was rejected by automated approval review and was intentionally not repeated. The maintainer accepted omission of blocked checks. See [ADR 0003](../adr/0003-browser-isolation-spike.md) for results, review limitations, and the recommended M0 direction. No production security guarantee is established by this investigation.
