@@ -1,0 +1,40 @@
+# Work breakdown
+
+This is the active implementation plan. [ROADMAP.md](ROADMAP.md) defines milestone objectives. Individual briefs in [stories/](stories/README.md) define acceptance criteria, scope, and verification. The Lead maintains this index and the briefs.
+
+## Workflow
+
+| Status | Meaning |
+| --- | --- |
+| `planned` | Identified but needs further specification. |
+| `drilled` | Ready for assignment once dependencies are satisfied. |
+| `assigned` | Explicitly assigned to a role and agent, with an agreed base commit and worktree. |
+| `in-review` | A committed handback awaits Lead or independent review. |
+| `landed` | Accepted, integrated, verified, and recorded. |
+| `blocked` | Cannot proceed until the recorded dependency or issue is resolved. |
+| `parked` | Deliberately deferred. Requires an explicit decision to reactivate. |
+
+Only `assigned` work may be started by an implementer. The Lead records assignments, reviews, and outcomes. When the Lead authors code, assign another agent to independently review it before integration. Keep statuses here rather than duplicating them in story briefs.
+
+Dependencies specify the required integration or investigation outcome. Prefer short stories based on the integrated revision. Run independent work in parallel only when the relevant boundaries and dependencies permit it. Revalidate a parked brief against the current code before reassigning it.
+
+## M0 — Secure local foundation
+
+Goal: establish the local authentication, authorization, and browser isolation model with synthetic data. See [M0 requirements](M0_REQUIREMENTS.md). The following is the initial breakdown. Later briefs will be drilled as the browser isolation investigation resolves the technical choices.
+
+| ID | Story | Dependencies | Status | Assignee |
+| --- | --- | --- | --- | --- |
+| [SPIKE-001](stories/SPIKE-001.md) | Investigate browser isolation and message channel | Documentation baseline | `drilled` | Unassigned |
+| [US-001](stories/US-001.md) | Establish Rust project and local verification | SPIKE-001 | `planned` | Unassigned |
+| [US-002](stories/US-002.md) | Implement session lifecycle and authorization core | US-001 | `planned` | Unassigned |
+| [US-003](stories/US-003.md) | Implement standalone CLI and authenticated loopback transport | US-002 | `planned` | Unassigned |
+| [US-004](stories/US-004.md) | Implement trusted host and sandboxed synthetic viewer | SPIKE-001, US-003 | `planned` | Unassigned |
+| [US-005](stories/US-005.md) | Verify M0 security acceptance and shutdown paths | US-004 | `planned` | Unassigned |
+
+### Assignment record
+
+No active assignments. When assigning work, record the story ID, role, actual agent/model, branch, worktree, base commit, and any dependent review. When work is handed back, record its commit and switch the story to `in-review`. On integration, record the reviewed and landed commits and update the story outcome and [STATUS.md](STATUS.md).
+
+## Later milestones
+
+M1 through M4 and future investigations remain in the roadmap. Drill stories progressively when their milestone is active. Keep completed story briefs as reference files. As the work breakdown grows, condense completed milestones to a summary and links rather than loading all historical briefs for routine implementation.

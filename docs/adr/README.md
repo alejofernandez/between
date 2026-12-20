@@ -1,0 +1,10 @@
+# Architecture decision records
+
+This directory contains records of individual architecture decisions. The current design and decision status are summarized in [ARCHITECTURE.md](../ARCHITECTURE.md).
+
+Each record should document the context, alternatives considered, decision, status, security implications, and relevant verification evidence.
+
+Individual decision records will be added as the design and technical investigations progress.
+
+- [0001 — Comparison modes](0001-comparison-modes.md)
+- [0002 — Local session lifecycle](0002-local-session-lifecycle.md)

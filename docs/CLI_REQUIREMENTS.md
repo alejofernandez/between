@@ -1,0 +1,130 @@
+# CLI requirements
+
+Status: draft for review. The lifecycle defaults, browser launch behavior, default comparison and comparison modes, committed/index/worktree targets, repository location, and standard read capability policy are agreed. Other command syntax and optional flags are proposals.
+
+## M0 command
+
+Use a temporary demo option to exercise the complete security flow with synthetic data.
+
+```sh
+between --demo
+between --demo --open
+between --demo --ticket-ttl 60s --session-ttl 2h --idle-timeout 15m
+```
+
+The demo selects a predefined comparison and grants its `session:read` and `diff:read` scopes. A separate synthetic comparison is available to the tests for denied-resource requests. The command should run without accessing a Git repository.
+
+## Session options
+
+| Proposed option | Agreed default | Purpose |
+| --- | --- | --- |
+| `--ticket-ttl <duration>` | `60s` | Time allowed to redeem the ticket. |
+| `--session-ttl <duration>` | `2h` | Maximum session duration after redemption. |
+| `--idle-timeout <duration>` | `15m` | Maximum time without qualifying session activity. |
+
+Proposed duration syntax uses positive values with explicit units (`s`, `m`, `h`). Reject zero, negative, malformed and overflowing values before starting the server. Maximum allowed values still need review.
+
+Agreed: the idle timer begins on ticket redemption and is reset by successful authenticated and authorized viewer operations. Background health checks, rejected requests and unauthenticated traffic do not reset it. This measures session activity, and the absolute lifetime applies even if an active viewer keeps making requests.
+
+The CLI stays in the foreground while the session is active. Session expiration or termination closes the listener and revokes authorization. If no session is created before ticket expiry, terminate the process. Reloading the browser page requires a new CLI invocation.
+
+For controlled termination, report the reason on standard error without exposing credentials. The diagnostic must distinguish unredeemed ticket expiry, idle timeout, maximum session duration, user interruption, and initialization or server failures. For example, `Between stopped: idle timeout (15m).` The exact diagnostic format and exit codes remain technical choices. An abrupt operating-system kill may prevent the CLI from reporting its cause.
+
+## Agreed browser launch behavior
+
+By default, Between writes the single-use launch URL to standard output and keeps the local server running. A human or an authorized local agent can deliver the URL to the intended user. `--open` opens the user's default browser instead.
+
+The launch URL contains the ticket in its fragment. Treat it as a credential. Deliver it once through the selected launch mechanism, and never include it in diagnostic logs or error messages. Proposed output format: one URL line on standard output, flushed immediately, with credential-free diagnostics on standard error. When `--open` is used, do not print the credential-bearing URL.
+
+The default 60-second ticket lifetime also applies to the launch URL. The caller can configure it before launch. The URL is intended for a browser on the same machine as Between. Remote access requires a separately designed and authorized transport.
+
+## Standalone comparison commands (M1 and later)
+
+Running `between` starts the viewer for the default comparison in the current working directory and prints its launch URL. It is equivalent to `between main HEAD --repo .`. Use `between --open` to open the browser automatically.
+
+| Parameter | Agreed default |
+| --- | --- |
+| Base revision | `main` |
+| Target revision | `HEAD` |
+| Repository location (`--repo`) | Current working directory (`.`) |
+| Comparison mode | Inferred from the endpoints (merge-base for `main` and `HEAD`) |
+
+Examples:
+
+```sh
+between
+between main HEAD
+between v1.4.2 v1.4.3 --repo /path/to/repository
+between --repo /path/to/repository
+```
+
+The two positional arguments identify the comparison endpoints. `--repo <path>` selects a different repository or worktree. Each invocation grants the standard read capabilities for the selected comparison and requires explicit authorization for additional access.
+
+### Agreed comparison modes
+
+| Mode | Comparison |
+| --- | --- |
+| Merge-base | Common ancestor of the base and target against the target. |
+| Direct | Base revision against the target revision. |
+
+When no mode is supplied, use merge-base for two Git revisions and direct comparison when either endpoint is `INDEX` or `WORK`. The inferred mode can be overridden explicitly where the selected endpoints support it.
+
+Proposed explicit syntax for both modes:
+
+```sh
+between main HEAD --mode merge-base
+between main HEAD --mode direct
+```
+
+Resolve the revisions and effective comparison endpoints before session establishment. The authorized repository, endpoints, and mode remain fixed throughout that session. Show a clear error when the requested comparison cannot be resolved, including when a merge-base comparison has no common ancestor.
+
+### Agreed comparison targets
+
+| Target | Meaning |
+| --- | --- |
+| Git revision (including `HEAD`) | Committed tree at the resolved revision. |
+| `INDEX` | Staged state in the selected repository or worktree. |
+| `WORK` | Tracked files and non-ignored untracked files in the selected working tree, including staged and unstaged changes. |
+
+Agreed examples using mode inference:
+
+| Command | Inferred mode | Result |
+| --- | --- | --- |
+| `between` | Merge-base | Changes to the current branch since its divergence from `main`. |
+| `between main HEAD` | Merge-base | Same comparison as the default. |
+| `between HEAD INDEX` | Direct | Staged changes. |
+| `between INDEX WORK` | Direct | Unstaged changes, including non-ignored untracked files. |
+| `between HEAD WORK` | Direct | Staged and unstaged changes, including non-ignored untracked files. |
+
+`INDEX` may be a direct comparison base. `WORK` refers to the current working-copy contents, distinct from Git's linked worktrees. Proposal: when explicitly selecting merge-base mode with a commit as base and `INDEX` or `WORK` as target, use the current `HEAD` commit to find the common ancestor. Compare that ancestor against the selected local state. The final override semantics require review. Reject unsupported mode and endpoint combinations with a clear error.
+
+`WORK` includes untracked files that Git does not ignore by default. Display them as additions where appropriate. Git-ignored untracked files are excluded. Tracked files remain included even if a later ignore rule matches their paths. Apply existing resource boundaries and limits to every eligible file.
+
+Index and working-tree comparisons read mutable data. The initial release captures a stable comparison snapshot at launch. The viewer offers an explicit refresh action that creates a new snapshot of the same authorized `INDEX` or `WORK` endpoints. There is no automatic refresh. Resolved Git commits, comparison mode, repository, and worktree remain fixed. A browser page reload is different from the viewer's comparison refresh action.
+
+Each displayed snapshot must provide consistent diff and context data. The Git spike must investigate how to capture bounded snapshots safely when files change during collection. Handling an already unmerged index remains open. Conflict detection between branches is future work. Comparisons must never perform a merge or modify the index or working tree.
+
+Proposed behavior: a single positional argument replaces the base revision and retains `HEAD` as the target. An unavailable revision, including a missing `main` branch, produces a clear error before session creation. Repository discovery from a subdirectory, revision syntax (including any Git-style range shorthand), and handling multiple merge bases still need a decision.
+
+For linked worktrees, prefer explicit authorization before session creation. The CLI should resolve and show the required metadata locations. One proposed interface is a confirmation in interactive use and explicit paths through `--allow-git-dir <path>` and `--allow-common-git-dir <path>` in non-interactive use. The Git spike must establish whether the adapter can safely discover and validate these paths before accessing their contents.
+
+Submodule inspection, external alternate object stores, and fetch permission are deferred. Their future CLI options must identify specific resources and cannot silently grant access to additional repositories or remotes. Unsupported options must fail with a clear error.
+
+## Acceptance criteria
+
+- `--help` describes the supported commands and options without starting a session.
+- The default invocation emits one usable launch URL without opening a browser. `--open` opens the browser without printing the ticket to standard output.
+- Invalid arguments fail before ticket creation, browser launch or repository data access.
+- When Git comparison support is available, `between` and `between main HEAD --repo .` establish equivalent comparison scopes.
+- With diverging revisions, merge-base and direct comparisons produce their respective endpoint diffs. The session fixes the resolved endpoints and comparison mode until termination.
+- Omitting `--mode` with two Git revisions selects merge-base; using `INDEX` or `WORK` selects direct mode. A supported explicit override takes precedence.
+- Index and working-tree comparisons display their selected local state without writing to Git metadata or working files.
+- `WORK` shows non-ignored untracked files and excludes ignored untracked files, without reading their contents.
+- Changes to the index or working copy after capture do not change the displayed snapshot until the user refreshes it. A refresh preserves the authorized comparison and cannot select different commits, repositories, worktrees, or permissions.
+- An invocation creates one independent session with the requested lifetime settings and immutable capability policy.
+- Apart from the explicitly delivered launch URL, CLI output, diagnostic logs, and errors reveal no ticket or session token.
+- The CLI terminates when the session expires or the user interrupts the process.
+- An unredeemed ticket expires and terminates the CLI. Each controlled termination reports its specific cause without exposing credentials or contaminating the launch URL on standard output.
+- A non-interactive invocation fails if additional resource access requires authorization and no appropriate grant was supplied.
+
+See [CAPABILITY_MODEL.md](CAPABILITY_MODEL.md) for operation scopes and resource constraints.

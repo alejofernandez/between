@@ -1,0 +1,113 @@
+# Threat model
+
+## Status
+
+This is the initial threat model for the planned standalone CLI. It describes the intended protection, not verified security. It must be updated when implementation choices or interfaces change.
+
+## System in scope
+
+A user starts Between from a repository or worktree and authorizes a comparison. Between starts one HTTP listener on a dynamic loopback port and returns a single-use launch URL, or opens the browser when requested. A trusted host page authenticates to the Rust backend. It embeds the diff UI in a sandboxed, opaque-origin iframe. The UI requests allowed operations through a controlled message channel.
+
+Remote access, MCP hosts, and OS-level sandboxing are outside this model.
+
+## Assets
+
+- source code, file names, history, and repository metadata;
+- data outside the authorized repository or worktree;
+- the single-use ticket and active session token;
+- the integrity of authorization decisions;
+- the developer's browser, files, credentials, and network access; and
+- service availability on the developer's machine.
+
+## Adversaries and untrusted inputs
+
+We assume any repository content can be malicious. This includes source files, paths, refs, commit metadata, configuration, diff text, binary files, submodules, symlinks, and crafted Git objects.
+
+We also consider:
+
+- a malicious website probing loopback services;
+- an unrelated browser tab or extension attempting to reuse a URL or session;
+- a local process that can connect to the loopback port but cannot inspect protected process or browser memory;
+- malformed or forged messages sent to the host page;
+- a compromised viewer that can misuse operations granted to its session;
+- resource-exhaustion input, such as huge files, deep trees, or pathological diffs; and
+- a contributor accidentally adding an implicit network request or repository execution path.
+
+## Trust boundaries
+
+1. **CLI to backend.** The CLI defines the initial resource scope and starts the process.
+2. **Browser to loopback server.** Local network location is not authentication.
+3. **Trusted host to sandboxed UI.** The host holds the session token; the UI must not receive it.
+4. **Authorization layer to repository reader.** Valid operations must still stay inside immutable resource constraints.
+5. **Repository data to parser and renderer.** All parsed and displayed values remain untrusted data.
+
+## Required protections
+
+The design intends to protect against:
+
+- another tab redeeming a ticket after it has already been used;
+- replay or concurrent redemption of the same ticket;
+- unauthenticated access by websites or local clients that discover the port;
+- the sandboxed UI reading credentials, host DOM, storage, or direct API responses;
+- UI content initiating external or loopback network requests;
+- requests outside the authorized operations, repository, worktree, or comparison;
+- path traversal and filesystem escape through symlinks or submodules;
+- execution caused by Git configuration, hooks, filters, helpers, attributes, or repository files;
+- active content created from repository-controlled text; and
+- accidental persistence or logging of bearer credentials.
+
+## Important limitations
+
+Between does not initially claim protection against:
+
+- a compromised operating system, browser, Rust process, or user account;
+- a privileged local process that can inspect memory or control the browser;
+- a malicious browser extension with sufficient permissions;
+- denial of service that exhausts the whole machine despite application limits;
+- vulnerabilities in the browser, Rust toolchain, Git library, or dependencies;
+- information the user explicitly exports, copies, or exposes through another tool; or
+- attacks introduced by a future tunnel or third-party MCP host.
+
+An opaque-origin iframe is a browser boundary, but is not known to provide a separate OS process. Loopback binding limits network reachability, but is not authentication. CSP and sandboxing reduce browser capabilities, but do not replace backend authorization.
+
+Tickets and session tokens are bearer credentials. A stolen unused ticket can be redeemed by its holder. A stolen active token can be used until revocation or expiration. Local process inspection and privileged browser extensions are outside the initial protection model. Navigation-based disclosure from a compromised viewer remains an open investigation.
+
+Returning a launch URL intentionally exposes its ticket to the invoking caller. Terminal capture, agent transcripts, clipboard sharing, and browser history may retain the URL outside Between's control. Single use and expiration limit the exposure. Sharing the URL with a remote browser does not grant remote access to the local listener.
+
+## Threats and expected controls
+
+| ID | Threat | Expected control |
+| --- | --- | --- |
+| T-01 | Port discovery and unauthenticated requests | Loopback binding plus authentication on protected endpoints |
+| T-02 | Ticket theft, replay, or race | High-entropy opaque ticket, short configurable lifetime, atomic single use |
+| T-03 | Session reuse by another browser context | Opaque token kept only in trusted-host memory; no cookie or persistent storage |
+| T-04 | Credential access from the viewer | Opaque-origin iframe, no credential transfer, strict CSP |
+| T-05 | Forged or confused UI messages | Controlled bootstrap, schema and state validation, method allowlist; test the MessageChannel proposal |
+| T-06 | Unauthorized operation | Central authorization for every request using immutable scopes and resource constraints |
+| T-07 | Filesystem escape | Authorized resource boundaries, race-resistant path access, and safe representation of symlinks and submodules |
+| T-08 | Repository-triggered execution | No hooks, filters, helpers, shell commands, or implicit external Git behavior |
+| T-09 | Script or markup injection | Text-safe rendering, no repository HTML execution, restrictive CSP |
+| T-10 | Network exfiltration | Restrictive CSP, sandboxing, host controls, no implicit backend network access, and investigation of navigation-based disclosure |
+| T-11 | Resource exhaustion | Explicit limits, cancellation, bounded parsing, and adversarial tests |
+| T-12 | DNS rebinding or host-header confusion | Validate request destination and host assumptions; test across supported browsers |
+| T-13 | Dependency or build compromise | Reviewable dependencies and reproducible builds |
+| T-14 | Misleading comparison data | Diff fidelity tests, text-safe rendering, and explicit errors for unavailable input |
+
+## Adversarial test themes
+
+- expired, replayed, guessed, and concurrently redeemed tickets;
+- idle and maximum-session expiry, heartbeat or rejected-request attempts to extend inactivity, and credential-free shutdown diagnostics;
+- launch output and `--open` behavior, including unintended credential exposure in diagnostics;
+- requests with missing, malformed, expired, or revoked session tokens;
+- requests that change the authorized comparison mode or endpoints, including after a Git reference moves;
+- modifications to the index or working tree during a comparison, including concurrent path replacement and inconsistent diff or context results;
+- refresh requests that attempt to change the comparison, widen its scope, or exceed resource limits;
+- ignored and non-ignored untracked files, including untracked symlinks, nested repositories, and ignore configuration outside the authorized scope;
+- messages from unrelated windows, replaced or navigated iframes, and invalid protocol states;
+- HTML, SVG, ANSI escapes, bidirectional text, control characters, and misleading file names;
+- `..` paths, absolute paths, symlink chains, path replacement races, sibling worktrees, submodules outside scope, and worktree indirection;
+- external alternate object stores, configuration includes, environment overrides, and missing objects;
+- malicious Git configuration, hooks, clean/smudge filters, text-conversion drivers, credential helpers, and external diff tools;
+- corrupt objects, long delta chains, deep directory trees, large binaries, and very large diffs;
+- attempts to fetch external, loopback, `data:`, or `blob:` resources, navigate the viewer, or leak data through URL-bearing elements; and
+- browser behavior in Chromium, Firefox, and WebKit. Test Safari directly before making a specific Safari compatibility claim.

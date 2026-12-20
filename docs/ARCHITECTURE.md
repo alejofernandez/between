@@ -1,0 +1,143 @@
+# Architecture
+
+## Status summary
+
+| Area | Status | Current direction |
+| --- | --- | --- |
+| Language and license | Agreed | Rust, MIT |
+| Distribution | Agreed | One local standalone executable |
+| Listener | Agreed | One dynamic loopback port |
+| Credentials | Agreed | Opaque single-use ticket and opaque session token |
+| Browser launch | Agreed | Single-use URL on standard output by default, automatic browser launch via `--open` |
+| Session lifecycle | Agreed | Configurable ticket and session timeouts, memory-only credentials, terminate on session expiration |
+| Authorization | Agreed | Immutable operation scopes and resource constraints |
+| Comparison modes | Agreed | Merge-base for two Git revisions, direct for index or working-copy endpoints, explicit override |
+| Comparison targets | Agreed | Committed revisions, index, and working tree |
+| Mutable comparisons | Agreed | Stable snapshot with manual refresh within the session's immutable resource scope |
+| UI boundary | Agreed | Sandboxed opaque-origin iframe with strict CSP |
+| Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
+| Host-viewer channel | Proposed | Dedicated `MessageChannel`, pending tests |
+| Git implementation | Open investigation | Compare `git2`, `gix`, and carefully constrained Git CLI use |
+| Frontend | Open investigation | Compare Preact, vanilla TypeScript, Lit, and other small maintained options |
+| OS sandbox | Future | Deferred until after the initial release |
+| MCP and tunnel access | Future | Separate threat models required |
+
+No security property in this document has been verified by an implementation yet.
+
+## Standalone design
+
+```text
+User
+  |
+  | starts CLI with an authorized comparison
+  v
+Between process (Rust)
+  |-- session manager
+  |-- authorization dispatcher
+  |-- read-only repository adapter
+  |-- static assets and authenticated RPC
+  `-- one dynamic 127.0.0.1 listener
+          |
+          v
+Trusted host page
+  |-- redeems the ticket
+  |-- keeps the session token in memory
+  |-- authenticates backend requests
+  `-- creates and controls the viewer iframe
+          |
+          | proposed MessageChannel with validated messages
+          v
+Sandboxed viewer
+  |-- opaque origin
+  |-- strict CSP; no direct network access
+  `-- renders untrusted repository data as text
+```
+
+The port is a transport boundary, not a security boundary. The sandbox, CSP, session authentication, message validation, and backend authorization must work together.
+
+## Session flow
+
+1. The CLI establishes the authorized resource scope. Any external Git metadata needed for a real comparison must be validated and authorized before use. M0 uses synthetic resources.
+2. The backend creates an opaque, short-lived, single-use ticket.
+3. The CLI delivers a URL whose fragment contains the ticket. By default it prints the URL as the launch result. With `--open`, it opens the URL in the default browser instead.
+4. The trusted host removes the fragment and redeems the ticket with a POST request.
+5. The backend atomically consumes the ticket and returns a separate opaque session token.
+6. The host keeps the token only in JavaScript memory and then starts the viewer.
+7. The backend enforces session lifetime, idle timeout, scopes, and resource constraints on every operation.
+8. When an unredeemed ticket or the active session expires, the backend revokes its authority, terminates the CLI process, and closes the listener. Controlled shutdown reports its specific cause without exposing credentials.
+
+The agreed defaults are 60 seconds for the ticket, 2 hours for the absolute session lifetime, and 15 minutes for inactivity. All three are configurable. Refreshing the host page requires a new CLI invocation.
+
+## Capability model
+
+Each session contains two immutable parts:
+
+- **operation scopes**: which actions the client may request; and
+- **resource constraints**: which repository, worktree, revisions, and comparison those actions may read.
+
+The backend derives this context from the CLI invocation. Once Git support is available, the default standalone invocation compares the merge base of `main` and `HEAD` against `HEAD` in the current working directory. Comparisons involving `INDEX` or `WORK` use direct mode by default. A supported explicit mode overrides inference. The comparison grants its standard read capabilities. Its resolved endpoints and mode remain fixed within the session. Client requests may narrow the operation, such as choosing a file already in the comparison, but cannot widen the authorized boundary. See [CAPABILITY_MODEL.md](CAPABILITY_MODEL.md) and [CLI_REQUIREMENTS.md](CLI_REQUIREMENTS.md) for the draft operation scopes and CLI syntax.
+
+Optional capabilities can grant specific additional resources before session establishment. Prohibitions on repository-provided execution and dereferencing repository-content symlinks are security invariants. Permission to read a Git object store does not grant permission to inspect unrelated revisions or working directories.
+
+## UI isolation
+
+The trusted host and viewer are separate trust zones even though one server provides both documents. The iframe omits `allow-same-origin`, which gives its document an opaque origin. It must not have direct backend credentials or network access.
+
+The leading communication proposal is:
+
+1. the host creates the expected iframe and a `MessageChannel`;
+2. a minimal, validated bootstrap transfers one port to that browsing context;
+3. possession of the port acts as a communication capability;
+4. every message is still schema-checked and authorized; and
+5. navigation, session revocation, or shutdown closes the port.
+
+This is not yet a guarantee. Testing must cover iframe replacement and navigation, replayed initialization, port transfer, unrelated windows, protocol confusion, and browser differences. A simpler or different channel may be chosen if evidence shows the proposal is unsafe or incompatible.
+
+The viewer should use a host-independent, typed request and response contract. JSON-RPC is the proposed protocol, with future MCP Apps compatibility as an evaluation criterion. Only the standalone host communicates with the HTTP backend. The browser isolation spike will also evaluate navigation-based data disclosure, which CSP alone may be unable to prevent.
+
+## Repository adapter
+
+The repository adapter must present a read-only model of commits, trees, worktrees, and diffs. It must not inherit ambient Git behavior that can execute commands, read unexpected files, or use the network.
+
+Index and working-tree comparisons are part of M1. Capture a stable comparison snapshot at launch and replace it only after an explicit refresh operation. Each snapshot must provide consistent diff and context results. The Git spike must evaluate how to capture bounded snapshots safely while other processes change the files. A failed refresh must not expose a partial snapshot as if it were complete. Conflict detection between branches is deferred.
+
+`WORK` includes non-ignored untracked files. The Git spike must investigate safe evaluation of ignore rules, including how to handle ignore configuration outside the authorized repository without implicitly reading external files.
+
+Linked worktrees require separate authorization for their working directory, worktree-specific Git metadata, and shared Git metadata or objects. Access to shared metadata does not grant access to sibling working directories. Validate repository-controlled pointers before opening their targets.
+
+Display submodules as commit references and repository-content symlinks as link target text. Do not dereference these symlinks, including links inside the authorized worktree. Recursive submodule access remains a future capability.
+
+Reject external alternate object stores and external configuration includes in the initial release. Ignore environment variables that redirect repository access outside the authorized resource model. Report missing objects without fetching them. The repository adapter must guard against path replacement between validation and access.
+
+### Git implementation spike
+
+Compare:
+
+- **`git2`**: the initial candidate, mature bindings to libgit2;
+- **`gix`**: a Rust-native implementation with a different feature and security profile; and
+- **Git CLI**: high compatibility, but process execution and inherited configuration create a larger control problem.
+
+The comparison must test diff fidelity, corrupt input, worktrees, submodules, symlinks, configuration handling, implicit execution, external object references, cancellation, resource limits, maintenance, and dependency risk. No option is selected yet.
+
+## Frontend spike
+
+The viewer needs rendering, navigation, and state management, but no server-side rendering or general web platform. Compare Preact, vanilla TypeScript, Lit, and other small, maintained choices using the same prototype.
+
+Selection criteria, in order, are:
+
+1. compatibility with the required sandbox and CSP;
+2. safe text rendering and no runtime code generation;
+3. dependency and maintenance risk;
+4. performance on large diffs;
+5. self-contained distribution; and
+6. bundle size and development ergonomics.
+
+Evaluate compatibility with a future MCP host as part of the prototype without relaxing standalone security requirements.
+
+AngularJS is not a candidate because it is end-of-life. Preact is a candidate, not a decision.
+
+## Future interfaces
+
+The core authorization model may later support a headless CLI, MCP tools, an MCP App, or a remotely opened browser. The authentication and transport will differ for each interface. The proposed MCP mode uses only stdio between the host and the Between process, with the host supplying the viewer environment.
+
+An MCP host controls browser isolation and communication. A tunnel makes the service Internet-facing and may expose source code to a provider that terminates TLS. A bearer link authenticates its holder, not a named user. These modes must not inherit the standalone security claims without new analysis and tests.
