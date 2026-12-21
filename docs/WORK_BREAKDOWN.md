@@ -42,6 +42,14 @@ Goal: establish the local authentication, authorization, and browser isolation m
 
 When assigning work, record the story ID, role, actual agent/model, branch, worktree, base commit, and any dependent review. When work is handed back, record its commit and switch the story to `in-review`. On integration, record the reviewed and landed commits and update the story outcome and [STATUS.md](STATUS.md).
 
+## M1 — Safe repository access (preparation)
+
+| ID | Story | Dependencies | Status | Assignee |
+| --- | --- | --- | --- | --- |
+| [SPIKE-002](stories/SPIKE-002.md) | Investigate Git library candidates | Synthetic fixture, independent of browser acceptance | `landed` | Lead (Codex) |
+
+SPIKE-002 was completed by the Lead directly as an investigation. Its [reproduction record](../experiments/git-library/README.md) contains the fixture, exact probes and locked versions. The next implementation story must address the remaining repository access boundaries. Full M0 browser acceptance remains open.
+
 ## Later milestones
 
 M1 through M4 and future investigations remain in the roadmap. Drill stories progressively when their milestone is active. Keep completed story briefs as reference files. As the work breakdown grows, condense completed milestones to a summary and links rather than loading all historical briefs for routine implementation.
