@@ -2,6 +2,7 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
+use std::sync::Barrier;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -133,20 +134,15 @@ impl Demo {
             &self.headers(),
             &format!(r#"{{"ticket":"{}"}}"#, self.ticket),
         );
-        status(&reply, 200);
-        let token = reply
-            .split_once("\r\n\r\n")
-            .unwrap()
-            .1
-            .strip_prefix(r#"{"token":""#)
-            .and_then(|body| body.strip_suffix(r#""}"#))
-            .expect("redemption response has token");
-        assert!(is_credential(token));
-        token.to_owned()
+        redemption_token(&reply)
     }
 
-    fn exit(&mut self, reason: &str) {
-        let deadline = Instant::now() + Duration::from_secs(4);
+    fn exit(&mut self, reason: &str, token: Option<&str>) {
+        self.exit_within(reason, token, Duration::from_secs(4));
+    }
+
+    fn exit_within(&mut self, reason: &str, token: Option<&str>, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         loop {
             if let Some(result) = self.child.try_wait().unwrap() {
                 assert!(result.success(), "controlled termination");
@@ -164,11 +160,34 @@ impl Demo {
             .unwrap();
         assert!(diagnostics.contains(reason), "termination cause missing");
         assert!(!diagnostics.contains(&self.ticket));
+        if let Some(token) = token {
+            assert!(!diagnostics.contains(token), "session token in diagnostics");
+        }
         assert!(
-            self.output.recv_timeout(Duration::from_secs(1)).is_err(),
-            "unexpected extra stdout"
+            matches!(
+                self.output.recv_timeout(Duration::from_secs(1)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "unexpected extra stdout or output stream still open"
         );
+        let address = self.authority.parse().unwrap();
+        let failure = TcpStream::connect_timeout(&address, Duration::from_millis(500))
+            .expect_err("terminated listener must be closed");
+        assert_eq!(failure.kind(), ErrorKind::ConnectionRefused);
     }
+}
+
+fn redemption_token(reply: &str) -> String {
+    status(reply, 200);
+    let token = reply
+        .split_once("\r\n\r\n")
+        .unwrap()
+        .1
+        .strip_prefix(r#"{"token":""#)
+        .and_then(|body| body.strip_suffix(r#""}"#))
+        .expect("redemption response has token");
+    assert!(is_credential(token));
+    token.to_owned()
 }
 
 impl Drop for Demo {
@@ -305,13 +324,13 @@ fn synthetic_session_and_rpc() {
 #[test]
 fn lifecycle_reports_cause() {
     let mut pending = Demo::start(&["--ticket-ttl", "1s"]);
-    pending.exit("ticket expired");
+    pending.exit("ticket expired", None);
     let mut idle = Demo::start(&["--idle-timeout", "1s"]);
-    idle.redeem();
-    idle.exit("idle timeout");
+    let token = idle.redeem();
+    idle.exit("idle timeout", Some(&token));
     let mut expired = Demo::start(&["--session-ttl", "1s"]);
-    expired.redeem();
-    expired.exit("absolute lifetime");
+    let token = expired.redeem();
+    expired.exit("absolute lifetime", Some(&token));
 }
 
 // SR-05, SR-10, SR-14, SR-36: authority, credentials and strict JSON are required.
@@ -528,6 +547,7 @@ fn connection_slots_are_bounded_and_reusable() {
 #[test]
 fn foreground_interruption_closes_connections() {
     let mut demo = Demo::start(&[]);
+    let token = demo.redeem();
     let mut stream = TcpStream::connect(&demo.authority).expect("connect to demo");
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
@@ -539,11 +559,133 @@ fn foreground_interruption_closes_connections() {
         .status()
         .unwrap();
     assert!(signal.success());
-    demo.exit("interrupted");
+    demo.exit("interrupted", Some(&token));
     let mut buffer = [0; 1];
     match stream.read(&mut buffer) {
         Ok(0) => {}
         Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
         _ => panic!("interrupted server did not close connection"),
     }
+}
+
+// SR-02, SR-03, SR-06, SR-10, SR-14: two simultaneous, complete HTTP requests
+// for the same synthetic demo can produce only one authorized session.
+#[test]
+fn concurrent_http_redemption_creates_one_session() {
+    let demo = Demo::start(&[]);
+    let body = format!(r#"{{"ticket":"{}"}}"#, demo.ticket);
+    let request = format!(
+        "POST /api/session/redeem HTTP/1.1\r\nConnection: close\r\n{}Content-Length: {}\r\n\r\n{body}",
+        demo.headers(),
+        body.len()
+    );
+    let start = Barrier::new(2);
+    let replies = std::thread::scope(|scope| {
+        let handles = [demo.connect(), demo.connect()].map(|mut stream| {
+            let start = &start;
+            let request = &request;
+            scope.spawn(move || {
+                start.wait();
+                stream
+                    .write_all(request.as_bytes())
+                    .expect("send redemption");
+                let mut reply = String::new();
+                stream
+                    .read_to_string(&mut reply)
+                    .expect("receive redemption");
+                reply
+            })
+        });
+        handles.map(|handle| handle.join().expect("redemption worker"))
+    });
+    let winners = replies
+        .iter()
+        .filter(|reply| reply.starts_with("HTTP/1.1 200 "))
+        .count();
+    assert_eq!(winners, 1, "exactly one redemption succeeds");
+    for reply in &replies {
+        assert!(!reply.contains(&demo.ticket));
+        if reply.starts_with("HTTP/1.1 200 ") {
+            let token = redemption_token(reply);
+            status(
+                &demo.roundtrip("POST", "/api/rpc", &authorized(&demo, &token), READ_SESSION),
+                200,
+            );
+        } else {
+            status(reply, 403);
+            assert!(!reply.contains("token"));
+        }
+    }
+}
+
+const READ_SESSION: &str = r#"{"v":1,"id":1,"op":"session:read","resource":null}"#;
+const READ_OTHER: &str = r#"{"v":1,"id":1,"op":"diff:read","resource":"demo-b"}"#;
+
+fn authorized(demo: &Demo, token: &str) -> String {
+    format!("{}Authorization: Bearer {token}\r\n", demo.headers())
+}
+
+// SR-02, SR-03, SR-06, SR-10, SR-14: each process has its own authority.
+#[test]
+fn independent_demo_processes_require_their_own_credentials() {
+    let first = Demo::start(&[]);
+    let second = Demo::start(&[]);
+    assert!(first.authority != second.authority);
+    assert!(first.ticket != second.ticket);
+    for (demo, other) in [(&first, &second), (&second, &first)] {
+        let response = demo.roundtrip(
+            "POST",
+            "/api/session/redeem",
+            &demo.headers(),
+            &format!(r#"{{"ticket":"{}"}}"#, other.ticket),
+        );
+        status(&response, 403);
+        assert!(!response.contains(&other.ticket));
+    }
+    let first_token = first.redeem();
+    let second_token = second.redeem();
+    assert!(first_token != second_token);
+    for (demo, own, other) in [
+        (&first, &first_token, &second_token),
+        (&second, &second_token, &first_token),
+    ] {
+        let response = demo.roundtrip("POST", "/api/rpc", &authorized(demo, other), READ_SESSION);
+        status(&response, 403);
+        assert!(!response.contains(other));
+        assert!(!response.contains("demo-a"));
+        status(
+            &demo.roundtrip("POST", "/api/rpc", &authorized(demo, own), READ_SESSION),
+            200,
+        );
+    }
+}
+
+// SR-08, SR-09, T-11: use generous whole-second windows. Precise time
+// boundaries are covered by the deterministic session-core tests.
+#[test]
+fn authorized_reads_extend_idle_but_denied_and_public_requests_do_not() {
+    let mut demo = Demo::start(&["--idle-timeout", "3s"]);
+    let token = demo.redeem();
+    let headers = authorized(&demo, &token);
+    let pause = Duration::from_secs(2);
+    std::thread::sleep(pause);
+    status(
+        &demo.roundtrip("POST", "/api/rpc", &headers, READ_SESSION),
+        200,
+    );
+    std::thread::sleep(pause);
+    // The original idle deadline has passed, but the successful read renewed it.
+    status(
+        &demo.roundtrip("POST", "/api/rpc", &headers, READ_SESSION),
+        200,
+    );
+    std::thread::sleep(pause);
+    status(
+        &demo.roundtrip("POST", "/api/rpc", &headers, READ_OTHER),
+        403,
+    );
+    status(&demo.roundtrip("GET", "/", &demo.headers(), ""), 200);
+    // At most about one second remains. Renewing on either request would
+    // leave three seconds, beyond this two-second upper bound.
+    demo.exit_within("idle timeout", Some(&token), Duration::from_secs(2));
 }

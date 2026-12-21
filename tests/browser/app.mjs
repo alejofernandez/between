@@ -24,8 +24,8 @@ async function within(promise, milliseconds) {
   }
 }
 
-async function startDemo() {
-  const child = spawn(executable, ["--demo"], { stdio: ["ignore", "pipe", "ignore"] });
+async function startDemo(options = []) {
+  const child = spawn(executable, ["--demo", ...options], { stdio: ["ignore", "pipe", "ignore"] });
   const exit = new Promise(resolve => {
     child.once("exit", resolve);
     child.once("error", resolve);
@@ -51,7 +51,7 @@ async function startDemo() {
     check(url.protocol === "http:" && url.hostname === "127.0.0.1" &&
       url.port && url.pathname === "/" && !url.search &&
       /^#ticket=[0-9a-f]{64}$/.test(url.hash), "launch contract");
-    return { launch, origin: url.origin, stop };
+    return { launch, origin: url.origin, stop, exit };
   } catch {
     await stop();
     throw new Error("could not initialize synthetic demo");
@@ -134,6 +134,74 @@ async function main() {
         await page.goto(demo.launch, { waitUntil: "domcontentloaded" });
         await page.locator("#status").filter({ hasText: "Launch ticket denied or expired" }).waitFor();
         check(await page.locator("iframe").count() === 0, "replay denies viewer");
+      });
+      console.log("  PASS " + stage);
+      await demo.stop();
+      demo = undefined;
+
+      stage = "browser credential hygiene and DOM isolation";
+      demo = await startDemo();
+      await context(browser, async page => {
+        // Observe the synthetic response within the test runner only. Neither
+        // credential is ever passed to the viewer or written to an artifact.
+        const redemption = page.waitForResponse(response =>
+          new URL(response.url()).pathname === "/api/session/redeem" && response.status() === 200);
+        const operations = [];
+        page.on("request", request => {
+          if (request.method() === "POST" && new URL(request.url()).pathname === "/api/rpc") {
+            operations.push(request.frame() === page.mainFrame());
+          }
+        });
+        const [frame, response] = await Promise.all([ready(page, demo.launch), redemption]);
+        const { token } = await response.json();
+        const ticket = new URL(demo.launch).hash.slice("#ticket=".length);
+        check(typeof token === "string" && /^[0-9a-f]{64}$/.test(token), "session token shape");
+        const child = page.frames().find(candidate => candidate !== page.mainFrame());
+        check(child && await child.evaluate(() => {
+          try {
+            void parent.document;
+            return false;
+          } catch (error) {
+            return error.name === "SecurityError";
+          }
+        }), "opaque viewer cannot read host DOM");
+        for (const observed of [await page.content(), page.url(), await child.content(), child.url()]) {
+          check(!observed.includes(ticket) && !observed.includes(token), "credential-free DOM and current URL");
+        }
+        const storage = await page.context().storageState({ indexedDB: true });
+        check(storage.cookies.length === 0 && storage.origins.every(origin =>
+          origin.localStorage.length === 0 && !origin.indexedDB?.length), "no persistent browser state");
+        check(await page.evaluate(() => sessionStorage.length === 0), "no host session storage");
+        console.log("  PASS " + stage);
+
+        stage = "repeated authorized read";
+        check(operations.length === 2 && operations.every(Boolean), "initial RPCs from host");
+        await frame.locator("#read").click();
+        await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+        check(operations.length === 4 && operations.every(Boolean), "repeated RPCs from host");
+        check(await frame.locator("#diff").textContent() === "Synthetic comparison A: added greeting", "repeated synthetic text");
+        console.log("  PASS " + stage);
+
+        stage = "ordinary iframe reload revokes viewer";
+        // Schedule an ordinary reload in the viewer itself. Assigning an
+        // unchanged src is not a navigation in every engine.
+        await child.evaluate(() => { setTimeout(() => location.reload(), 0); });
+        await page.locator("#status").filter({ hasText: "Viewer changed" }).waitFor();
+        check(await page.locator("iframe").count() === 0, "viewer removed after reload");
+        check(operations.length === 4, "no new RPC after ordinary reload");
+      });
+      console.log("  PASS " + stage);
+      await demo.stop();
+      demo = undefined;
+
+      stage = "expired session unavailable on read";
+      demo = await startDemo(["--session-ttl", "5s"]);
+      await context(browser, async page => {
+        const frame = await ready(page, demo.launch);
+        check(await within(demo.exit, 8000) === 0, "session expires with controlled exit");
+        await frame.locator("#read").click({ noWaitAfter: true });
+        await page.locator("#status").filter({ hasText: "Backend unavailable" }).waitFor();
+        check(await page.locator("iframe").count() === 0, "expiry revokes viewer on next read");
       });
       console.log("  PASS " + stage);
       await demo.stop();
