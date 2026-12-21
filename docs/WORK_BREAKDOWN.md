@@ -29,7 +29,7 @@ Goal: establish the local authentication, authorization, and browser isolation m
 | [US-002](stories/US-002.md) | Implement session lifecycle and authorization core | US-001 | `landed` | Implementer (Codex), Lead review |
 | [US-003](stories/US-003.md) | Implement standalone CLI and authenticated loopback transport | US-002 | `landed` | Implementer (Codex), Lead review |
 | [US-004](stories/US-004.md) | Implement trusted host and sandboxed synthetic viewer | SPIKE-001, US-003 | `landed` | Implementer (Codex), Lead review |
-| [US-005](stories/US-005.md) | Verify M0 security acceptance and shutdown paths | US-004 | `planned` | Unassigned |
+| [US-005](stories/US-005.md) | Verify M0 security acceptance and shutdown paths | US-004 | `drilled` | Unassigned |
 
 ### Assignment record
 
