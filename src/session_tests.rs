@@ -361,3 +361,35 @@ fn equal_random_credentials_are_rejected() {
     ));
     assert_eq!(manager.poll(), Ok(Some(EndReason::CredentialFailure)));
 }
+
+#[test]
+fn credentials_authorize_only_their_issuing_invocation() {
+    let policy = || Policy::new(ComparisonId::DemoA, &[Scope::DiffRead]);
+    let (a, a_ticket) = SessionManager::create(policy(), TimeLimits::default()).unwrap();
+    let (b, b_ticket) = SessionManager::create(policy(), TimeLimits::default()).unwrap();
+    let a_ticket = a_ticket.to_hex();
+    let b_ticket = b_ticket.to_hex();
+    assert!(matches!(a.redeem(&b_ticket), Err(Error::Denied)));
+    assert!(matches!(b.redeem(&a_ticket), Err(Error::Denied)));
+
+    let a_token = a.redeem(&a_ticket).unwrap().to_hex();
+    let b_token = b.redeem(&b_ticket).unwrap().to_hex();
+    assert!(matches!(a.redeem(&a_ticket), Err(Error::Denied)));
+    assert!(matches!(b.redeem(&b_ticket), Err(Error::Denied)));
+
+    // Both invocations have the same policy, so only credential ownership
+    // distinguishes these requests (SR-02, SR-06, SR-10).
+    for (manager, own, other) in [(&a, &a_token, &b_token), (&b, &b_token, &a_token)] {
+        assert_eq!(
+            manager.dispatch(other, "diff:read", Some("demo-a")),
+            Err(Error::Denied)
+        );
+        assert!(matches!(
+            manager.dispatch(own, "diff:read", Some("demo-a")),
+            Ok(Response::Comparison {
+                id: ComparisonId::DemoA,
+                ..
+            })
+        ));
+    }
+}
