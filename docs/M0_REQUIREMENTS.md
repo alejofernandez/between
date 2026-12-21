@@ -72,6 +72,6 @@ Follow the [test-first workflow](TESTING.md), including real-browser verificatio
 
 Run the M0 browser security tests against Chromium, Firefox, and WebKit. Record the browser engine, version, platform, results, and limitations. Verify launch URL delivery, including credential exposure through output capture, terminal history, agent transcripts, and browser launch behavior.
 
-Timeout validation ranges, concrete protocol and security header configuration, browser automation tooling, and other implementation details will be established during the technical investigation.
+US-003 defines the timeout ranges and minimal HTTP contract. SPIKE-001 used Playwright for browser automation. US-004 defines the first application host and viewer policies. US-005 completes the integrated verification and records remaining limitations.
 
 The browser isolation and message-channel spike will validate the proposed channel, security headers, navigation restrictions, and browser behavior. Its results will inform the final M0 design.

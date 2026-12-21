@@ -22,7 +22,7 @@ The demo selects a predefined comparison and grants its `session:read` and `diff
 | `--session-ttl <duration>` | `2h` | Maximum session duration after redemption. |
 | `--idle-timeout <duration>` | `15m` | Maximum time without qualifying session activity. |
 
-Proposed duration syntax uses positive values with explicit units (`s`, `m`, `h`). Reject zero, negative, malformed and overflowing values before starting the server. Maximum allowed values still need review.
+M0 accepts positive integers with explicit units (`s`, `m`, `h`). The ticket lifetime ranges from 1 second to 10 minutes. The session lifetime and idle timeout each range from 1 second to 24 hours. Reject zero, negative, malformed, overflowing and out-of-range values before starting the server.
 
 Agreed: the idle timer begins on ticket redemption and is reset by successful authenticated and authorized viewer operations. Background health checks, rejected requests and unauthenticated traffic do not reset it. This measures session activity, and the absolute lifetime applies even if an active viewer keeps making requests.
 
@@ -34,7 +34,7 @@ For controlled termination, report the reason on standard error without exposing
 
 By default, Between writes the single-use launch URL to standard output and keeps the local server running. A human or an authorized local agent can deliver the URL to the intended user. `--open` opens the user's default browser instead.
 
-The launch URL contains the ticket in its fragment. Treat it as a credential. Deliver it once through the selected launch mechanism, and never include it in diagnostic logs or error messages. Proposed output format: one URL line on standard output, flushed immediately, with credential-free diagnostics on standard error. When `--open` is used, do not print the credential-bearing URL.
+The launch URL contains the ticket in its fragment. Treat it as a credential. Deliver it once through the selected launch mechanism, and never include it in diagnostic logs or error messages. M0 writes one URL line on standard output, flushed immediately, with credential-free diagnostics on standard error. When `--open` is used, do not print the credential-bearing URL. The initial implementation supports the macOS opener. Other platforms report an unsupported-platform error. Automated tests use an injected opener; launching the actual default browser still needs manual verification.
 
 The default 60-second ticket lifetime also applies to the launch URL. The caller can configure it before launch. The URL is intended for a browser on the same machine as Between. Remote access requires a separately designed and authorized transport.
 

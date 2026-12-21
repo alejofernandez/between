@@ -7,6 +7,7 @@
 | Language and license | Agreed | Rust, MIT |
 | Distribution | Agreed | One local standalone executable |
 | Listener | Agreed | One dynamic loopback port |
+| Local HTTP transport | Implemented in M0 | Hyper HTTP/1, Tokio, bounded requests and strict typed JSON. See [ADR 0004](adr/0004-local-http-transport.md) |
 | Credentials | Agreed | Opaque single-use ticket and opaque session token |
 | Browser launch | Agreed | Single-use URL on standard output by default, automatic browser launch via `--open` |
 | Session lifecycle | Agreed | Configurable ticket and session timeouts, memory-only credentials, terminate on session expiration |
@@ -22,7 +23,7 @@
 | OS sandbox | Future | Deferred until after the initial release |
 | MCP and tunnel access | Future | Separate threat models required |
 
-No security property in this document has been verified by an implementation yet.
+The M0 session and transport have automated tests. The browser boundary and wider release security requirements still require application verification. See [STATUS.md](STATUS.md) for current evidence and limitations.
 
 ## Standalone design
 

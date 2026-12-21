@@ -5,7 +5,7 @@
 - Git repository initialized locally on `main` with the initial documentation baseline.
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
-- The isolated browser investigation fixture, Rust CLI scaffold, and transport-independent in-memory session and authorization core are integrated. The executable supports help and version. No authenticated HTTP transport, browser viewer, repository access, or verified production security properties exist yet.
+- The isolated browser investigation fixture, Rust CLI scaffold, in-memory session core and synthetic HTTP transport are integrated and locally tested. The browser viewer and repository access remain pending.
 
 ## Active milestone
 
@@ -17,15 +17,17 @@ M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [W
 
 [US-001](stories/US-001.md) landed at `2e99964` after independent Lead review. The dependency-free Rust package builds, all five CLI integration tests pass, and the local verification script passes all four stages from the worktree and integrated `main`.
 
-[US-002](stories/US-002.md) landed at `caaa7f5` and `2c4c7ba` after Lead review. Fourteen core tests and five CLI tests pass. The Lead requested supplemental cross-invocation isolation coverage, which passed without a production code change, and independently verified the final worktree and integrated `main`. No active work is assigned.
+[US-002](stories/US-002.md) landed at `caaa7f5` and `2c4c7ba` after Lead review. Fourteen core tests and five CLI tests pass. The Lead requested supplemental cross-invocation isolation coverage, which passed without a production code change, and independently verified the final worktree and integrated `main`.
+
+[US-003](stories/US-003.md) landed at `4d3c51f` and `3222555`. Independent worktree and final `main` verification passed all 30 tests and four Rust check stages. An intermittent oversized-header test failure was reproduced and corrected in the test without changing production code. Actual system browser launch and other OS builds remain unverified.
 
 ## Next steps
 
-1. Assign [US-003](stories/US-003.md) for the standalone CLI and authenticated loopback transport. Its brief is drilled against the integrated session core.
-2. Retain the browser investigation limitations in the M0 implementation and verification plan.
+1. Implement and review [US-004](stories/US-004.md), the trusted host and synthetic browser viewer.
+2. Verify integrated M0 security acceptance in US-005.
 
 ## Open technical decisions
 
-Playwright was used for the browser investigation. The production secure channel configuration and route-specific CSP require application verification. Timeout validation ranges and the initial Rust transport choices remain open. Git library and production frontend framework selection remain later investigations.
+Playwright was used for the browser investigation. The production secure channel configuration and route-specific CSP require application verification. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. Git library and production frontend framework selection remain later investigations.
 
 The Lead updates this checkpoint when a significant planning decision changes, a story lands, or a session closes. The repository and committed handbacks are the source of truth if status and Git state disagree.

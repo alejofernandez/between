@@ -9,3 +9,4 @@ Individual decision records will be added as the design and technical investigat
 - [0001 — Comparison modes](0001-comparison-modes.md)
 - [0002 — Local session lifecycle](0002-local-session-lifecycle.md)
 - [0003 — Browser isolation and message channel](0003-browser-isolation-spike.md)
+- [0004 — Local HTTP transport](0004-local-http-transport.md)
