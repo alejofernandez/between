@@ -6,11 +6,11 @@
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
 - The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. All M0 stories have landed. The synthetic foundation is demonstrated, with full milestone security acceptance still open.
-- The Git library investigation is complete with limitations. [ADR 0005](adr/0005-git-library-investigation.md) recommends `gix` as the first M1 adapter candidate. No production Git dependency has been added.
+- The Git library investigation is complete with limitations. The maintainer selected `gix` for the M1 adapter. No production Git dependency has been added, and safe repository access remains under implementation. See [ADR 0005](adr/0005-git-library-investigation.md).
 
 ## Active milestone
 
-M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [WORK_BREAKDOWN.md](WORK_BREAKDOWN.md).
+M1 — Safe repository access, starting with synthetic repository tests. [M0 security acceptance](../tests/M0_ACCEPTANCE.md) remains open before real data is displayed in the browser. See [M1 requirements](M1_REQUIREMENTS.md) and [WORK_BREAKDOWN.md](WORK_BREAKDOWN.md).
 
 ## In progress
 
@@ -29,10 +29,10 @@ M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [W
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Drill the M1 repository reader requirements and containment tests against the Git library evidence, starting with synthetic repositories and without exposing real data to the viewer.
+2. Implement and review [US-006](stories/US-006.md), the repository layout and directory authorization boundary. Then integrate the selected Git library for bounded metadata and object access.
 
 ## Open technical decisions
 
-The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. Gitoxide is a candidate for M1, pending adapter verification. Production frontend framework selection remains an open investigation.
+The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. Gitoxide is selected for M1, pending adapter verification. Production frontend framework selection remains an open investigation.
 
 The Lead updates this checkpoint when a significant planning decision changes, a story lands, or a session closes. The repository and committed handbacks are the source of truth if status and Git state disagree.

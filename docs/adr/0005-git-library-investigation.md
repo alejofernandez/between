@@ -1,6 +1,6 @@
 # 0005 — Git library investigation
 
-Status: investigation complete with limitations. Recommend `gix` as the first M1 repository adapter candidate. Production dependency selection remains conditional on the containment tests below.
+Status: investigation complete with limitations. The maintainer selected `gix` for M1. Production use of its APIs remains conditional on the containment tests below.
 
 ## Context
 
@@ -43,4 +43,4 @@ Start with the smallest Gitoxide feature set needed for a low-level adapter. Bef
 
 Read commits and raw objects, retain resolved endpoint IDs, and represent symlinks and gitlinks from their modes and stored data. Evaluate ignore status from authorized inputs before reading untracked file contents. Avoid processing pipelines that invoke filters, helpers or external Git operations. Capture bounded immutable snapshots for mutable comparisons and publish a refresh only after completing it. Test aggregate memory, cancellation and time budgets in addition to object allocation limits.
 
-The recommendation is based on the observed configuration and resource controls. If the required containment and non-execution properties cannot be achieved with Gitoxide, revisit the adapter design and other candidates. The browser boundary review remains separate; synthetic Git tests do not authorize real data in the viewer.
+The selection is based on the observed configuration and resource controls. If the required containment and non-execution properties cannot be achieved with Gitoxide, revisit the adapter design and other candidates. The browser boundary review remains separate; synthetic Git tests do not authorize real data in the viewer.

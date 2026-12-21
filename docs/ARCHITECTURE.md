@@ -18,7 +18,7 @@
 | UI boundary | Agreed | Sandboxed opaque-origin iframe with strict CSP |
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
 | Host-viewer channel | Implemented M0 candidate | Dedicated viewer-created `MessageChannel`; application smoke tests passed. Transferable authority and navigation limitations remain open |
-| Git implementation | Investigation complete; candidate | `gix` recommended for M1, pending adapter containment tests. See [ADR 0005](adr/0005-git-library-investigation.md) |
+| Git implementation | Selected | `gix` for M1, pending adapter containment tests. See [ADR 0005](adr/0005-git-library-investigation.md) |
 | Frontend | Open investigation | Compare Preact, vanilla TypeScript, Lit, and other small maintained options |
 | OS sandbox | Future | Deferred until after the initial release |
 | MCP and tunnel access | Future | Separate threat models required |
@@ -118,7 +118,7 @@ Compare:
 - **`gix`**: a Rust-native implementation with a different feature and security profile; and
 - **Git CLI**: high compatibility, but process execution and inherited configuration create a larger control problem.
 
-The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. It recommends `gix` for the first M1 adapter, with explicit containment, non-execution and resource limits still to verify. No production Git dependency has been added.
+The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. The maintainer selected `gix` for M1, with explicit containment, non-execution and resource limits still to verify. No production Git dependency has been added.
 
 ## Frontend spike
 
