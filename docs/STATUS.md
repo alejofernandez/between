@@ -5,7 +5,7 @@
 - Git repository initialized locally on `main` with the initial documentation baseline.
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
-- The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. Git repository access and full M0 security acceptance remain pending.
+- The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. All M0 stories have landed. The synthetic foundation is demonstrated, with full milestone security acceptance still open.
 
 ## Active milestone
 
@@ -23,13 +23,15 @@ M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [W
 
 [US-004](stories/US-004.md) landed at `04f6e8b` after independent Lead review. All 31 Rust tests, nine host protocol unit tests, and five application browser checks per engine passed on the worktree and integrated `main`. The tested engines were Chromium, Firefox, and WebKit. The actual browser navigation and transferable-port limitations remain open.
 
+[US-005](stories/US-005.md) landed at `bab09a7`. Independent worktree and integrated `main` verification passed 34 Rust tests, nine host protocol unit tests, and nine application checks per browser engine (27 total). The [M0 acceptance record](../tests/M0_ACCEPTANCE.md) maps the evidence and gaps to each requirement. No production code changed.
+
 ## Next steps
 
-1. Drill [US-005](stories/US-005.md) against the integrated M0 evidence and remaining security acceptance gaps.
-2. Verify the M0 release criteria and record unresolved limitations before starting M1.
+1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
+2. The next technical investigation is the Git library comparison (`git2`, `gix`, constrained Git CLI). It can use synthetic repositories independently of the browser and must preserve the open browser acceptance items.
 
 ## Open technical decisions
 
-The dedicated `MessageChannel` candidate and route-specific CSP are implemented and covered by application smoke tests. Full browser boundary verification remains open. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. Git library and production frontend framework selection remain later investigations.
+The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. Git library and production frontend framework selection remain later investigations.
 
 The Lead updates this checkpoint when a significant planning decision changes, a story lands, or a session closes. The repository and committed handbacks are the source of truth if status and Git state disagree.

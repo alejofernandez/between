@@ -1,6 +1,6 @@
 # M0 — Secure local foundation
 
-Status: agreed functional baseline. Technical choices and security verification remain open.
+Status: agreed functional baseline. Synthetic implementation and local verification delivered through US-005. Full milestone security acceptance remains open. See [the acceptance record](../tests/M0_ACCEPTANCE.md) and [STATUS.md](STATUS.md).
 
 ## Objective
 
@@ -74,4 +74,4 @@ Run the M0 browser security tests against Chromium, Firefox, and WebKit. Record 
 
 US-003 defines the timeout ranges and minimal HTTP contract. SPIKE-001 used Playwright for browser automation. US-004 defines the first application host and viewer policies. US-005 completes the integrated verification and records remaining limitations.
 
-The browser isolation and message-channel spike will validate the proposed channel, security headers, navigation restrictions, and browser behavior. Its results will inform the final M0 design.
+The browser isolation spike and application tests provide complementary evidence. [ADR 0003](adr/0003-browser-isolation-spike.md) records the remaining navigation and transferable-port limitations. The application matrix confirms ordinary reload detection and tested DOM and credential isolation, while broader browser effects still need review before exposing real repository data. The actual default-browser opener also remains a manual check.
