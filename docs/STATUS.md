@@ -5,7 +5,7 @@
 - Git repository initialized locally on `main` with the initial documentation baseline.
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
-- The isolated browser investigation fixture, Rust CLI scaffold, in-memory session core and synthetic HTTP transport are integrated and locally tested. The browser viewer and repository access remain pending.
+- The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. Git repository access and full M0 security acceptance remain pending.
 
 ## Active milestone
 
@@ -21,13 +21,15 @@ M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [W
 
 [US-003](stories/US-003.md) landed at `4d3c51f` and `3222555`. Independent worktree and final `main` verification passed all 30 tests and four Rust check stages. An intermittent oversized-header test failure was reproduced and corrected in the test without changing production code. Actual system browser launch and other OS builds remain unverified.
 
+[US-004](stories/US-004.md) landed at `04f6e8b` after independent Lead review. All 31 Rust tests, nine host protocol unit tests, and five application browser checks per engine passed on the worktree and integrated `main`. The tested engines were Chromium, Firefox, and WebKit. The actual browser navigation and transferable-port limitations remain open.
+
 ## Next steps
 
-1. Implement and review [US-004](stories/US-004.md), the trusted host and synthetic browser viewer.
-2. Verify integrated M0 security acceptance in US-005.
+1. Drill [US-005](stories/US-005.md) against the integrated M0 evidence and remaining security acceptance gaps.
+2. Verify the M0 release criteria and record unresolved limitations before starting M1.
 
 ## Open technical decisions
 
-Playwright was used for the browser investigation. The production secure channel configuration and route-specific CSP require application verification. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. Git library and production frontend framework selection remain later investigations.
+The dedicated `MessageChannel` candidate and route-specific CSP are implemented and covered by application smoke tests. Full browser boundary verification remains open. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. Git library and production frontend framework selection remain later investigations.
 
 The Lead updates this checkpoint when a significant planning decision changes, a story lands, or a session closes. The repository and committed handbacks are the source of truth if status and Git state disagree.

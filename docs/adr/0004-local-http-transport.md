@@ -1,6 +1,6 @@
 # 0004 — Local HTTP transport
 
-Status: implemented for M0. Browser integration and release verification remain pending.
+Status: implemented for M0. Browser integration is locally tested. Release verification remains pending.
 
 ## Decision
 
@@ -19,6 +19,6 @@ These are prototype limits. Revisit them when real comparison data is introduced
 
 ## Security considerations
 
-Every application response carries no-store, no-referrer and nosniff headers. The placeholder document uses a deny-by-default CSP. Hyper may generate generic protocol errors and interim responses before application routing, so application headers are not guaranteed on those responses. Protected responses pass through the application response builder.
+Every application response carries no-store, no-referrer and nosniff headers. The host and viewer documents use deny-by-default, route-specific CSP introduced in US-004. Hyper may generate generic protocol errors and interim responses before application routing, so application headers are not guaranteed on those responses. Protected responses pass through the application response builder.
 
-Local synthetic process tests exercise the transport, input limits and shutdown. Refer to the story outcome for the reviewed evidence. Actual browser launch, credential handling and viewer isolation require separate verification.
+Local synthetic process tests exercise the transport, input limits and shutdown. Refer to the story outcome for the reviewed evidence. US-004 adds application smoke and host protocol verification. Actual default browser launch and wider viewer isolation still require separate verification.

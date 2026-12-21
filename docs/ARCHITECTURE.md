@@ -17,13 +17,13 @@
 | Mutable comparisons | Agreed | Stable snapshot with manual refresh within the session's immutable resource scope |
 | UI boundary | Agreed | Sandboxed opaque-origin iframe with strict CSP |
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
-| Host-viewer channel | Proposed with spike evidence | Dedicated `MessageChannel` as M0 candidate; transferable authority and navigation limitations require M0 verification |
+| Host-viewer channel | Implemented M0 candidate | Dedicated viewer-created `MessageChannel`; application smoke tests passed. Transferable authority and navigation limitations remain open |
 | Git implementation | Open investigation | Compare `git2`, `gix`, and carefully constrained Git CLI use |
 | Frontend | Open investigation | Compare Preact, vanilla TypeScript, Lit, and other small maintained options |
 | OS sandbox | Future | Deferred until after the initial release |
 | MCP and tunnel access | Future | Separate threat models required |
 
-The M0 session and transport have automated tests. The browser boundary and wider release security requirements still require application verification. See [STATUS.md](STATUS.md) for current evidence and limitations.
+The M0 session, transport and synthetic browser flow have automated tests. Full browser boundary and release security acceptance remain pending. See [STATUS.md](STATUS.md) for current evidence and limitations.
 
 ## Standalone design
 
@@ -84,15 +84,15 @@ Optional capabilities can grant specific additional resources before session est
 
 The trusted host and viewer are separate trust zones even though one server provides both documents. The iframe omits `allow-same-origin`, which gives its document an opaque origin. It must not have direct backend credentials or network access.
 
-The leading communication proposal is:
+The implemented M0 communication candidate is:
 
-1. the host creates the expected iframe and a `MessageChannel`;
-2. a minimal, validated bootstrap transfers one port to that browsing context;
+1. the host creates the expected iframe and a noncredential bootstrap marker;
+2. the viewer creates a `MessageChannel` and transfers a port to the exact host origin in response to the validated probe;
 3. possession of the port acts as a communication capability;
 4. every message is still schema-checked and authorized; and
-5. navigation, session revocation, or shutdown closes the port.
+5. the host closes the port on a detected lifecycle change or failed backend operation. Backend revocation takes effect independently of browser detection.
 
-This is not yet a guarantee. [SPIKE-001](adr/0003-browser-isolation-spike.md) recorded positive synthetic channel and opaque-origin isolation results, as well as limitations involving iframe navigation and transferable port authority. Production tests must cover those boundaries. A simpler or different channel may be chosen if evidence shows the proposal is unsafe or incompatible.
+The M0 application passed smoke tests on Chromium, Firefox and WebKit. [SPIKE-001](adr/0003-browser-isolation-spike.md) also recorded synthetic channel and opaque-origin isolation observations, as well as limitations involving iframe navigation and transferable port authority. US-005 must assess the remaining application boundary verification. A simpler or different channel may be chosen if evidence shows the candidate is unsafe or incompatible.
 
 The viewer should use a host-independent, typed request and response contract. JSON-RPC is the proposed protocol, with future MCP Apps compatibility as an evaluation criterion. Only the standalone host communicates with the HTTP backend. The browser isolation spike will also evaluate navigation-based data disclosure, which CSP alone may be unable to prevent.
 

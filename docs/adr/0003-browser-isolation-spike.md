@@ -36,3 +36,9 @@ Continue with an opaque-origin sandbox, a restrictive route-specific CSP, and a 
 Keep the host and server restricted to necessary local routes, avoid credential-bearing diagnostics, reject unexpected inputs and requests, and prohibit implicit external network access. Evaluate a build-approved self-contained script policy to reduce allowed resource request surfaces.
 
 The remaining navigation and channel limitations must be considered in the real M0 application. The spike does not authorize exposing repository data or weakening the standalone security requirements. M0 completion still requires reviewed evidence against the production-like browser, session, and authorization boundaries, with any accepted residual limitation explicitly recorded.
+
+## M0 application evidence
+
+US-004 implemented the candidate with the viewer-created channel, versioned bootstrap, exact host origin and route-specific CSP. The Lead independently ran the five application smoke checks on Chromium, Firefox and WebKit in the reviewed worktree and integrated `main`. All checks passed in both runs. Nine host protocol unit tests also passed. See [US-004](../stories/US-004.md) for exact versions and results.
+
+The smoke tests exercise the normal application, opaque iframe origin, reload and replay denial, and reporting backend loss. They leave the previous navigation and port-transfer limitations unresolved. Actual browser channel revocation and wider isolation evidence remain US-005 work.

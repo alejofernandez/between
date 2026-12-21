@@ -28,7 +28,7 @@ Goal: establish the local authentication, authorization, and browser isolation m
 | [US-001](stories/US-001.md) | Establish Rust project and local verification | SPIKE-001 | `landed` | Implementer (Codex), Lead review |
 | [US-002](stories/US-002.md) | Implement session lifecycle and authorization core | US-001 | `landed` | Implementer (Codex), Lead review |
 | [US-003](stories/US-003.md) | Implement standalone CLI and authenticated loopback transport | US-002 | `landed` | Implementer (Codex), Lead review |
-| [US-004](stories/US-004.md) | Implement trusted host and sandboxed synthetic viewer | SPIKE-001, US-003 | `drilled` | Unassigned |
+| [US-004](stories/US-004.md) | Implement trusted host and sandboxed synthetic viewer | SPIKE-001, US-003 | `landed` | Implementer (Codex), Lead review |
 | [US-005](stories/US-005.md) | Verify M0 security acceptance and shutdown paths | US-004 | `planned` | Unassigned |
 
 ### Assignment record
@@ -37,6 +37,7 @@ Goal: establish the local authentication, authorization, and browser isolation m
 - **US-001:** Implementer, Codex sub-agent (GPT-6.2-sol). Branch `build/m0-us-001-scaffold`, dedicated worktree `between-us-001/Code diff tool`, base `e055202`. Reviewed and fast-forwarded `2e99964`. Clean handback with no rework. The Lead independently ran all four verification stages in the worktree, from another working directory, and on integrated `main`; five CLI tests passed in each run.
 - **US-002:** Implementer, Codex sub-agent (GPT-6.2-sol). Branch `feat/m0-us-002-session-core`, dedicated worktree `between-us-002/Code diff tool`, base `94ac3ff`. Reviewed and fast-forwarded implementation `caaa7f5` and supplemental test `2c4c7ba`. Light review rework: add cross-invocation credential isolation coverage, with no production code change. Lead independently passed all four Rust verification stages on the final worktree and integrated `main`, with 14 core and five CLI tests.
 - **US-003:** Implementer, Codex sub-agent (GPT-6.2-sol). Branch `feat/m0-us-003-transport`, dedicated worktree `between-us-003/Code diff tool`, base `9e57d22`. Reviewed and fast-forwarded `4d3c51f` and test correction `3222555`. First integrated run exposed an intermittent reset during oversized-header rejection. The Implementer reproduced it, strengthened boundary assertions and accounted for early TCP closure in the oversized-request test. Final Lead verification passed all four Rust stages in the worktree and on integrated `main` (30 tests).
+- **US-004:** Implementer, Codex sub-agent (GPT-6, `/root/us_004`). Branch `feat/m0-us-004-viewer`, dedicated worktree `between-us-004/Code diff tool`, base `290c984`. Reviewed and fast-forwarded `04f6e8b`. Lead independently passed the Rust verification stages (31 tests), nine host protocol unit tests and 15 application browser check groups on the final worktree and integrated `main`. The preliminary review identified a temporary fragment reference in the RegExp result, which the Implementer removed before handback.
 
 When assigning work, record the story ID, role, actual agent/model, branch, worktree, base commit, and any dependent review. When work is handed back, record its commit and switch the story to `in-review`. On integration, record the reviewed and landed commits and update the story outcome and [STATUS.md](STATUS.md).
 
