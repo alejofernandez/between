@@ -41,6 +41,8 @@ We also consider:
 4. **Authorization layer to repository reader.** Valid operations must still stay inside immutable resource constraints.
 5. **Repository data to parser and renderer.** All parsed and displayed values remain untrusted data.
 
+For filesystem access, caller-granted directory authority is distinct from Git's repository-controlled pointers. The M1 layout API retains directory descriptors for authorized roots and reads pointers through bounded, no-follow access. It does not open ungranted pointer destinations. General object and working-copy access still needs verification, including hard links, mounted filesystems and nested working copies. See [ADR 0006](adr/0006-repository-layout-authorization.md).
+
 ## Required protections
 
 The design intends to protect against:

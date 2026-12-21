@@ -11,3 +11,4 @@ Individual decision records will be added as the design and technical investigat
 - [0003 — Browser isolation and message channel](0003-browser-isolation-spike.md)
 - [0004 — Local HTTP transport](0004-local-http-transport.md)
 - [0005 — Git library investigation](0005-git-library-investigation.md)
+- [0006 — Repository layout authorization](0006-repository-layout-authorization.md)

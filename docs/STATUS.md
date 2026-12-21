@@ -6,7 +6,7 @@
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
 - The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. All M0 stories have landed. The synthetic foundation is demonstrated, with full milestone security acceptance still open.
-- The Git library investigation is complete with limitations. The maintainer selected `gix` for the M1 adapter. No production Git dependency has been added, and safe repository access remains under implementation. See [ADR 0005](adr/0005-git-library-investigation.md).
+- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository layout authorization API is implemented with read-only directory descriptors on Unix. No production Git dependency or repository object reader has been added. See [ADR 0005](adr/0005-git-library-investigation.md) and [ADR 0006](adr/0006-repository-layout-authorization.md).
 
 ## Active milestone
 
@@ -26,10 +26,12 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 
 [US-005](stories/US-005.md) landed at `bab09a7`. Independent worktree and integrated `main` verification passed 34 Rust tests, nine host protocol unit tests, and nine application checks per browser engine (27 total). The [M0 acceptance record](../tests/M0_ACCEPTANCE.md) maps the evidence and gaps to each requirement. No production code changed.
 
+[US-006](stories/US-006.md) landed at `69436cd`. The Lead independently reviewed the code and passed all 47 Rust tests (including 13 synthetic repository tests) and four Rust verification stages in the worktree and on integrated `main`. Other platforms remain unverified. The application still uses only synthetic data.
+
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Implement and review [US-006](stories/US-006.md), the repository layout and directory authorization boundary. Then integrate the selected Git library for bounded metadata and object access.
+2. Drill the next M1 story for bounded repository configuration and metadata validation and Gitoxide access without bypassing the directory authorization boundary. Review external alternates, includes, redirections and object replacement behavior before repository object reads.
 
 ## Open technical decisions
 

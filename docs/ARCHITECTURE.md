@@ -106,6 +106,8 @@ Index and working-tree comparisons are part of M1. Capture a stable comparison s
 
 Linked worktrees require separate authorization for their working directory, worktree-specific Git metadata, and shared Git metadata or objects. Access to shared metadata does not grant access to sibling working directories. Validate repository-controlled pointers before opening their targets.
 
+US-006 implements initial ordinary and linked layout authorization with owned Unix directory descriptors and bounded, no-follow metadata reads. The descriptor identifies the authorized directory independently of its display path. Future Gitoxide readers must preserve this boundary throughout their reads. See [ADR 0006](adr/0006-repository-layout-authorization.md) for the controls and remaining limits.
+
 Display submodules as commit references and repository-content symlinks as link target text. Do not dereference these symlinks, including links inside the authorized worktree. Recursive submodule access remains a future capability.
 
 Reject external alternate object stores and external configuration includes in the initial release. Ignore environment variables that redirect repository access outside the authorized resource model. Report missing objects without fetching them. The repository adapter must guard against path replacement between validation and access.

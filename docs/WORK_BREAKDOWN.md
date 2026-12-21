@@ -49,9 +49,11 @@ See [M1 requirements](M1_REQUIREMENTS.md). Work starts with synthetic repository
 | ID | Story | Dependencies | Status | Assignee |
 | --- | --- | --- | --- | --- |
 | [SPIKE-002](stories/SPIKE-002.md) | Investigate Git library candidates | Synthetic fixture, independent of browser acceptance | `landed` | Lead (Codex) |
-| [US-006](stories/US-006.md) | Establish repository and worktree authorization boundary | SPIKE-002 | `drilled` | Unassigned |
+| [US-006](stories/US-006.md) | Establish repository and worktree authorization boundary | SPIKE-002 | `landed` | Implementer (Codex), Lead review |
 
 SPIKE-002 was completed by the Lead directly as an investigation. Its [reproduction record](../experiments/git-library/README.md) contains the fixture, exact probes and locked versions. The maintainer selected `gix`. Remaining repository adapter boundaries will be addressed by successive stories. Full M0 browser acceptance remains open.
+
+- **US-006:** Implementer, Codex sub-agent (GPT-6, `/root/us_006`). Branch `feat/m1-us-006-repository-boundary`, dedicated worktree `between-us-006/Code diff tool`, base `d5d7a40`. Reviewed and fast-forwarded `69436cd`. Preliminary Lead review requested no-follow opens of explicit metadata grants and narrowed reserved metadata namespace checks to their actual locations. The Implementer reproduced both findings and added regression tests before handback. All 47 Rust tests and four verification stages passed independently in the worktree and on integrated `main`.
 
 ## Later milestones
 
