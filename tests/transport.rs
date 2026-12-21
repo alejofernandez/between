@@ -1,5 +1,5 @@
 //! Tests only the child processes and synthetic data created by this suite.
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -80,6 +80,43 @@ impl Demo {
         let mut reply = String::new();
         stream.read_to_string(&mut reply).expect("read response");
         reply
+    }
+
+    // The parser can reject before reading an entire oversized request. TCP
+    // may reset such a connection because unread bytes remain in its buffer.
+    // Still require the expected status whenever it survives that reset.
+    fn assert_early_rejection(&self, request: &str, expected: u16) {
+        let mut stream = self.connect();
+        if let Err(error) = stream.write_all(request.as_bytes()) {
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
+                ),
+                "unexpected send failure"
+            );
+        }
+        let mut reply = String::new();
+        let reset = match stream.read_to_string(&mut reply) {
+            Ok(_) => false,
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => true,
+            Err(error) => panic!("unexpected receive failure: {error}"),
+        };
+        let expected_status = format!("HTTP/1.1 {expected} ");
+        if reset && reply.len() < expected_status.len() {
+            assert!(
+                expected_status.starts_with(&reply),
+                "partial response must agree with rejection status"
+            );
+            return;
+        }
+        assert!(
+            reply.starts_with(&expected_status),
+            "expected HTTP {expected} rejection"
+        );
+        if expected == 413 && reply.contains("\r\n\r\n") {
+            status(&reply, expected);
+        }
     }
 
     fn headers(&self) -> String {
@@ -318,21 +355,34 @@ fn rejects_invalid_request_headers_and_envelopes() {
 // SR-31, SR-32: exercise the request budgets on this test's demo only.
 #[test]
 fn request_budgets_are_enforced() {
+    const LIMIT: usize = 16 * 1024;
     let demo = Demo::start(&[]);
     let headers = demo.headers();
     let mut body = format!(r#"{{"ticket":"{}"}}"#, demo.ticket);
-    body.push_str(&" ".repeat(16 * 1024));
-    let reply = demo.roundtrip("POST", "/api/session/redeem", &headers, &body);
+    body.push_str(&" ".repeat(LIMIT + 1 - body.len()));
+
+    // Declared size alone is enough for early rejection. No bytes can be left
+    // unread in the TCP receive buffer, so require a complete 413 response.
+    let reply = demo.raw_roundtrip(&format!("POST /api/session/redeem HTTP/1.1\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n", body.len()));
     status(&reply, 413);
-    let reply = demo.raw_roundtrip(&format!("POST /api/session/redeem HTTP/1.1\r\nConnection: close\r\n{headers}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len()));
+
+    // Send the whole oversized chunk's data, but no trailing framing. The
+    // streaming budget must reject as soon as the extra body byte arrives.
+    let reply = demo.raw_roundtrip(&format!("POST /api/session/redeem HTTP/1.1\r\nConnection: close\r\n{headers}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}", body.len()));
     status(&reply, 413);
-    let reply = demo.roundtrip(
-        "GET",
-        "/",
-        &format!("{headers}X-Size: {}\r\n", "a".repeat(16 * 1024)),
-        "",
-    );
+
+    let prefix = format!("GET / HTTP/1.1\r\nConnection: close\r\n{headers}X-Size: ");
+    // A complete header section of exactly LIMIT bytes is accepted.
+    let reply = demo.raw_roundtrip(&format!(
+        "{prefix}{}\r\n\r\n",
+        "a".repeat(LIMIT - prefix.len() - 4)
+    ));
+    status(&reply, 200);
+    // An incomplete section at that same byte count cannot fit the required
+    // terminator. All bytes sent are within the parser buffer; expect 431.
+    let reply = demo.raw_roundtrip(&format!("{prefix}{}", "a".repeat(LIMIT - prefix.len())));
     assert!(reply.starts_with("HTTP/1.1 431 "), "header bytes rejected");
+
     let reply = demo.roundtrip(
         "GET",
         "/",
@@ -340,6 +390,15 @@ fn request_budgets_are_enforced() {
         "",
     );
     assert!(reply.starts_with("HTTP/1.1 431 "), "header count rejected");
+
+    // A client may already have transmitted the full oversized request when
+    // rejection occurs. Exercise this with a valid redemption ticket, then
+    // prove the rejected requests did not consume it.
+    demo.assert_early_rejection(&format!("POST /api/session/redeem HTTP/1.1\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()), 413);
+    demo.assert_early_rejection(&format!("POST /api/session/redeem HTTP/1.1\r\nConnection: close\r\n{headers}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len()), 413);
+    let valid_body = format!(r#"{{"ticket":"{}"}}"#, demo.ticket);
+    demo.assert_early_rejection(&format!("POST /api/session/redeem HTTP/1.1\r\nConnection: close\r\n{headers}X-Size: {}\r\nContent-Length: {}\r\n\r\n{valid_body}", "a".repeat(LIMIT), valid_body.len()), 431);
+
     let reply = demo.raw_roundtrip(&format!("GET / HTTP/1.0\r\n{headers}\r\n"));
     assert!(
         reply.starts_with("HTTP/1.0 400 "),
@@ -361,7 +420,10 @@ fn request_budgets_are_enforced() {
         .expect("overdue connection closes");
     assert!(start.elapsed() < Duration::from_secs(7));
     assert!(!reply.contains("200 OK"));
-    demo.redeem();
+    // The padded JSON body is valid at exactly the accepted byte limit. A
+    // successful single redemption proves none of the rejections consumed it.
+    let reply = demo.roundtrip("POST", "/api/session/redeem", &headers, &body[..LIMIT]);
+    status(&reply, 200);
 }
 
 #[test]
