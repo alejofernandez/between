@@ -2,11 +2,11 @@
 
 Between is a local, security-first tool for understanding code changes. The first product is a standalone CLI that provides a single-use URL to a browser-based diff viewer. The longer-term goal is to expose the same authorized capabilities to other interfaces, including headless tools and MCP Apps.
 
-The initial Rust CLI scaffold is available, with MIT license metadata. The viewer is not implemented yet. The security properties in these documents are requirements and proposals, not verified guarantees.
+The initial Rust CLI and local synthetic session transport are available, with MIT license metadata. The viewer is not implemented yet. The security properties in these documents are requirements and proposals, with verification evidence recorded as implementation progresses.
 
 ## Quick start
 
-Install Rust 1.85 or newer with Cargo, rustfmt, and Clippy. The scaffold was tested on macOS with Rust and Cargo 1.85.0, rustfmt 1.8.0, and Clippy 0.1.85. The package uses Rust edition 2024. The session core uses `getrandom` for operating-system randomness and `subtle` for fixed-size credential comparison. `Cargo.lock` records the dependency resolution.
+Install Rust 1.85 or newer with Cargo, rustfmt, and Clippy. The package uses Rust edition 2024. The session core uses `getrandom` for operating-system randomness and `subtle` for fixed-size credential comparison. The HTTP transport uses Hyper's HTTP/1 server, Tokio for connection and shutdown handling, `hyper-util` for the Tokio adapter, `http-body-util` for bounded body collection, and Serde with `serde_json` for request and response schemas. `Cargo.lock` records the Rust 1.85-compatible dependency resolution.
 
 On a new development environment, fetch the locked dependencies once with `cargo fetch --locked` (requires access to crates.io). Subsequent verification and build commands run offline.
 
@@ -17,11 +17,22 @@ cargo build --locked --offline
 ./target/debug/between --help
 ./target/debug/between --version
 ./scripts/verify.sh
+./target/debug/between --demo
 ```
 
-The executable currently supports `--help` and `--version`. An invocation without arguments reports that the viewer is unavailable and exits with an error. Unsupported arguments also return an error.
+`--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. The static page explains that the viewer is pending. It has no automatic ticket redemption or Git data.
 
-The in-memory session core is exercised by local Rust tests using synthetic comparisons. HTTP transport and the browser viewer are not implemented yet.
+On macOS, `--demo --open` explicitly opens the launch URL using the system opener. Other platforms report that browser launch is unsupported. Automated checks exercise the launch contract without opening a browser. Use Ctrl+C to stop the server. It also stops when the ticket expires, the absolute session lifetime expires, or the session becomes idle. The reason is reported on stderr.
+
+| Option | Default | Allowed range |
+| --- | --- | --- |
+| `--ticket-ttl` | `60s` | `1s`–`10m` |
+| `--session-ttl` | `2h` | `1s`–`24h` |
+| `--idle-timeout` | `15m` | `1s`–`24h` |
+
+Durations require a positive integer followed by `s`, `m`, or `h`. An invocation without `--demo` reports that Git comparisons are unavailable, except for `--help` and `--version`. Unsupported, duplicate, or invalid options return an error.
+
+The Rust tests exercise the in-memory session core and the real CLI and HTTP interfaces using synthetic comparisons. Browser isolation, credential removal from the browser URL, repository access, and the viewer remain future implementation work.
 
 The verification command runs formatting, Clippy, tests, and build in order and reports any failed stage. It can also be run via its absolute path from another working directory. Browser isolation experiments under `experiments/` are separate from Rust verification and are not run by this command.
 

@@ -1,0 +1,441 @@
+//! Standalone loopback transport. Authority remains in the session dispatcher.
+use crate::cli::DemoOptions;
+use between::session::{
+    ComparisonId, EndReason, Policy, Response as SessionResponse, Scope, SessionManager,
+};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Body, Bytes, Incoming};
+use hyper::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, HeaderName, HeaderValue, ORIGIN,
+};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode, Version};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::convert::Infallible;
+use std::future::Future;
+use std::io::{self, Write};
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::{interval, timeout};
+
+const MAX_BYTES: usize = 16 * 1024;
+const MAX_HEADERS: usize = 32;
+const MAX_CONNECTIONS: usize = 32;
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+const PLACEHOLDER: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Between demo</title><h1>Between demo</h1><p>The viewer is not implemented yet.</p></html>";
+const CSP: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+type Reply = Response<Full<Bytes>>;
+
+struct Server {
+    sessions: SessionManager,
+    authority: String,
+    origin: String,
+}
+
+pub fn run(options: DemoOptions) -> Result<&'static str, &'static str> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "runtime initialization failed")?;
+    runtime.block_on(run_async(options, &mut io::stdout().lock(), open_browser))
+}
+
+async fn run_async<F, Fut>(
+    options: DemoOptions,
+    stdout: &mut impl Write,
+    opener: F,
+) -> Result<&'static str, &'static str>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<(), &'static str>>,
+{
+    let interrupt = interrupt_signal()?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|_| "loopback listener initialization failed")?;
+    let authority = listener
+        .local_addr()
+        .map_err(|_| "loopback address unavailable")?
+        .to_string();
+    let origin = format!("http://{authority}");
+    let policy = Policy::new(ComparisonId::DemoA, &[Scope::SessionRead, Scope::DiffRead]);
+    let (sessions, launch_url) = {
+        let (sessions, ticket) = SessionManager::create(policy, options.limits)
+            .map_err(|_| "session initialization failed")?;
+        let launch_url = format!("{origin}/#ticket={}", ticket.to_hex());
+        (sessions, launch_url)
+    };
+    let server = Arc::new(Server {
+        sessions,
+        authority,
+        origin,
+    });
+    tokio::pin!(interrupt);
+    let launch = tokio::select! {
+        biased;
+        signal = &mut interrupt => {
+            let _ = server.sessions.revoke();
+            return signal.map(|_| "interrupted");
+        }
+        result = deliver_launch(launch_url, options.open, stdout, opener) => result,
+    };
+    if let Err(message) = launch {
+        let _ = server.sessions.revoke();
+        return Err(message);
+    }
+
+    let mut connections = JoinSet::new();
+    let mut timer = interval(Duration::from_millis(50));
+    let result = loop {
+        tokio::select! {
+            biased;
+            signal = &mut interrupt => {
+                break signal.map(|_| "interrupted");
+            }
+            _ = timer.tick() => {
+                match server.sessions.poll() {
+                    Ok(Some(reason)) => break Ok(termination_message(reason)),
+                    Ok(None) => {},
+                    Err(_) => break Err("session unavailable"),
+                }
+            }
+            _ = connections.join_next(), if !connections.is_empty() => {},
+            accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                match accepted {
+                    Ok((socket, _)) => { connections.spawn(serve(socket, Arc::clone(&server))); }
+                    Err(_) => break Err("loopback listener failed"),
+                }
+            }
+        }
+    };
+    let _ = server.sessions.revoke();
+    drop(listener);
+    connections.shutdown().await;
+    result
+}
+
+#[cfg(unix)]
+fn interrupt_signal() -> Result<impl Future<Output = Result<(), &'static str>>, &'static str> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt =
+        signal(SignalKind::interrupt()).map_err(|_| "signal initialization failed")?;
+    let mut terminate =
+        signal(SignalKind::terminate()).map_err(|_| "signal initialization failed")?;
+    Ok(async move {
+        tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
+        Ok(())
+    })
+}
+
+#[cfg(not(unix))]
+fn interrupt_signal() -> Result<impl Future<Output = Result<(), &'static str>>, &'static str> {
+    Ok(async {
+        tokio::signal::ctrl_c()
+            .await
+            .map_err(|_| "signal handling failed")
+    })
+}
+
+fn termination_message(reason: EndReason) -> &'static str {
+    match reason {
+        EndReason::TicketExpired => "ticket expired",
+        EndReason::AbsoluteLifetime => "absolute lifetime expired",
+        EndReason::IdleTimeout => "idle timeout",
+        EndReason::Revoked => "session revoked",
+        EndReason::CredentialFailure => "credential generation failed",
+        EndReason::InvalidDeadline => "invalid session deadline",
+    }
+}
+
+async fn deliver_launch<F, Fut>(
+    url: String,
+    open: bool,
+    stdout: &mut impl Write,
+    opener: F,
+) -> Result<(), &'static str>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<(), &'static str>>,
+{
+    if open {
+        opener(url).await
+    } else {
+        writeln!(stdout, "{url}")
+            .and_then(|_| stdout.flush())
+            .map_err(|_| "launch output failed")
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn open_browser(url: String) -> Result<(), &'static str> {
+    use std::process::Stdio;
+    let mut command = tokio::process::Command::new("/usr/bin/open");
+    command
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    match timeout(CONNECTION_TIMEOUT, command.status()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        _ => Err("browser launch failed"),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn open_browser(_: String) -> Result<(), &'static str> {
+    Err("browser launch is unsupported on this platform")
+}
+
+async fn serve(socket: TcpStream, server: Arc<Server>) {
+    let service = service_fn(move |request| {
+        let server = Arc::clone(&server);
+        async move { Ok::<_, Infallible>(server.handle(request).await) }
+    });
+    let connection = http1::Builder::new()
+        .keep_alive(false)
+        .max_headers(MAX_HEADERS)
+        .max_header_size(MAX_BYTES)
+        .max_buf_size(MAX_BYTES)
+        .timer(TokioTimer::new())
+        .header_read_timeout(CONNECTION_TIMEOUT)
+        .serve_connection(TokioIo::new(socket), service);
+    // Drop the connection when either parsing, body collection, or sending stalls.
+    let _ = timeout(CONNECTION_TIMEOUT, connection).await;
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RedeemRequest {
+    ticket: String,
+}
+
+#[derive(Serialize)]
+struct RedeemReply {
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RpcRequest {
+    v: u32,
+    id: u64,
+    op: String,
+    resource: Option<String>,
+}
+
+impl Server {
+    async fn handle(&self, request: Request<Incoming>) -> Reply {
+        if request.version() != Version::HTTP_11
+            || request.uri().scheme().is_some()
+            || request.uri().authority().is_some()
+            || request.uri().query().is_some()
+        {
+            return error(StatusCode::BAD_REQUEST);
+        }
+        if single_header(request.headers(), HOST) != Some(self.authority.as_str()) {
+            return error(StatusCode::FORBIDDEN);
+        }
+        if request.body().size_hint().lower() > MAX_BYTES as u64 {
+            return error(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        match (request.method(), request.uri().path()) {
+            (&Method::GET, "/") => {
+                if !request.body().is_end_stream() {
+                    return error(StatusCode::BAD_REQUEST);
+                }
+                let mut reply = response(
+                    StatusCode::OK,
+                    "text/html; charset=utf-8",
+                    Bytes::from_static(PLACEHOLDER.as_bytes()),
+                );
+                reply
+                    .headers_mut()
+                    .insert("content-security-policy", HeaderValue::from_static(CSP));
+                reply
+            }
+            (&Method::POST, "/api/session/redeem" | "/api/rpc") => self.post(request).await,
+            (_, "/" | "/api/session/redeem" | "/api/rpc") => error(StatusCode::METHOD_NOT_ALLOWED),
+            _ => error(StatusCode::NOT_FOUND),
+        }
+    }
+
+    async fn post(&self, request: Request<Incoming>) -> Reply {
+        let headers = request.headers();
+        if single_header(headers, ORIGIN) != Some(self.origin.as_str()) {
+            return error(StatusCode::FORBIDDEN);
+        }
+        if !single_header(headers, CONTENT_TYPE)
+            .is_some_and(|value| value.eq_ignore_ascii_case("application/json"))
+        {
+            return error(StatusCode::BAD_REQUEST);
+        }
+        let redeem = request.uri().path() == "/api/session/redeem";
+        let bearer = if redeem {
+            None
+        } else {
+            match single_header(headers, AUTHORIZATION)
+                .and_then(|value| value.strip_prefix("Bearer "))
+            {
+                Some(token) => Some(token.to_owned()),
+                None => return error(StatusCode::FORBIDDEN),
+            }
+        };
+        let body = match Limited::new(request.into_body(), MAX_BYTES).collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(error_value) if error_value.is::<http_body_util::LengthLimitError>() => {
+                return error(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            Err(_) => return error(StatusCode::BAD_REQUEST),
+        };
+        // Serde's derived struct decoder also supports positional arrays. The
+        // transport contract permits only JSON objects.
+        if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+            return error(StatusCode::BAD_REQUEST);
+        }
+        if redeem {
+            let Ok(RedeemRequest { ticket }) = serde_json::from_slice(&body) else {
+                return error(StatusCode::BAD_REQUEST);
+            };
+            return match self.sessions.redeem(&ticket) {
+                Ok(token) => json_reply(&RedeemReply {
+                    token: token.to_hex(),
+                }),
+                Err(_) => error(StatusCode::FORBIDDEN),
+            };
+        }
+        let Ok(call) = serde_json::from_slice::<RpcRequest>(&body) else {
+            return error(StatusCode::BAD_REQUEST);
+        };
+        if call.v != 1 {
+            return error(StatusCode::BAD_REQUEST);
+        }
+        let Some(token) = bearer else {
+            return error(StatusCode::FORBIDDEN);
+        };
+        match self
+            .sessions
+            .dispatch(&token, &call.op, call.resource.as_deref())
+        {
+            Ok(result) => json_reply(&json!({"v": 1, "id": call.id, "result": rpc_result(result)})),
+            Err(_) => error(StatusCode::FORBIDDEN),
+        }
+    }
+}
+
+fn single_header(headers: &hyper::HeaderMap, name: HeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
+}
+
+fn rpc_result(result: SessionResponse) -> Value {
+    match result {
+        SessionResponse::Session { comparison, scopes } => {
+            let scopes = scopes
+                .into_iter()
+                .map(|scope| match scope {
+                    Scope::SessionRead => "session:read",
+                    Scope::DiffRead => "diff:read",
+                })
+                .collect::<Vec<_>>();
+            json!({"comparison": comparison.as_str(), "scopes": scopes})
+        }
+        SessionResponse::Comparison { id, text } => json!({"id": id.as_str(), "text": text}),
+    }
+}
+
+fn response(status: StatusCode, content_type: &'static str, body: Bytes) -> Reply {
+    let mut reply = Response::new(Full::new(body));
+    *reply.status_mut() = status;
+    let headers = reply.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    reply
+}
+
+fn json_reply(value: &impl Serialize) -> Reply {
+    match serde_json::to_vec(value) {
+        Ok(body) => response(StatusCode::OK, "application/json", Bytes::from(body)),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+fn error(status: StatusCode) -> Reply {
+    response(
+        status,
+        "application/json",
+        Bytes::from_static(b"{\"error\":\"request rejected\"}"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SYNTHETIC_URL: &str = "http://127.0.0.1:1234/#ticket=synthetic";
+
+    #[tokio::test]
+    async fn launch_delivers_url_once_to_requested_destination() {
+        let mut output = Vec::new();
+        let mut invoked = false;
+        deliver_launch(SYNTHETIC_URL.to_owned(), false, &mut output, |_| async {
+            panic!("default launch must not invoke opener")
+        })
+        .await
+        .unwrap();
+        assert_eq!(output, format!("{SYNTHETIC_URL}\n").into_bytes());
+        output.clear();
+        deliver_launch(SYNTHETIC_URL.to_owned(), true, &mut output, |url| {
+            invoked = true;
+            assert!(url == SYNTHETIC_URL);
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+        assert!(invoked);
+        assert!(output.is_empty());
+    }
+
+    #[tokio::test]
+    async fn opener_failure_releases_listener_without_fallback_output() {
+        let mut output = Vec::new();
+        let mut address = None;
+        let result = run_async(
+            DemoOptions {
+                open: true,
+                limits: Default::default(),
+            },
+            &mut output,
+            |url| {
+                let authority = url
+                    .strip_prefix("http://")
+                    .unwrap()
+                    .split_once("/#ticket=")
+                    .unwrap()
+                    .0;
+                address = Some(authority.parse::<std::net::SocketAddr>().unwrap());
+                async { Err("browser launch failed") }
+            },
+        )
+        .await;
+        assert_eq!(result, Err("browser launch failed"));
+        assert!(output.is_empty());
+        assert!(
+            std::net::TcpStream::connect_timeout(&address.unwrap(), Duration::from_secs(1))
+                .is_err()
+        );
+    }
+}

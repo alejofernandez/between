@@ -63,3 +63,19 @@ fn without_arguments_reports_that_viewer_is_unavailable() {
             .contains("viewer is not implemented")
     );
 }
+
+#[test]
+fn help_describes_demo_and_lifecycle_options() {
+    let output = run(&["--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).expect("UTF-8 help");
+    for option in [
+        "--demo",
+        "--open",
+        "--ticket-ttl",
+        "--session-ttl",
+        "--idle-timeout",
+    ] {
+        assert!(help.contains(option), "missing option from help");
+    }
+}

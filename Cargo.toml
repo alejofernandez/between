@@ -8,3 +8,9 @@ license = "MIT"
 [dependencies]
 getrandom = "=0.3.4"
 subtle = "=2.6.1"
+http-body-util = "0.1"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "net", "time", "signal", "macros", "process"] }
