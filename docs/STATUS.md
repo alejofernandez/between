@@ -31,7 +31,7 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Drill the next M1 story for bounded repository configuration and metadata validation and Gitoxide access without bypassing the directory authorization boundary. Review external alternates, includes, redirections and object replacement behavior before repository object reads.
+2. Implement and independently review [US-007](stories/US-007.md), Gitoxide metadata validation and bounded loose-object access through the existing directory authorization boundary.
 
 ## Open technical decisions
 
