@@ -1,2 +1,3 @@
-//! Transport-independent M0 session lifecycle and synthetic comparison authorization.
+//! Transport-independent session authorization and repository layout access.
+pub mod repository;
 pub mod session;

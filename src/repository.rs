@@ -1,0 +1,81 @@
+//! Repository layout authorization. Descriptors anchor subsequent local reads.
+//! Object access and Git configuration processing belong to later stories.
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+/// Roots explicitly authorized by the caller before any pointer is interpreted.
+#[derive(Clone, Copy)]
+pub struct RepositoryGrants<'a> {
+    pub worktree: &'a Path,
+    pub git_dir: Option<&'a Path>,
+    pub common_dir: Option<&'a Path>,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum LayoutError {
+    UnsupportedPlatform,
+    UnsupportedLayout,
+    InvalidPath,
+    InvalidPointer,
+    MissingGitGrant(PathBuf),
+    MissingCommonGrant(PathBuf),
+    GrantMismatch,
+    Unavailable,
+    LimitExceeded,
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnsupportedPlatform => "repository authorization is unsupported on this platform",
+            Self::UnsupportedLayout => "unsupported repository layout",
+            Self::InvalidPath => "invalid repository path",
+            Self::InvalidPointer => "invalid repository metadata pointer",
+            Self::MissingGitGrant(_) => "explicit Git directory grant required",
+            Self::MissingCommonGrant(_) => "explicit common directory grant required",
+            Self::GrantMismatch => "repository metadata does not match the authorized layout",
+            Self::Unavailable => "repository path is unavailable or has an unexpected file type",
+            Self::LimitExceeded => "repository read exceeds its limit",
+        })
+    }
+}
+
+// Pointer contents are untrusted. Do not include them in normal error output.
+impl fmt::Debug for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+impl std::error::Error for LayoutError {}
+
+impl LayoutError {
+    /// A discovered location for a future authorization prompt. It is not a grant.
+    pub fn required_directory(&self) -> Option<&Path> {
+        match self {
+            Self::MissingGitGrant(path) | Self::MissingCommonGrant(path) => Some(path),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::{AuthorizedDirectory, RepositoryLayout};
+
+#[cfg(not(unix))]
+pub struct RepositoryLayout {
+    _unsupported: std::convert::Infallible,
+}
+
+#[cfg(not(unix))]
+impl RepositoryLayout {
+    pub fn authorize(_grants: RepositoryGrants<'_>) -> Result<Self, LayoutError> {
+        Err(LayoutError::UnsupportedPlatform)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

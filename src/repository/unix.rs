@@ -1,0 +1,313 @@
+use super::{LayoutError, RepositoryGrants};
+use rustix::{
+    fd::OwnedFd,
+    fs::{self, AtFlags, FileType, Mode, OFlags},
+    io::Errno,
+};
+use std::{
+    ffi::OsStr,
+    io::Read,
+    os::unix::ffi::OsStrExt,
+    path::{Component, Path, PathBuf},
+};
+
+const POINTER_LIMIT: usize = 4096;
+
+/// Directory identity and authority acquired once at layout selection.
+pub struct AuthorizedDirectory {
+    fd: OwnedFd,
+    display_path: PathBuf,
+    kind: DirectoryKind,
+}
+
+#[derive(Clone, Copy)]
+enum DirectoryKind {
+    Worktree,
+    Metadata,
+}
+
+impl AuthorizedDirectory {
+    /// Informational only: reads use the retained directory descriptor.
+    pub fn display_path(&self) -> &Path {
+        &self.display_path
+    }
+
+    /// Read a regular file beneath this directory with a caller-provided byte limit.
+    /// This grants no additional resource or session authority. Future readers must
+    /// use their existing session policy and their own aggregate read budgets.
+    /// Descendant hard links, mounted filesystems and nested working-copy data
+    /// need separate policy before general repository content access.
+    pub fn read_file(&self, relative: &Path, max_bytes: usize) -> Result<Vec<u8>, LayoutError> {
+        let components = relative_components(relative)?;
+        for (depth, component) in components.iter().enumerate() {
+            let name = component.as_bytes();
+            if name.eq_ignore_ascii_case(b".git")
+                || (matches!(self.kind, DirectoryKind::Metadata)
+                    && depth == 0
+                    && (name.eq_ignore_ascii_case(b"worktrees")
+                        || name.eq_ignore_ascii_case(b"modules")))
+            {
+                return Err(LayoutError::InvalidPath);
+            }
+        }
+        self.read_components(&components, max_bytes)
+    }
+
+    fn open_worktree(path: &Path) -> Result<Self, LayoutError> {
+        // The explicitly selected working root may resolve a platform alias.
+        let canonical = std::fs::canonicalize(path).map_err(|_| LayoutError::Unavailable)?;
+        Self::open_absolute(canonical, DirectoryKind::Worktree)
+    }
+
+    fn open_absolute(path: PathBuf, kind: DirectoryKind) -> Result<Self, LayoutError> {
+        // This path is an explicit grant normalized lexically; never canonicalize
+        // linked metadata paths, since their ancestors may contain symlinks.
+        if !path.is_absolute() {
+            return Err(LayoutError::InvalidPath);
+        }
+        let mut fd = fs::open("/", directory_flags(), Mode::empty())
+            .map_err(|_| LayoutError::Unavailable)?;
+        for component in path.components() {
+            match component {
+                Component::RootDir => (),
+                Component::Normal(name) => fd = open_dir(&fd, name)?,
+                _ => return Err(LayoutError::InvalidPath),
+            }
+        }
+        Ok(Self {
+            fd,
+            display_path: path,
+            kind,
+        })
+    }
+
+    fn metadata_child(&self, components: &[&OsStr]) -> Result<Self, LayoutError> {
+        let fd = self.open_directories(components)?;
+        let mut path = self.display_path.clone();
+        path.extend(components);
+        Ok(Self {
+            fd,
+            display_path: path,
+            kind: DirectoryKind::Metadata,
+        })
+    }
+
+    fn open_directories(&self, components: &[&OsStr]) -> Result<OwnedFd, LayoutError> {
+        let mut current = fs::openat(&self.fd, ".", directory_flags(), Mode::empty())
+            .map_err(|_| LayoutError::Unavailable)?;
+        for name in components {
+            current = open_dir(&current, name)?;
+        }
+        Ok(current)
+    }
+
+    fn entry_type(&self, name: &str) -> Result<Option<FileType>, LayoutError> {
+        match fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode))),
+            Err(Errno::NOENT) => Ok(None),
+            Err(_) => Err(LayoutError::Unavailable),
+        }
+    }
+
+    fn read_pointer(&self, name: &str) -> Result<Vec<u8>, LayoutError> {
+        self.read_components(&[OsStr::new(name)], POINTER_LIMIT)
+    }
+
+    fn read_components(
+        &self,
+        components: &[&OsStr],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, LayoutError> {
+        let (name, parents) = components.split_last().ok_or(LayoutError::InvalidPath)?;
+        let parent = self.open_directories(parents)?;
+        // Reject nonregular entries before opening; verify the opened descriptor
+        // too. NONBLOCK avoids waiting on a FIFO if the entry changes meanwhile.
+        let before = fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| LayoutError::Unavailable)?;
+        if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
+            return Err(LayoutError::Unavailable);
+        }
+        let fd = fs::openat(
+            &parent,
+            *name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| LayoutError::Unavailable)?;
+        let after = fs::fstat(&fd).map_err(|_| LayoutError::Unavailable)?;
+        if FileType::from_raw_mode(after.st_mode) != FileType::RegularFile
+            || before.st_dev != after.st_dev
+            || before.st_ino != after.st_ino
+        {
+            return Err(LayoutError::Unavailable);
+        }
+        let size = usize::try_from(after.st_size).map_err(|_| LayoutError::LimitExceeded)?;
+        if size > max_bytes {
+            return Err(LayoutError::LimitExceeded);
+        }
+        let ceiling = u64::try_from(max_bytes)
+            .ok()
+            .and_then(|limit| limit.checked_add(1))
+            .ok_or(LayoutError::LimitExceeded)?;
+        let mut result = Vec::new();
+        std::fs::File::from(fd)
+            .take(ceiling)
+            .read_to_end(&mut result)
+            .map_err(|_| LayoutError::Unavailable)?;
+        if result.len() > max_bytes {
+            return Err(LayoutError::LimitExceeded);
+        }
+        Ok(result)
+    }
+}
+
+fn directory_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+fn open_dir(parent: &OwnedFd, name: &OsStr) -> Result<OwnedFd, LayoutError> {
+    fs::openat(parent, name, directory_flags(), Mode::empty()).map_err(|_| LayoutError::Unavailable)
+}
+
+fn relative_components(path: &Path) -> Result<Vec<&OsStr>, LayoutError> {
+    let components: Vec<_> = path
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => Ok(name),
+            _ => Err(LayoutError::InvalidPath),
+        })
+        .collect::<Result<_, _>>()?;
+    if components.is_empty() {
+        return Err(LayoutError::InvalidPath);
+    }
+    Ok(components)
+}
+
+fn absolute_lexical(path: &Path, base: &Path) -> Result<PathBuf, LayoutError> {
+    let joined = base.join(path);
+    let mut result = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => result.push(component.as_os_str()),
+            Component::CurDir => (),
+            Component::ParentDir if result.pop() => (),
+            _ => return Err(LayoutError::InvalidPath),
+        }
+    }
+    if !result.is_absolute() {
+        return Err(LayoutError::InvalidPath);
+    }
+    Ok(result)
+}
+
+fn pointer_path(bytes: &[u8], prefix: &[u8], base: &Path) -> Result<PathBuf, LayoutError> {
+    let bytes = bytes
+        .strip_prefix(prefix)
+        .ok_or(LayoutError::InvalidPointer)?;
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    if bytes.is_empty() || bytes.iter().any(|byte| matches!(byte, b'\n' | b'\r' | 0)) {
+        return Err(LayoutError::InvalidPointer);
+    }
+    absolute_lexical(Path::new(OsStr::from_bytes(bytes)), base)
+        .map_err(|_| LayoutError::InvalidPointer)
+}
+
+/// An authorized working directory and its distinct Git metadata roots.
+pub struct RepositoryLayout {
+    worktree: AuthorizedDirectory,
+    git_dir: AuthorizedDirectory,
+    common_dir: Option<AuthorizedDirectory>,
+}
+
+impl RepositoryLayout {
+    pub fn authorize(grants: RepositoryGrants<'_>) -> Result<Self, LayoutError> {
+        let worktree = AuthorizedDirectory::open_worktree(grants.worktree)?;
+        match worktree.entry_type(".git")? {
+            Some(FileType::Directory) => {
+                if grants.git_dir.is_some() || grants.common_dir.is_some() {
+                    return Err(LayoutError::GrantMismatch);
+                }
+                let git_dir = worktree.metadata_child(&[OsStr::new(".git")])?;
+                if git_dir.entry_type("commondir")?.is_some() {
+                    return Err(LayoutError::UnsupportedLayout);
+                }
+                Ok(Self {
+                    worktree,
+                    git_dir,
+                    common_dir: None,
+                })
+            }
+            Some(FileType::RegularFile) => Self::authorize_linked(worktree, grants),
+            _ => Err(LayoutError::UnsupportedLayout),
+        }
+    }
+
+    fn authorize_linked(
+        worktree: AuthorizedDirectory,
+        grants: RepositoryGrants<'_>,
+    ) -> Result<Self, LayoutError> {
+        let cwd = std::env::current_dir().map_err(|_| LayoutError::Unavailable)?;
+        let pointed_git = pointer_path(
+            &worktree.read_pointer(".git")?,
+            b"gitdir: ",
+            worktree.display_path(),
+        )?;
+        let grant = grants
+            .git_dir
+            .ok_or_else(|| LayoutError::MissingGitGrant(pointed_git.clone()))?;
+        let grant = absolute_lexical(grant, &cwd)?;
+        if grant != pointed_git {
+            return Err(LayoutError::GrantMismatch);
+        }
+        let git_dir = AuthorizedDirectory::open_absolute(grant, DirectoryKind::Metadata)?;
+        if git_dir.entry_type("commondir")? != Some(FileType::RegularFile) {
+            return Err(LayoutError::UnsupportedLayout);
+        }
+        let pointed_common = pointer_path(&git_dir.read_pointer("commondir")?, b"", &pointed_git)?;
+        let grant = grants
+            .common_dir
+            .ok_or_else(|| LayoutError::MissingCommonGrant(pointed_common.clone()))?;
+        let grant = absolute_lexical(grant, &cwd)?;
+        if grant != pointed_common {
+            return Err(LayoutError::GrantMismatch);
+        }
+
+        let id = pointed_git
+            .file_name()
+            .ok_or(LayoutError::UnsupportedLayout)?;
+        if pointed_common.join("worktrees").join(id) != pointed_git {
+            return Err(LayoutError::UnsupportedLayout);
+        }
+        let backlink = pointer_path(&git_dir.read_pointer("gitdir")?, b"", &pointed_git)?;
+        if backlink != worktree.display_path().join(".git") {
+            return Err(LayoutError::GrantMismatch);
+        }
+
+        let common_dir = AuthorizedDirectory::open_absolute(grant, DirectoryKind::Metadata)?;
+        let linked = common_dir.metadata_child(&[OsStr::new("worktrees"), id])?;
+        let expected = fs::fstat(&linked.fd).map_err(|_| LayoutError::Unavailable)?;
+        let actual = fs::fstat(&git_dir.fd).map_err(|_| LayoutError::Unavailable)?;
+        if expected.st_dev != actual.st_dev || expected.st_ino != actual.st_ino {
+            return Err(LayoutError::GrantMismatch);
+        }
+        Ok(Self {
+            worktree,
+            git_dir,
+            common_dir: Some(common_dir),
+        })
+    }
+
+    pub fn worktree(&self) -> &AuthorizedDirectory {
+        &self.worktree
+    }
+    pub fn git_dir(&self) -> &AuthorizedDirectory {
+        &self.git_dir
+    }
+    pub fn common_dir(&self) -> &AuthorizedDirectory {
+        self.common_dir.as_ref().unwrap_or(&self.git_dir)
+    }
+    pub fn is_linked(&self) -> bool {
+        self.common_dir.is_some()
+    }
+}
