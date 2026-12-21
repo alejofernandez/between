@@ -33,11 +33,15 @@ impl AuthorizedDirectory {
     }
 
     /// Read a regular file beneath this directory with a caller-provided byte limit.
-    /// This grants no additional resource or session authority. Future readers must
-    /// use their existing session policy and their own aggregate read budgets.
-    /// Descendant hard links, mounted filesystems and nested working-copy data
-    /// need separate policy before general repository content access.
+    /// Future readers must enforce the existing session policy and aggregate budgets.
+    /// Descendant mount and hardlink checks cover this read primitive, but do not
+    /// establish containment for same-device mounts or nested working copies.
     pub fn read_file(&self, relative: &Path, max_bytes: usize) -> Result<Vec<u8>, LayoutError> {
+        self.read_optional_file(relative, max_bytes)?
+            .ok_or(LayoutError::Unavailable)
+    }
+
+    fn checked_components<'a>(&self, relative: &'a Path) -> Result<Vec<&'a OsStr>, LayoutError> {
         let components = relative_components(relative)?;
         for (depth, component) in components.iter().enumerate() {
             let name = component.as_bytes();
@@ -50,7 +54,32 @@ impl AuthorizedDirectory {
                 return Err(LayoutError::InvalidPath);
             }
         }
-        self.read_components(&components, max_bytes)
+        Ok(components)
+    }
+
+    pub(super) fn read_optional_file(
+        &self,
+        relative: &Path,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, LayoutError> {
+        self.read_components(&self.checked_components(relative)?, max_bytes)
+    }
+
+    pub(super) fn entry_exists(&self, relative: &Path) -> Result<bool, LayoutError> {
+        let components = self.checked_components(relative)?;
+        let (name, parents) = components.split_last().ok_or(LayoutError::InvalidPath)?;
+        let Some(parent) = self.open_directories_optional(parents)? else {
+            return Ok(false);
+        };
+        match fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(_) => Err(LayoutError::Unavailable),
+        }
+    }
+
+    pub(super) fn object_directory(&self) -> Result<Self, LayoutError> {
+        self.metadata_child(&[OsStr::new("objects")])
     }
 
     fn open_worktree(path: &Path) -> Result<Self, LayoutError> {
@@ -93,12 +122,39 @@ impl AuthorizedDirectory {
     }
 
     fn open_directories(&self, components: &[&OsStr]) -> Result<OwnedFd, LayoutError> {
+        self.open_directories_optional(components)?
+            .ok_or(LayoutError::Unavailable)
+    }
+
+    fn open_directories_optional(
+        &self,
+        components: &[&OsStr],
+    ) -> Result<Option<OwnedFd>, LayoutError> {
+        let device = fs::fstat(&self.fd)
+            .map_err(|_| LayoutError::Unavailable)?
+            .st_dev;
         let mut current = fs::openat(&self.fd, ".", directory_flags(), Mode::empty())
             .map_err(|_| LayoutError::Unavailable)?;
         for name in components {
+            // Inspect without following symlinks before the open. A missing component
+            // is optional absence; any incompatible entry is an error.
+            let before = match fs::statat(&current, *name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(Errno::NOENT) => return Ok(None),
+                Err(_) => return Err(LayoutError::Unavailable),
+            };
+            if FileType::from_raw_mode(before.st_mode) != FileType::Directory
+                || before.st_dev != device
+            {
+                return Err(LayoutError::Unavailable);
+            }
             current = open_dir(&current, name)?;
+            let after = fs::fstat(&current).map_err(|_| LayoutError::Unavailable)?;
+            if before.st_dev != after.st_dev || before.st_ino != after.st_ino {
+                return Err(LayoutError::Unavailable);
+            }
         }
-        Ok(current)
+        Ok(Some(current))
     }
 
     fn entry_type(&self, name: &str) -> Result<Option<FileType>, LayoutError> {
@@ -110,21 +166,33 @@ impl AuthorizedDirectory {
     }
 
     fn read_pointer(&self, name: &str) -> Result<Vec<u8>, LayoutError> {
-        self.read_components(&[OsStr::new(name)], POINTER_LIMIT)
+        self.read_components(&[OsStr::new(name)], POINTER_LIMIT)?
+            .ok_or(LayoutError::Unavailable)
     }
 
     fn read_components(
         &self,
         components: &[&OsStr],
         max_bytes: usize,
-    ) -> Result<Vec<u8>, LayoutError> {
+    ) -> Result<Option<Vec<u8>>, LayoutError> {
         let (name, parents) = components.split_last().ok_or(LayoutError::InvalidPath)?;
-        let parent = self.open_directories(parents)?;
+        let Some(parent) = self.open_directories_optional(parents)? else {
+            return Ok(None);
+        };
         // Reject nonregular entries before opening; verify the opened descriptor
         // too. NONBLOCK avoids waiting on a FIFO if the entry changes meanwhile.
-        let before = fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|_| LayoutError::Unavailable)?;
-        if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
+        let before = match fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(_) => return Err(LayoutError::Unavailable),
+        };
+        let device = fs::fstat(&parent)
+            .map_err(|_| LayoutError::Unavailable)?
+            .st_dev;
+        if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
+            || before.st_nlink != 1
+            || before.st_dev != device
+        {
             return Err(LayoutError::Unavailable);
         }
         let fd = fs::openat(
@@ -136,6 +204,7 @@ impl AuthorizedDirectory {
         .map_err(|_| LayoutError::Unavailable)?;
         let after = fs::fstat(&fd).map_err(|_| LayoutError::Unavailable)?;
         if FileType::from_raw_mode(after.st_mode) != FileType::RegularFile
+            || after.st_nlink != 1
             || before.st_dev != after.st_dev
             || before.st_ino != after.st_ino
         {
@@ -150,14 +219,19 @@ impl AuthorizedDirectory {
             .and_then(|limit| limit.checked_add(1))
             .ok_or(LayoutError::LimitExceeded)?;
         let mut result = Vec::new();
-        std::fs::File::from(fd)
+        let mut file = std::fs::File::from(fd);
+        (&mut file)
             .take(ceiling)
             .read_to_end(&mut result)
             .map_err(|_| LayoutError::Unavailable)?;
         if result.len() > max_bytes {
             return Err(LayoutError::LimitExceeded);
         }
-        Ok(result)
+        let after_read = fs::fstat(&file).map_err(|_| LayoutError::Unavailable)?;
+        if after_read.st_nlink != 1 {
+            return Err(LayoutError::Unavailable);
+        }
+        Ok(Some(result))
     }
 }
 

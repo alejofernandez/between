@@ -1,5 +1,5 @@
 //! Repository layout authorization. Descriptors anchor subsequent local reads.
-//! Object access and Git configuration processing belong to later stories.
+//! Gitoxide parses bounded metadata and loose objects in memory.
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -79,3 +79,8 @@ impl RepositoryLayout {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(unix)]
+mod reader;
+#[cfg(unix)]
+pub use reader::{LooseObject, ReaderError, RepositoryReader};

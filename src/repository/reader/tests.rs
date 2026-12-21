@@ -1,0 +1,397 @@
+use super::*;
+use crate::repository::{RepositoryGrants, tests::Fixture};
+use gix_zlib::{Compression, stream::deflate};
+use std::{fs, io::Write, os::unix::fs::symlink, path::PathBuf};
+
+const CONFIG: &[u8] = b"[core]\nrepositoryformatversion = 0\nbare = false\n";
+
+struct Repo {
+    root: Fixture,
+    git: PathBuf,
+}
+impl Repo {
+    fn new() -> Self {
+        let root = Fixture::new();
+        let git = root.0.join(".git");
+        fs::create_dir_all(git.join("objects")).unwrap();
+        fs::write(git.join("config"), CONFIG).unwrap();
+        Self { root, git }
+    }
+    fn open(&self) -> Result<RepositoryReader, ReaderError> {
+        let layout = RepositoryLayout::authorize(RepositoryGrants {
+            worktree: &self.root.0,
+            git_dir: None,
+            common_dir: None,
+        })
+        .unwrap();
+        RepositoryReader::new(layout)
+    }
+    fn loose_path(&self, id: ObjectId) -> PathBuf {
+        let id = id.to_string();
+        self.git.join("objects").join(&id[..2]).join(&id[2..])
+    }
+    fn write_compressed(&self, id: ObjectId, compressed: &[u8]) -> PathBuf {
+        let path = self.loose_path(id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, compressed).unwrap();
+        path
+    }
+    fn write_object(&self, kind: Kind, body: &[u8]) -> ObjectId {
+        let id = gix_object::compute_hash(HashKind::Sha1, kind, body).unwrap();
+        let mut bytes = gix_object::encode::loose_header(kind, body.len() as u64).to_vec();
+        bytes.extend_from_slice(body);
+        self.write_compressed(id, &compress(&bytes));
+        id
+    }
+}
+fn compress(data: &[u8]) -> Vec<u8> {
+    let mut writer = deflate::Write::new(Vec::new(), Compression::default());
+    writer.write_all(data).unwrap();
+    writer.flush().unwrap();
+    writer.into_inner()
+}
+fn expect_open_error(repo: &Repo, expected: ReaderError) {
+    match repo.open() {
+        Ok(_) => panic!("repository unexpectedly accepted"),
+        Err(error) => assert_eq!(error, expected),
+    }
+}
+fn read(reader: &RepositoryReader, id: ObjectId) -> Result<LooseObject, ReaderError> {
+    reader.read_loose_object(id, &AtomicBool::new(false))
+}
+
+// SR-25, SR-26, SR-38: config values are data, never execution or external includes.
+#[test]
+fn ordinary_repository_metadata_is_accepted() {
+    let repo = Repo::new();
+    assert!(repo.open().is_ok());
+    fs::write(repo.git.join("config"), b"[core]\nrepositoryformatversion=1\nbare=no\n[extensions]\nobjectformat=sha1\nworktreeconfig=true\n[filter \"demo\"]\nclean=ignored-fixture-text\n[diff \"demo\"]\ntextconv=ignored-fixture-text\n").unwrap();
+    fs::write(
+        repo.git.join("config.worktree"),
+        b"[core]\nfilemode=false\n",
+    )
+    .unwrap();
+    assert!(repo.open().is_ok());
+}
+
+#[test]
+fn config_includes_redirections_and_unsupported_formats_are_rejected() {
+    let repo = Repo::new();
+    for input in [
+        b"[InClUdE]\npath=unused-fixture-path\n".as_slice(),
+        b"[includeIf \"gitdir:unused-fixture-path\"]\npath=unused-fixture-path\n",
+        b"[core]\nworktree=unused-fixture-path\n",
+        b"[core]\nbare=true\n",
+        b"[core]\nbare\n",
+        b"[core]\nrepositoryformatversion=2\n",
+        b"[core]\nrepositoryformatversion=1\n[extensions]\nobjectformat=sha256\n",
+        b"[extensions]\nunknown=true\n",
+    ] {
+        fs::write(repo.git.join("config"), input).unwrap();
+        expect_open_error(&repo, ReaderError::UnsupportedMetadata);
+    }
+    for input in [
+        b"[core]\nbare=invalid\n".as_slice(),
+        b"[core]\nbare=false\nBARE=false\n",
+        b"[core]\nrepositoryformatversion=0\n[CORE]\nRepositoryFormatVersion=1\n",
+        b"[core\n",
+    ] {
+        fs::write(repo.git.join("config"), input).unwrap();
+        expect_open_error(&repo, ReaderError::InvalidConfig);
+    }
+}
+
+#[test]
+fn worktree_specific_config_is_validated_through_explicit_grants() {
+    let fixture = Fixture::new();
+    let worktree = fixture.0.join("linked-tree");
+    let common = fixture.0.join("main-tree/.git");
+    let git = common.join("worktrees/linked");
+    fs::create_dir_all(&worktree).unwrap();
+    fs::create_dir_all(&git).unwrap();
+    fs::create_dir_all(common.join("objects")).unwrap();
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", git.display()),
+    )
+    .unwrap();
+    fs::write(git.join("commondir"), b"../..\n").unwrap();
+    fs::write(
+        git.join("gitdir"),
+        worktree.join(".git").as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    fs::write(common.join("config"), CONFIG).unwrap();
+    let open = || {
+        RepositoryReader::new(
+            RepositoryLayout::authorize(RepositoryGrants {
+                worktree: &worktree,
+                git_dir: Some(&git),
+                common_dir: Some(&common),
+            })
+            .unwrap(),
+        )
+    };
+    fs::write(git.join("config.worktree"), b"[core]\nfilemode=false\n").unwrap();
+    let reader = open().unwrap();
+    let body = b"linked shared object";
+    let id = gix_object::compute_hash(HashKind::Sha1, Kind::Blob, body).unwrap();
+    let hex = id.to_string();
+    let path = common.join("objects").join(&hex[..2]).join(&hex[2..]);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut bytes = gix_object::encode::loose_header(Kind::Blob, body.len() as u64).to_vec();
+    bytes.extend_from_slice(body);
+    fs::write(path, compress(&bytes)).unwrap();
+    assert_eq!(read(&reader, id).unwrap().data(), body);
+    fs::write(
+        git.join("config.worktree"),
+        b"[core]\nrepositoryformatversion=1\n",
+    )
+    .unwrap();
+    assert!(matches!(open(), Err(ReaderError::UnsupportedMetadata)));
+    fs::write(
+        git.join("config.worktree"),
+        b"[include]\npath=unused-fixture-path\n",
+    )
+    .unwrap();
+    assert!(matches!(open(), Err(ReaderError::UnsupportedMetadata)));
+}
+
+// SR-29, SR-38: optional absence differs from unsafe paths, no alternate or replacement is followed.
+#[test]
+fn alternate_and_replacement_metadata_is_rejected() {
+    let repo = Repo::new();
+    fs::create_dir(repo.git.join("objects/info")).unwrap();
+    for name in ["alternates", "http-alternates"] {
+        let path = repo.git.join("objects/info").join(name);
+        fs::write(&path, b"unused-fixture-path\n").unwrap();
+        expect_open_error(&repo, ReaderError::UnsupportedMetadata);
+        fs::remove_file(&path).unwrap();
+        symlink(repo.git.join("missing"), &path).unwrap();
+        expect_open_error(&repo, ReaderError::UnsupportedMetadata);
+        fs::remove_file(path).unwrap();
+    }
+    fs::create_dir_all(repo.git.join("refs/replace")).unwrap();
+    expect_open_error(&repo, ReaderError::UnsupportedMetadata);
+    fs::remove_dir(repo.git.join("refs/replace")).unwrap();
+    symlink(repo.git.join("missing"), repo.git.join("refs/replace")).unwrap();
+    expect_open_error(&repo, ReaderError::UnsupportedMetadata);
+    fs::remove_file(repo.git.join("refs/replace")).unwrap();
+    fs::write(
+        repo.git.join("packed-refs"),
+        format!("{} refs/heads/test\n", "1".repeat(40)),
+    )
+    .unwrap();
+    assert!(repo.open().is_ok());
+    fs::write(
+        repo.git.join("packed-refs"),
+        format!("{} refs/replace/{}\n", "1".repeat(40), "2".repeat(40)),
+    )
+    .unwrap();
+    expect_open_error(&repo, ReaderError::UnsupportedMetadata);
+    fs::write(repo.git.join("packed-refs"), b"malformed\n").unwrap();
+    expect_open_error(&repo, ReaderError::InvalidPackedRefs);
+    fs::remove_file(repo.git.join("packed-refs")).unwrap();
+    symlink(repo.git.join("missing"), repo.git.join("packed-refs")).unwrap();
+    expect_open_error(&repo, ReaderError::Layout(LayoutError::Unavailable));
+    fs::remove_file(repo.git.join("packed-refs")).unwrap();
+    symlink(repo.git.join("missing"), repo.git.join("config.worktree")).unwrap();
+    expect_open_error(&repo, ReaderError::Layout(LayoutError::Unavailable));
+    fs::remove_file(repo.git.join("config.worktree")).unwrap();
+    fs::remove_dir(repo.git.join("objects/info")).unwrap();
+    symlink(repo.git.join("missing"), repo.git.join("objects/info")).unwrap();
+    expect_open_error(&repo, ReaderError::Layout(LayoutError::Unavailable));
+}
+
+// SR-31: bound config and packed refs before parsing.
+#[test]
+fn metadata_size_limits_are_enforced() {
+    let repo = Repo::new();
+    fs::write(repo.git.join("config"), vec![b' '; CONFIG_LIMIT + 1]).unwrap();
+    expect_open_error(&repo, ReaderError::LimitExceeded);
+    fs::write(repo.git.join("config"), CONFIG).unwrap();
+    fs::write(
+        repo.git.join("packed-refs"),
+        vec![b' '; PACKED_REFS_LIMIT + 1],
+    )
+    .unwrap();
+    expect_open_error(&repo, ReaderError::LimitExceeded);
+}
+
+// SR-28, T-14: raw data, including symlink blob and gitlink metadata, remains data.
+#[test]
+fn loose_blob_tree_commit_and_tag_are_verified_as_bytes() {
+    let repo = Repo::new();
+    let binary = b"a\0\xffb";
+    let link = b"synthetic-target";
+    let binary_id = repo.write_object(Kind::Blob, binary);
+    let link_id = repo.write_object(Kind::Blob, link);
+    let mut tree = b"100644 binary\0".to_vec();
+    tree.extend_from_slice(binary_id.as_bytes());
+    tree.extend_from_slice(b"120000 link\0");
+    tree.extend_from_slice(link_id.as_bytes());
+    tree.extend_from_slice(b"160000 module\0");
+    tree.extend_from_slice(&[1; 20]);
+    let tree_id = repo.write_object(Kind::Tree, &tree);
+    let commit = format!(
+        "tree {tree_id}\nauthor Fixture <fixture@example.invalid> 0 +0000\ncommitter Fixture <fixture@example.invalid> 0 +0000\n\nsynthetic commit\n"
+    );
+    let commit_id = repo.write_object(Kind::Commit, commit.as_bytes());
+    let tag = format!(
+        "object {commit_id}\ntype commit\ntag demo\ntagger Fixture <fixture@example.invalid> 0 +0000\n\nsynthetic tag\n"
+    );
+    let tag_id = repo.write_object(Kind::Tag, tag.as_bytes());
+    let reader = repo.open().unwrap();
+    for (id, kind, bytes) in [
+        (binary_id, Kind::Blob, binary.as_slice()),
+        (link_id, Kind::Blob, link.as_slice()),
+        (tree_id, Kind::Tree, &tree),
+        (commit_id, Kind::Commit, commit.as_bytes()),
+        (tag_id, Kind::Tag, tag.as_bytes()),
+    ] {
+        let object = read(&reader, id).unwrap();
+        assert_eq!(object.id(), id);
+        assert_eq!(object.kind(), kind);
+        assert_eq!(object.data(), bytes);
+    }
+}
+
+#[test]
+fn missing_mismatched_malformed_and_trailing_objects_fail_closed() {
+    let repo = Repo::new();
+    let id = gix_object::compute_hash(HashKind::Sha1, Kind::Blob, b"ok").unwrap();
+    let reader = repo.open().unwrap();
+    assert_eq!(
+        read(&reader, id).unwrap_err(),
+        ReaderError::MissingOrPackedObject
+    );
+    for data in [
+        b"blob 02\0ok".as_slice(),
+        b"blob 3\0ok",
+        b"blob 1\0ok",
+        b"blob 2\0no",
+        b"unrecognised 2\0ok",
+        b"blob 2ok",
+    ] {
+        repo.write_compressed(id, &compress(data));
+        assert_eq!(read(&reader, id).unwrap_err(), ReaderError::InvalidObject);
+    }
+    let malformed_tree = repo.write_object(Kind::Tree, b"malformed tree");
+    assert_eq!(
+        read(&reader, malformed_tree).unwrap_err(),
+        ReaderError::InvalidObject
+    );
+    let mut trailing = compress(b"blob 2\0ok");
+    trailing.push(0);
+    repo.write_compressed(id, &trailing);
+    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::InvalidObject);
+    let mut truncated = compress(b"blob 2\0ok");
+    truncated.pop();
+    repo.write_compressed(id, &truncated);
+    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::InvalidObject);
+    repo.write_compressed(id, b"not zlib");
+    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::InvalidObject);
+}
+
+#[test]
+fn compressed_and_decoded_size_limits_and_cancellation() {
+    let repo = Repo::new();
+    let reader = repo.open().unwrap();
+    let id = repo.write_object(Kind::Blob, &vec![0; OBJECT_LIMIT]);
+    assert_eq!(read(&reader, id).unwrap().data().len(), OBJECT_LIMIT);
+    let huge = repo.write_object(Kind::Blob, &vec![0; OBJECT_LIMIT + 1]);
+    assert_eq!(read(&reader, huge).unwrap_err(), ReaderError::LimitExceeded);
+    repo.write_compressed(id, &vec![0; OBJECT_LIMIT + 1]);
+    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::LimitExceeded);
+    assert_eq!(
+        reader
+            .read_loose_object(id, &AtomicBool::new(true))
+            .unwrap_err(),
+        ReaderError::Cancelled
+    );
+    assert_eq!(
+        inflate(&compress(b"blob 2\0ok"), &AtomicBool::new(true)),
+        Err(ReaderError::Cancelled)
+    );
+}
+
+// SR-29: anchor the object store and reject links in descendant paths.
+#[test]
+fn anchored_object_store_does_not_follow_replacement() {
+    let repo = Repo::new();
+    let id = repo.write_object(Kind::Blob, b"original");
+    let reader = repo.open().unwrap();
+    let moved = repo.git.join("objects-original");
+    fs::rename(repo.git.join("objects"), &moved).unwrap();
+    let alternate = repo.git.join("other-objects");
+    fs::create_dir(&alternate).unwrap();
+    symlink(&alternate, repo.git.join("objects")).unwrap();
+    assert_eq!(read(&reader, id).unwrap().data(), b"original");
+}
+
+#[test]
+fn unsafe_object_and_config_links_are_rejected() {
+    let repo = Repo::new();
+    let id = repo.write_object(Kind::Blob, b"fixture");
+    let reader = repo.open().unwrap();
+    let path = repo.loose_path(id);
+    let saved = repo.git.join("saved");
+    fs::rename(&path, &saved).unwrap();
+    fs::hard_link(&saved, &path).unwrap();
+    assert_eq!(
+        read(&reader, id).unwrap_err(),
+        ReaderError::Layout(LayoutError::Unavailable)
+    );
+    fs::remove_file(&path).unwrap();
+    symlink(&saved, &path).unwrap();
+    assert_eq!(
+        read(&reader, id).unwrap_err(),
+        ReaderError::Layout(LayoutError::Unavailable)
+    );
+    fs::remove_file(&path).unwrap();
+    let parent = path.parent().unwrap();
+    fs::remove_dir(parent).unwrap();
+    symlink(repo.git.join("missing"), parent).unwrap();
+    assert_eq!(
+        read(&reader, id).unwrap_err(),
+        ReaderError::Layout(LayoutError::Unavailable)
+    );
+    fs::hard_link(repo.git.join("config"), repo.git.join("config-copy")).unwrap();
+    expect_open_error(&repo, ReaderError::Layout(LayoutError::Unavailable));
+}
+
+#[test]
+fn new_alternate_metadata_after_open_does_not_enable_object_access() {
+    let repo = Repo::new();
+    let id = repo.write_object(Kind::Blob, b"fixture");
+    let reader = repo.open().unwrap();
+    fs::create_dir(repo.git.join("objects/info")).unwrap();
+    fs::write(
+        repo.git.join("objects/info/alternates"),
+        b"unused-fixture-path\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read(&reader, id).unwrap_err(),
+        ReaderError::UnsupportedMetadata
+    );
+}
+
+#[test]
+fn repository_data_is_not_in_debug_or_error_messages() {
+    let repo = Repo::new();
+    let id = repo.write_object(Kind::Blob, b"synthetic-private-object-marker");
+    let reader = repo.open().unwrap();
+    let object = read(&reader, id).unwrap();
+    let debug = format!("{object:?}");
+    assert!(!debug.contains("data:"));
+    assert!(!debug.contains("synthetic-private-object-marker"));
+    assert!(!debug.contains(&format!("{:?}", object.data())));
+    fs::write(
+        repo.git.join("config"),
+        b"[include]\npath=synthetic-private-config-marker\n",
+    )
+    .unwrap();
+    let error = read(&reader, id).unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("synthetic-private-config-marker"));
+}
