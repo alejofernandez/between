@@ -26,7 +26,7 @@ Goal: establish the local authentication, authorization, and browser isolation m
 | --- | --- | --- | --- | --- |
 | [SPIKE-001](stories/SPIKE-001.md) | Investigate browser isolation and message channel | Documentation baseline | `landed` | Implementer (Codex), Lead recovery and evidence review |
 | [US-001](stories/US-001.md) | Establish Rust project and local verification | SPIKE-001 | `landed` | Implementer (Codex), Lead review |
-| [US-002](stories/US-002.md) | Implement session lifecycle and authorization core | US-001 | `drilled` | Unassigned |
+| [US-002](stories/US-002.md) | Implement session lifecycle and authorization core | US-001 | `landed` | Implementer (Codex), Lead review |
 | [US-003](stories/US-003.md) | Implement standalone CLI and authenticated loopback transport | US-002 | `planned` | Unassigned |
 | [US-004](stories/US-004.md) | Implement trusted host and sandboxed synthetic viewer | SPIKE-001, US-003 | `planned` | Unassigned |
 | [US-005](stories/US-005.md) | Verify M0 security acceptance and shutdown paths | US-004 | `planned` | Unassigned |
@@ -34,7 +34,8 @@ Goal: establish the local authentication, authorization, and browser isolation m
 ### Assignment record
 
 - **SPIKE-001:** Implementer, Codex sub-agent (GPT-6.2-sol). Branch `spike/m0-browser-isolation`, dedicated worktree `between-spike-001/Code diff tool`, base `f79ec1e`. Experimental fixture recovered and integrated at `eb4f4c7`. The Lead reviewed the saved 141 observations and source text. An independent browser rerun was blocked and not repeated. Outcome and limitations are in [ADR 0003](adr/0003-browser-isolation-spike.md).
-- **US-001:** Implementer, Codex sub-agent (GPT-6.2-sol). Branch `build/m0-us-001-scaffold`, dedicated worktree `between-us-001/Code diff tool`, base `e055202`. Reviewed and fast-forwarded `2e99964`. Clean handback with no rework. The Lead independently ran all four verification stages in the worktree, from another working directory, and on integrated `main`; five CLI tests passed in each run. No active assignments.
+- **US-001:** Implementer, Codex sub-agent (GPT-6.2-sol). Branch `build/m0-us-001-scaffold`, dedicated worktree `between-us-001/Code diff tool`, base `e055202`. Reviewed and fast-forwarded `2e99964`. Clean handback with no rework. The Lead independently ran all four verification stages in the worktree, from another working directory, and on integrated `main`; five CLI tests passed in each run.
+- **US-002:** Implementer, Codex sub-agent (GPT-6.2-sol). Branch `feat/m0-us-002-session-core`, dedicated worktree `between-us-002/Code diff tool`, base `94ac3ff`. Reviewed and fast-forwarded implementation `caaa7f5` and supplemental test `2c4c7ba`. Light review rework: add cross-invocation credential isolation coverage, with no production code change. Lead independently passed all four Rust verification stages on the final worktree and integrated `main`, with 14 core and five CLI tests. No active assignments.
 
 When assigning work, record the story ID, role, actual agent/model, branch, worktree, base commit, and any dependent review. When work is handed back, record its commit and switch the story to `in-review`. On integration, record the reviewed and landed commits and update the story outcome and [STATUS.md](STATUS.md).
 
