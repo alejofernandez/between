@@ -6,7 +6,9 @@ The initial Rust CLI scaffold is available, with MIT license metadata. The viewe
 
 ## Quick start
 
-Install Rust 1.85 or newer with Cargo, rustfmt, and Clippy. The scaffold was tested on macOS with Rust and Cargo 1.85.0, rustfmt 1.8.0, and Clippy 0.1.85. The package uses Rust edition 2024 and has no external dependencies. `Cargo.lock` records the dependency resolution.
+Install Rust 1.85 or newer with Cargo, rustfmt, and Clippy. The scaffold was tested on macOS with Rust and Cargo 1.85.0, rustfmt 1.8.0, and Clippy 0.1.85. The package uses Rust edition 2024. The session core uses `getrandom` for operating-system randomness and `subtle` for fixed-size credential comparison. `Cargo.lock` records the dependency resolution.
+
+On a new development environment, fetch the locked dependencies once with `cargo fetch --locked` (requires access to crates.io). Subsequent verification and build commands run offline.
 
 From the repository root:
 
@@ -18,6 +20,8 @@ cargo build --locked --offline
 ```
 
 The executable currently supports `--help` and `--version`. An invocation without arguments reports that the viewer is unavailable and exits with an error. Unsupported arguments also return an error.
+
+The in-memory session core is exercised by local Rust tests using synthetic comparisons. HTTP transport and the browser viewer are not implemented yet.
 
 The verification command runs formatting, Clippy, tests, and build in order and reports any failed stage. It can also be run via its absolute path from another working directory. Browser isolation experiments under `experiments/` are separate from Rust verification and are not run by this command.
 
