@@ -2,7 +2,7 @@
 
 Between is a local, security-first tool for understanding code changes. The first product is a standalone CLI that provides a single-use URL to a browser-based diff viewer. The longer-term goal is to expose the same authorized capabilities to other interfaces, including headless tools and MCP Apps.
 
-The initial Rust CLI and local synthetic session transport are available, with MIT license metadata. The viewer is not implemented yet. The security properties in these documents are requirements and proposals, with verification evidence recorded as implementation progresses.
+The initial Rust CLI, local session transport, and synthetic browser viewer are available, with MIT license metadata. The security properties in these documents are requirements and proposals, with verification evidence recorded as implementation progresses.
 
 ## Quick start
 
@@ -20,7 +20,7 @@ cargo build --locked --offline
 ./target/debug/between --demo
 ```
 
-`--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. The static page explains that the viewer is pending. It has no automatic ticket redemption or Git data.
+`--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. Open that URL in a browser on the same machine. The trusted host removes the launch fragment, redeems the ticket and initializes the sandboxed viewer. The viewer displays one synthetic comparison and its granted scopes. Reloading the page requires a new invocation.
 
 On macOS, `--demo --open` explicitly opens the launch URL using the system opener. Other platforms report that browser launch is unsupported. Automated checks exercise the launch contract without opening a browser. Use Ctrl+C to stop the server. It also stops when the ticket expires, the absolute session lifetime expires, or the session becomes idle. The reason is reported on stderr.
 
@@ -32,9 +32,9 @@ On macOS, `--demo --open` explicitly opens the launch URL using the system opene
 
 Durations require a positive integer followed by `s`, `m`, or `h`. An invocation without `--demo` reports that Git comparisons are unavailable, except for `--help` and `--version`. Unsupported, duplicate, or invalid options return an error.
 
-The Rust tests exercise the in-memory session core and the real CLI and HTTP interfaces using synthetic comparisons. Browser isolation, credential removal from the browser URL, repository access, and the viewer remain future implementation work.
+The Rust tests exercise the in-memory session core and the real CLI and HTTP interfaces using synthetic comparisons. The host and viewer use a dedicated message channel and route-specific CSP. Browser verification remains separate. Git repository access remains future work. The browser investigation recorded limitations involving navigation and transferred message-port authority.
 
-The verification command runs formatting, Clippy, tests, and build in order and reports any failed stage. It can also be run via its absolute path from another working directory. Browser isolation experiments under `experiments/` are separate from Rust verification and are not run by this command.
+The verification command runs formatting, Clippy, tests, and build in order and reports any failed stage. It can also be run via its absolute path from another working directory. Browser isolation experiments under `experiments/` are separate from Rust verification and are not run by this command. Application browser and host protocol checks are described in [tests/browser/README.md](tests/browser/README.md).
 
 ## Documentation status
 

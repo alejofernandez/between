@@ -2,7 +2,7 @@ use between::session::TimeLimits;
 use std::ffi::OsString;
 use std::time::Duration;
 
-pub const HELP: &str = "Between local demo (viewer is not implemented).\n\n\
+pub const HELP: &str = "Between local demo with a synthetic browser viewer.\n\n\
     Usage: between --demo [OPTIONS]\n\n\
     Options:\n  --demo              Start a synthetic comparison\n  \
     --open              Open the browser explicitly\n  \
@@ -29,7 +29,7 @@ const INVALID: &str = "unsupported arguments or invalid duration";
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, &'static str> {
     let args = args.collect::<Vec<_>>();
     match args.as_slice() {
-        [] => return Err("Git comparisons are unavailable; viewer is not implemented yet"),
+        [] => return Err("Git comparisons are unavailable; use --demo for the synthetic viewer"),
         [arg] if arg == "--help" => return Ok(Invocation::Help),
         [arg] if arg == "--version" => return Ok(Invocation::Version),
         _ => {}

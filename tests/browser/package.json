@@ -1,0 +1,12 @@
+{
+  "name": "between-app-browser-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node app.mjs",
+    "unit": "node --test host.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

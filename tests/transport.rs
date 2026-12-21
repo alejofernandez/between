@@ -203,6 +203,69 @@ fn status(reply: &str, expected: u16) {
     }
 }
 
+// SR-15–SR-24: route-specific policies and exact static exposure.
+#[test]
+fn static_viewer_routes_and_policies() {
+    let demo = Demo::start(&[]);
+    let headers = demo.headers();
+    let host = demo.roundtrip("GET", "/", &headers, "");
+    status(&host, 200);
+    assert!(host.contains("<script src=\"/host.js\" defer></script>"));
+    assert!(host.contains("frame-ancestors 'none'"));
+    assert!(host.contains(&format!("script-src http://{}/host.js", demo.authority)));
+    assert!(host.contains(&format!("frame-src http://{}/viewer", demo.authority)));
+    assert!(host.contains(&format!(
+        "connect-src http://{0}/api/session/redeem http://{0}/api/rpc;",
+        demo.authority
+    )));
+    let viewer = demo.roundtrip("GET", "/viewer", &headers, "");
+    status(&viewer, 200);
+    assert!(viewer.contains("<script src=\"/viewer.js\" defer></script>"));
+    assert!(viewer.contains(&format!("script-src http://{}/viewer.js", demo.authority)));
+    assert!(viewer.contains(&format!("frame-ancestors http://{}", demo.authority)));
+    assert!(!viewer.contains("connect-src"));
+    for page in [host, viewer] {
+        let (response_headers, _) = page.split_once("\r\n\r\n").unwrap();
+        assert!(
+            response_headers
+                .to_ascii_lowercase()
+                .contains("content-type: text/html; charset=utf-8")
+        );
+        for required in [
+            "default-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "object-src 'none'",
+        ] {
+            assert!(response_headers.contains(required));
+        }
+        assert!(!response_headers.contains("unsafe-inline"));
+        assert!(!response_headers.contains("unsafe-eval"));
+        assert!(!page.contains(&demo.ticket));
+    }
+    for path in ["/host.js", "/viewer.js"] {
+        let script = demo.roundtrip("GET", path, &headers, "");
+        status(&script, 200);
+        assert!(
+            script
+                .to_ascii_lowercase()
+                .contains("content-type: text/javascript; charset=utf-8")
+        );
+        assert!(!script.contains(&demo.ticket));
+        status(&demo.roundtrip("POST", path, &headers, ""), 405);
+        status(
+            &demo.roundtrip("GET", &format!("{path}?unexpected"), &headers, ""),
+            400,
+        );
+    }
+    status(&demo.roundtrip("POST", "/viewer", &headers, ""), 405);
+    status(
+        &demo.roundtrip("GET", "/viewer?unexpected", &headers, ""),
+        400,
+    );
+    status(&demo.roundtrip("GET", "/assets/host.js", &headers, ""), 404);
+}
+
 #[test]
 fn synthetic_session_and_rpc() {
     let demo = Demo::start(&[]);

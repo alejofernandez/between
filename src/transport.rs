@@ -28,8 +28,11 @@ const MAX_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 32;
 const MAX_CONNECTIONS: usize = 32;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
-const PLACEHOLDER: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Between demo</title><h1>Between demo</h1><p>The viewer is not implemented yet.</p></html>";
-const CSP: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const HOST_HTML: &str = include_str!("web/host.html");
+const VIEWER_HTML: &str = include_str!("web/viewer.html");
+const HOST_SCRIPT: &str = include_str!("web/host.js");
+const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
+const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 type Reply = Response<Full<Bytes>>;
 
@@ -247,24 +250,55 @@ impl Server {
             return error(StatusCode::PAYLOAD_TOO_LARGE);
         }
         match (request.method(), request.uri().path()) {
-            (&Method::GET, "/") => {
+            (&Method::GET, path @ ("/" | "/viewer" | "/host.js" | "/viewer.js")) => {
                 if !request.body().is_end_stream() {
                     return error(StatusCode::BAD_REQUEST);
                 }
-                let mut reply = response(
-                    StatusCode::OK,
-                    "text/html; charset=utf-8",
-                    Bytes::from_static(PLACEHOLDER.as_bytes()),
-                );
-                reply
-                    .headers_mut()
-                    .insert("content-security-policy", HeaderValue::from_static(CSP));
-                reply
+                self.static_asset(path)
             }
             (&Method::POST, "/api/session/redeem" | "/api/rpc") => self.post(request).await,
-            (_, "/" | "/api/session/redeem" | "/api/rpc") => error(StatusCode::METHOD_NOT_ALLOWED),
+            (
+                _,
+                "/" | "/viewer" | "/host.js" | "/viewer.js" | "/api/session/redeem" | "/api/rpc",
+            ) => error(StatusCode::METHOD_NOT_ALLOWED),
             _ => error(StatusCode::NOT_FOUND),
         }
+    }
+
+    fn static_asset(&self, path: &str) -> Reply {
+        let origin = &self.origin;
+        let (body, content_type, csp) = match path {
+            "/" => (
+                HOST_HTML,
+                "text/html; charset=utf-8",
+                Some(format!(
+                    "{CSP_BASE}; script-src {origin}/host.js; connect-src {origin}/api/session/redeem {origin}/api/rpc; frame-src {origin}/viewer; frame-ancestors 'none'"
+                )),
+            ),
+            "/viewer" => (
+                VIEWER_HTML,
+                "text/html; charset=utf-8",
+                Some(format!(
+                    "{CSP_BASE}; script-src {origin}/viewer.js; frame-ancestors {origin}"
+                )),
+            ),
+            "/host.js" => (HOST_SCRIPT, "text/javascript; charset=utf-8", None),
+            "/viewer.js" => (VIEWER_SCRIPT, "text/javascript; charset=utf-8", None),
+            _ => return error(StatusCode::NOT_FOUND),
+        };
+        let mut reply = response(
+            StatusCode::OK,
+            content_type,
+            Bytes::from_static(body.as_bytes()),
+        );
+        if let Some(csp) = csp {
+            // The origin is generated from the bound IPv4 loopback socket.
+            let Ok(value) = HeaderValue::from_str(&csp) else {
+                return error(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            reply.headers_mut().insert("content-security-policy", value);
+        }
+        reply
     }
 
     async fn post(&self, request: Request<Incoming>) -> Reply {

@@ -15,7 +15,7 @@ fn help_describes_the_available_options() {
     assert!(help.contains("Usage:"));
     assert!(help.contains("--help"));
     assert!(help.contains("--version"));
-    assert!(help.contains("viewer is not implemented"));
+    assert!(help.contains("synthetic browser viewer"));
     assert!(output.stderr.is_empty());
 }
 
@@ -53,14 +53,14 @@ fn extra_argument_is_rejected() {
 }
 
 #[test]
-fn without_arguments_reports_that_viewer_is_unavailable() {
+fn without_arguments_reports_that_git_comparisons_are_unavailable() {
     let output = run(&[]);
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("viewer is not implemented")
+            .contains("Git comparisons are unavailable")
     );
 }
 
