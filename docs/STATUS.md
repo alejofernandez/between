@@ -21,7 +21,7 @@ M0 — Secure local foundation. See [M0 requirements](M0_REQUIREMENTS.md) and [W
 
 ## Next steps
 
-1. Drill and assign [US-003](stories/US-003.md) for the standalone CLI and authenticated loopback transport.
+1. Assign [US-003](stories/US-003.md) for the standalone CLI and authenticated loopback transport. Its brief is drilled against the integrated session core.
 2. Retain the browser investigation limitations in the M0 implementation and verification plan.
 
 ## Open technical decisions
