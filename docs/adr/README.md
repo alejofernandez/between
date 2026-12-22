@@ -16,3 +16,4 @@ Individual decision records will be added as the design and technical investigat
 - [0008 — Bounded packed-object reader](0008-packed-object-reader.md)
 - [0009 — Committed revision resolution](0009-committed-revision-resolution.md)
 - [0010 — Committed tree capture](0010-committed-tree-capture.md)
+- [0011 — Staged index capture](0011-staged-index-capture.md)

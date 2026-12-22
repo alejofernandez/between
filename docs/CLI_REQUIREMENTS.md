@@ -104,6 +104,8 @@ Index and working-tree comparisons read mutable data. The initial release captur
 
 Each displayed snapshot must provide consistent diff and context data. The Git spike must investigate how to capture bounded snapshots safely when files change during collection. Handling an already unmerged index remains open. Conflict detection between branches is future work. Comparisons must never perform a merge or modify the index or working tree.
 
+The internal staged index reader supports full SHA-1 index v2/v3 and direct comparisons with a committed revision. It reports unmerged entries and unsupported index features as errors until their handling is defined. See [ADR 0011](adr/0011-staged-index-capture.md). Working-copy snapshots, CLI integration and refresh remain pending.
+
 Proposed behavior: a single positional argument replaces the base revision and retains `HEAD` as the target. An unavailable revision, including a missing `main` branch, produces a clear error before session creation. Repository discovery from a subdirectory, revision syntax (including any Git-style range shorthand), and handling multiple merge bases still need a decision.
 
 The internal committed-revision resolver now supports `HEAD`, exact SHA-1 IDs and branch, tag or remote-tracking ref names. It returns explicit errors for ambiguous names, no merge base or multiple best merge bases. See [ADR 0009](adr/0009-committed-revision-resolution.md). CLI syntax and integration remain pending.

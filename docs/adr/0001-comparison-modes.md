@@ -1,6 +1,6 @@
 # 0001 — Comparison modes
 
-Status: agreed. Both modes are implemented and locally verified for internal committed endpoints in M1. Mutable endpoints and session integration are pending.
+Status: agreed. Both modes are implemented and locally verified for internal committed endpoints in M1. Direct comparisons between a committed revision and `INDEX` are implemented and locally verified for the initial supported index subset. Working-copy comparisons and session integration are pending.
 
 ## Context
 
