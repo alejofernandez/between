@@ -33,7 +33,7 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Drill the next M1 story for bounded packed and delta object reads through the same directory authorization boundary. Then implement revision and comparison endpoint resolution.
+2. Implement and independently review [US-008](stories/US-008.md), bounded packed and delta object reads through the directory authorization boundary. Then implement revision and comparison endpoint resolution.
 
 ## Open technical decisions
 
