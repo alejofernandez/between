@@ -1,6 +1,6 @@
 # 0001 — Comparison modes
 
-Status: agreed. Implementation and verification are pending M1.
+Status: agreed. Both modes are implemented and locally verified for internal committed endpoints in M1. Mutable endpoints and session integration are pending.
 
 ## Context
 
@@ -18,4 +18,4 @@ Use a stable snapshot for mutable comparison endpoints. Allow manual recapture t
 
 Resolve the selected endpoints before establishing the session. Keep the comparison mode and resolved endpoints within its immutable resource constraints. Test both modes on diverging revisions and reject attempts to change the comparison through the viewer.
 
-The explicit CLI syntax, handling of multiple merge bases, and implementation of consistent bounded snapshots remain open. See [CLI requirements](../CLI_REQUIREMENTS.md).
+The initial committed resolver returns distinct errors for no common ancestor and multiple best common ancestors. See [ADR 0009](0009-committed-revision-resolution.md). The explicit CLI syntax, product behavior for multiple merge bases, and consistent bounded snapshots remain open. See [CLI requirements](../CLI_REQUIREMENTS.md).

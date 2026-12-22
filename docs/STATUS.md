@@ -6,7 +6,7 @@
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
 - The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. All M0 stories have landed. The synthetic foundation is demonstrated, with full milestone security acceptance still open.
-- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository authorization API and initial bounded Gitoxide reader are implemented and tested on synthetic data. The reader validates metadata and reads loose and packed SHA-1 objects, including same-pack deltas, through authorized directory descriptors. See [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md) and [ADR 0008](adr/0008-packed-object-reader.md).
+- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository authorization API and initial bounded Gitoxide reader are implemented and tested on synthetic data. The reader validates metadata, reads loose and packed SHA-1 objects, and resolves committed endpoints for both comparison modes through authorized directory descriptors. See [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md) and [ADR 0009](adr/0009-committed-revision-resolution.md).
 
 ## Active milestone
 
@@ -32,10 +32,12 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 
 [US-008](stories/US-008.md) landed at `bb4201d`. Independent worktree and integrated `main` verification passed 74 Rust tests (15 new packed-object tests) and four Rust check stages. The pack reader supports bounded checksummed v2/v3 Git packs, v2 indices and same-pack OFS/REF deltas. Real repository data remains outside the CLI and viewer.
 
+[US-009](stories/US-009.md) landed at `ad5780b`. Independent worktree and integrated `main` verification passed 87 Rust tests (13 new comparison tests) and four Rust check stages. The internal resolver supports committed ref and tag resolution, direct and default merge-base comparison, and aggregate read limits. Large history performance and session integration remain open.
+
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Implement and independently review [US-009](stories/US-009.md), bounded ref and committed comparison endpoint resolution for direct and merge-base modes.
+2. Define and implement bounded committed tree traversal from the pinned endpoints, including raw paths, symlink targets and submodule references as data. Index and working-copy snapshots follow.
 
 ## Open technical decisions
 

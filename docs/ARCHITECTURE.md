@@ -18,7 +18,7 @@
 | UI boundary | Agreed | Sandboxed opaque-origin iframe with strict CSP |
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
 | Host-viewer channel | Implemented M0 candidate | Dedicated viewer-created `MessageChannel`; application smoke tests passed. Transferable authority and navigation limitations remain open |
-| Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata, loose and packed SHA-1 object access. See [ADR 0005](adr/0005-git-library-investigation.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md) and [ADR 0008](adr/0008-packed-object-reader.md) |
+| Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata, loose and packed SHA-1 object access, and committed revision resolution. See [ADR 0005](adr/0005-git-library-investigation.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md) and [ADR 0009](adr/0009-committed-revision-resolution.md) |
 | Frontend | Open investigation | Compare Preact, vanilla TypeScript, Lit, and other small maintained options |
 | OS sandbox | Future | Deferred until after the initial release |
 | MCP and tunnel access | Future | Separate threat models required |
@@ -108,6 +108,8 @@ Linked worktrees require separate authorization for their working directory, wor
 
 US-006 implements initial ordinary and linked layout authorization with owned Unix directory descriptors and bounded, no-follow metadata reads. The descriptor identifies the authorized directory independently of its display path. US-007 uses those descriptors for configuration, packed-ref metadata and loose-object reads. US-008 adds bounded pack/index reads and same-pack delta reconstruction, passing captured bytes to Gitoxide. See [ADR 0006](adr/0006-repository-layout-authorization.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md) and [ADR 0008](adr/0008-packed-object-reader.md) for the controls and remaining limits.
 
+US-009 resolves committed endpoints through the authorized reader. It validates ref names and tag targets, pins commit and tree IDs, and finds the unique best common ancestor for merge-base mode. The comparison shares aggregate read and traversal budgets. Ref reads are individual captures, and large-repository performance remains unverified. See [ADR 0009](adr/0009-committed-revision-resolution.md).
+
 Display submodules as commit references and repository-content symlinks as link target text. Do not dereference these symlinks, including links inside the authorized worktree. Recursive submodule access remains a future capability.
 
 Reject external alternate object stores and external configuration includes in the initial release. Ignore environment variables that redirect repository access outside the authorized resource model. Report missing objects without fetching them. The repository adapter must guard against path replacement between validation and access.
@@ -120,7 +122,7 @@ Compare:
 - **`gix`**: a Rust-native implementation with a different feature and security profile; and
 - **Git CLI**: high compatibility, but process execution and inherited configuration create a larger control problem.
 
-The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. The maintainer selected `gix` for M1. The initial Gitoxide component reader supports bounded loose and packed SHA-1 objects with same-pack delta reconstruction and is tested on synthetic data. Revision traversal, working-copy snapshots and integration with session resource constraints remain pending.
+The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. The maintainer selected `gix` for M1. The initial Gitoxide component reader supports bounded loose and packed SHA-1 objects with same-pack delta reconstruction and committed revision resolution, tested on synthetic data. Tree and index traversal, working-copy snapshots and integration with session resource constraints remain pending.
 
 ## Frontend spike
 

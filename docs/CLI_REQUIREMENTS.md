@@ -106,6 +106,8 @@ Each displayed snapshot must provide consistent diff and context data. The Git s
 
 Proposed behavior: a single positional argument replaces the base revision and retains `HEAD` as the target. An unavailable revision, including a missing `main` branch, produces a clear error before session creation. Repository discovery from a subdirectory, revision syntax (including any Git-style range shorthand), and handling multiple merge bases still need a decision.
 
+The internal committed-revision resolver now supports `HEAD`, exact SHA-1 IDs and branch, tag or remote-tracking ref names. It returns explicit errors for ambiguous names, no merge base or multiple best merge bases. See [ADR 0009](adr/0009-committed-revision-resolution.md). CLI syntax and integration remain pending.
+
 For linked worktrees, prefer explicit authorization before session creation. The CLI should resolve and show the required metadata locations. One proposed interface is a confirmation in interactive use and explicit paths through `--allow-git-dir <path>` and `--allow-common-git-dir <path>` in non-interactive use. The Git spike must establish whether the adapter can safely discover and validate these paths before accessing their contents.
 
 Submodule inspection, external alternate object stores, and fetch permission are deferred. Their future CLI options must identify specific resources and cannot silently grant access to additional repositories or remotes. Unsupported options must fail with a clear error.
