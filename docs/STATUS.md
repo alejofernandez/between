@@ -6,7 +6,7 @@
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
 - The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. All M0 stories have landed. The synthetic foundation is demonstrated, with full milestone security acceptance still open.
-- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository layout authorization API is implemented with read-only directory descriptors on Unix. No production Git dependency or repository object reader has been added. See [ADR 0005](adr/0005-git-library-investigation.md) and [ADR 0006](adr/0006-repository-layout-authorization.md).
+- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository authorization API and initial bounded Gitoxide reader are implemented and tested on synthetic data. The reader validates configuration and packed-ref metadata and reads loose SHA-1 objects through authorized directory descriptors. See [ADR 0006](adr/0006-repository-layout-authorization.md) and [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md).
 
 ## Active milestone
 
@@ -28,13 +28,15 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 
 [US-006](stories/US-006.md) landed at `69436cd`. The Lead independently reviewed the code and passed all 47 Rust tests (including 13 synthetic repository tests) and four Rust verification stages in the worktree and on integrated `main`. Other platforms remain unverified. The application still uses only synthetic data.
 
+[US-007](stories/US-007.md) landed at `35aa657` and `edaca9b`. Independent review passed all 59 Rust tests (12 new reader tests) and four Rust verification stages in the worktree and on integrated `main`. An intermittent existing transport test failure prompted a test-only child-process capture correction. Its original root cause remains unconfirmed. The CLI and viewer still use synthetic data.
+
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Implement and independently review [US-007](stories/US-007.md), Gitoxide metadata validation and bounded loose-object access through the existing directory authorization boundary.
+2. Drill the next M1 story for bounded packed and delta object reads through the same directory authorization boundary. Then implement revision and comparison endpoint resolution.
 
 ## Open technical decisions
 
-The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. Gitoxide is selected for M1, pending adapter verification. Production frontend framework selection remains an open investigation.
+The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. The Gitoxide reader is implemented for a limited metadata and loose-object subset. General repository access and production frontend framework selection remain open.
 
 The Lead updates this checkpoint when a significant planning decision changes, a story lands, or a session closes. The repository and committed handbacks are the source of truth if status and Git state disagree.
