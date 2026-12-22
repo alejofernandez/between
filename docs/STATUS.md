@@ -6,7 +6,7 @@
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
 - The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. All M0 stories have landed. The synthetic foundation is demonstrated, with full milestone security acceptance still open.
-- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository authorization API and initial bounded Gitoxide reader are implemented and tested on synthetic data. The reader validates configuration and packed-ref metadata and reads loose SHA-1 objects through authorized directory descriptors. See [ADR 0006](adr/0006-repository-layout-authorization.md) and [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md).
+- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository authorization API and initial bounded Gitoxide reader are implemented and tested on synthetic data. The reader validates metadata and reads loose and packed SHA-1 objects, including same-pack deltas, through authorized directory descriptors. See [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md) and [ADR 0008](adr/0008-packed-object-reader.md).
 
 ## Active milestone
 
@@ -30,13 +30,15 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 
 [US-007](stories/US-007.md) landed at `35aa657` and `edaca9b`. Independent review passed all 59 Rust tests (12 new reader tests) and four Rust verification stages in the worktree and on integrated `main`. An intermittent existing transport test failure prompted a test-only child-process capture correction. Its original root cause remains unconfirmed. The CLI and viewer still use synthetic data.
 
+[US-008](stories/US-008.md) landed at `bb4201d`. Independent worktree and integrated `main` verification passed 74 Rust tests (15 new packed-object tests) and four Rust check stages. The pack reader supports bounded checksummed v2/v3 Git packs, v2 indices and same-pack OFS/REF deltas. Real repository data remains outside the CLI and viewer.
+
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Implement and independently review [US-008](stories/US-008.md), bounded packed and delta object reads through the directory authorization boundary. Then implement revision and comparison endpoint resolution.
+2. Drill the next M1 story for bounded ref and committed revision resolution, including packed refs, direct and merge-base endpoint semantics. Keep the existing directory and object authorization boundary.
 
 ## Open technical decisions
 
-The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. The Gitoxide reader is implemented for a limited metadata and loose-object subset. General repository access and production frontend framework selection remain open.
+The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. The Gitoxide reader supports a bounded metadata, loose-object and packed-object subset. General repository access and production frontend framework selection remain open.
 
 The Lead updates this checkpoint when a significant planning decision changes, a story lands, or a session closes. The repository and committed handbacks are the source of truth if status and Git state disagree.

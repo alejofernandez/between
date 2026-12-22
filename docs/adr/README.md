@@ -13,3 +13,4 @@ Individual decision records will be added as the design and technical investigat
 - [0005 — Git library investigation](0005-git-library-investigation.md)
 - [0006 — Repository layout authorization](0006-repository-layout-authorization.md)
 - [0007 — Gitoxide byte-oriented repository reader](0007-gitoxide-byte-oriented-reader.md)
+- [0008 — Bounded packed-object reader](0008-packed-object-reader.md)

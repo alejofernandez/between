@@ -17,6 +17,6 @@ Use `gix-config` 0.60.0, `gix-ref` 0.67.1, `gix-object` 0.64.1, `gix-hash` 0.26.
 
 ## Remaining work
 
-Support packed and delta objects using the same authorized byte boundary before general Git object reads. Add bounded revision traversal, ref resolution, entry validation, index and working-copy snapshots, aggregate limits and session-level resource enforcement. Hardlinked loose objects, such as those created by some local clones, are currently unsupported. Cancellation does not interrupt kernel reads or a single bounded parser/hash operation. The reader is exercised by synthetic tests only and has no CLI or browser caller.
+[ADR 0008](0008-packed-object-reader.md) extends this boundary to bounded packed and delta object reads. Bounded revision traversal, ref resolution, entry validation, index and working-copy snapshots, aggregate comparison limits and session-level resource enforcement remain pending. Hardlinked loose objects, such as those created by some local clones, are currently unsupported. Cancellation does not interrupt kernel reads or a single bounded parser/hash operation. The reader is exercised by synthetic tests only and has no CLI or browser caller.
 
 Independent worktree and integrated `main` verification passed 59 Rust tests, including 12 new reader tests, plus formatting, Clippy and build on macOS arm64 with Rust 1.85. See [US-007](../stories/US-007.md) for the exact evidence and limitations. The existing M0 browser acceptance remains open before real repository content is displayed.

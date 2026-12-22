@@ -1,0 +1,24 @@
+# 0008 — Bounded packed-object reader
+
+Status: implemented and locally verified for synthetic SHA-1 packs. General Git repository access remains under development.
+
+## Decision
+
+Extend the repository reader from [ADR 0007](0007-gitoxide-byte-oriented-reader.md) with one object API. Read loose objects first. Fall back to packed lookup only when the loose object is absent. A malformed or inaccessible loose object remains an error.
+
+Use the retained object directory to open its `pack` subdirectory and enumerate matching canonical index and pack filenames. Read bounded index contents and the selected pack into memory through the authorized directory descriptor. Use Gitoxide `gix-pack` 0.74.2 with the SHA-1 feature and default features disabled. Its byte-oriented parsers consume the captured bytes and have no reason to reopen repository paths. The locked macOS normal/build graph contains 97 packages including Between. No Gitoxide command, filter or network features are enabled.
+
+## Validation and limits
+
+- Support pack versions 2 and 3, version 2 indices, canonical entry headers and self-contained packs. Verify index checksums, sorted IDs, offsets, fan-out and pack association. Verify the selected pack checksum, header and count. Unselected pack payloads are not read.
+- Before reconstructing a requested object's delta chain, validate indexed entry ranges, CRC32, complete compressed streams, base references, declared sizes, and copy/insert instruction bounds. Detect cycles, including reference-delta cycles. Use Gitoxide to reconstruct each member from the captured pack and verify its indexed object hash. Decode the returned object from bytes. Unrequested entries are not inflated.
+- The initial lookup budgets are 4096 directory entries, 64 pack/index pairs, 8 MiB per index and 32 MiB total index bytes, 64 MiB per selected pack, and 100000 entries per index. A chain may contain up to 64 delta steps. Each inflated instruction payload or reconstructed object is limited to 4 MiB, cumulative instructions to 16 MiB, decoder work allocation to 24 MiB, and total inflated/reconstructed work to 128 MiB. The work bound accounts for repeated reconstruction when verifying every member. There is no cross-lookup cache.
+- Retain the previous no-follow, hardlink and cross-device descendant checks. Check cancellation around bounded reads, hashing, chain preflight and reconstruction. Kernel reads and individual bounded library calls do not provide immediate interruption.
+
+## Verification and limitations
+
+[US-008](../stories/US-008.md) adds 15 synthetic pack/delta tests. It exercises ordinary and linked layouts, both delta types, forward references, empty base/result objects, checksum and instruction corruption, identity mismatch, depth and work limits, cancellation and pack-directory replacement. Independent Rust checks pass on the worktree and integrated `main` on macOS arm64 with Rust 1.85.
+
+This implementation has per-lookup limits, with no measured large-repository performance or complete aggregate comparison limits yet. It does not support cross-pack/thin-pack bases, version 1 indices, noncanonical entry headers, SHA-256, or packs beyond the current limits. Multi-pack index and auxiliary files are ignored. Direct mount tests and other platforms remain unverified. No real repository contents are exposed to the CLI or viewer.
+
+Next, resolve Git refs and comparison endpoints against the authorized object reader, then implement bounded tree/index and working-copy snapshots.

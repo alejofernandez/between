@@ -18,7 +18,7 @@
 | UI boundary | Agreed | Sandboxed opaque-origin iframe with strict CSP |
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
 | Host-viewer channel | Implemented M0 candidate | Dedicated viewer-created `MessageChannel`; application smoke tests passed. Transferable authority and navigation limitations remain open |
-| Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata and bounded loose SHA-1 object access. See [ADR 0005](adr/0005-git-library-investigation.md) and [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md) |
+| Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata, loose and packed SHA-1 object access. See [ADR 0005](adr/0005-git-library-investigation.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md) and [ADR 0008](adr/0008-packed-object-reader.md) |
 | Frontend | Open investigation | Compare Preact, vanilla TypeScript, Lit, and other small maintained options |
 | OS sandbox | Future | Deferred until after the initial release |
 | MCP and tunnel access | Future | Separate threat models required |
@@ -106,7 +106,7 @@ Index and working-tree comparisons are part of M1. Capture a stable comparison s
 
 Linked worktrees require separate authorization for their working directory, worktree-specific Git metadata, and shared Git metadata or objects. Access to shared metadata does not grant access to sibling working directories. Validate repository-controlled pointers before opening their targets.
 
-US-006 implements initial ordinary and linked layout authorization with owned Unix directory descriptors and bounded, no-follow metadata reads. The descriptor identifies the authorized directory independently of its display path. US-007 uses those descriptors for bounded configuration, packed-ref metadata and loose-object reads, passing bytes to Gitoxide's parsers and hashing components. See [ADR 0006](adr/0006-repository-layout-authorization.md) and [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md) for the controls and remaining limits.
+US-006 implements initial ordinary and linked layout authorization with owned Unix directory descriptors and bounded, no-follow metadata reads. The descriptor identifies the authorized directory independently of its display path. US-007 uses those descriptors for configuration, packed-ref metadata and loose-object reads. US-008 adds bounded pack/index reads and same-pack delta reconstruction, passing captured bytes to Gitoxide. See [ADR 0006](adr/0006-repository-layout-authorization.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md) and [ADR 0008](adr/0008-packed-object-reader.md) for the controls and remaining limits.
 
 Display submodules as commit references and repository-content symlinks as link target text. Do not dereference these symlinks, including links inside the authorized worktree. Recursive submodule access remains a future capability.
 
@@ -120,7 +120,7 @@ Compare:
 - **`gix`**: a Rust-native implementation with a different feature and security profile; and
 - **Git CLI**: high compatibility, but process execution and inherited configuration create a larger control problem.
 
-The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. The maintainer selected `gix` for M1. The initial Gitoxide component reader is implemented and tested on synthetic data. Packed objects, revision traversal, working-copy snapshots and integration with session resource constraints remain pending.
+The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. The maintainer selected `gix` for M1. The initial Gitoxide component reader supports bounded loose and packed SHA-1 objects with same-pack delta reconstruction and is tested on synthetic data. Revision traversal, working-copy snapshots and integration with session resource constraints remain pending.
 
 ## Frontend spike
 

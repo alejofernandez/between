@@ -51,12 +51,13 @@ See [M1 requirements](M1_REQUIREMENTS.md). Work starts with synthetic repository
 | [SPIKE-002](stories/SPIKE-002.md) | Investigate Git library candidates | Synthetic fixture, independent of browser acceptance | `landed` | Lead (Codex) |
 | [US-006](stories/US-006.md) | Establish repository and worktree authorization boundary | SPIKE-002 | `landed` | Implementer (Codex), Lead review |
 | [US-007](stories/US-007.md) | Integrate Gitoxide metadata and loose-object readers | US-006 | `landed` | Implementer (Codex), Lead review |
-| [US-008](stories/US-008.md) | Read packed and delta objects with Gitoxide | US-007 | `drilled` | Unassigned |
+| [US-008](stories/US-008.md) | Read packed and delta objects with Gitoxide | US-007 | `landed` | Implementer (Codex), Lead review |
 
 SPIKE-002 was completed by the Lead directly as an investigation. Its [reproduction record](../experiments/git-library/README.md) contains the fixture, exact probes and locked versions. The maintainer selected `gix`. Remaining repository adapter boundaries will be addressed by successive stories. Full M0 browser acceptance remains open.
 
 - **US-006:** Implementer, Codex sub-agent (GPT-6, `/root/us_006`). Branch `feat/m1-us-006-repository-boundary`, dedicated worktree `between-us-006/Code diff tool`, base `d5d7a40`. Reviewed and fast-forwarded `69436cd`. Preliminary Lead review requested no-follow opens of explicit metadata grants and narrowed reserved metadata namespace checks to their actual locations. The Implementer reproduced both findings and added regression tests before handback. All 47 Rust tests and four verification stages passed independently in the worktree and on integrated `main`.
 - **US-007:** Implementer, Codex sub-agent (GPT-6, `/root/us_007`). Branch `feat/m1-us-007-gitoxide-reader`, dedicated worktree `between-us-007/Code diff tool`, base `d189aab`. Reviewed and fast-forwarded `35aa657` and test-only correction `edaca9b`. Preliminary review requested redacted object debug output and cancellation checks. Independent verification exposed an intermittent existing stdout shutdown assertion. The Implementer strengthened output capture and synchronized test child creation. The original failure did not reproduce. Final Lead verification passed all 59 tests and four Rust stages on the final worktree and integrated `main`.
+- **US-008:** Implementer, Codex sub-agent (GPT-6, `/root/us_008`). Branch `feat/m1-us-008-pack-reader`, dedicated worktree `between-us-008/Code diff tool`, base `a0376e4`. Reviewed and fast-forwarded `bb4201d`. Preliminary Lead review requested canonical pack-entry header guards, a generalized object return type and empty base/result delta coverage. The Implementer incorporated these in the handback. All 74 Rust tests and four verification stages passed independently in the worktree and integrated `main`.
 
 ## Later milestones
 
