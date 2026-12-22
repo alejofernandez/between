@@ -1,46 +1,87 @@
 //! Tests only the child processes and synthetic data created by this suite.
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
-use std::sync::Barrier;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Barrier, Mutex};
 use std::time::{Duration, Instant};
+
+// On macOS, Rust 1.85 creates a pipe and sets close-on-exec on its
+// descriptors in separate calls. Serialize child creation in this test process
+// so one synthetic child cannot inherit another child's temporary pipe writer.
+static CHILD_CREATION: Mutex<()> = Mutex::new(());
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn spawn_child(command: &mut Command) -> io::Result<Child> {
+    let _guard = CHILD_CREATION.lock().expect("child creation lock");
+    command.spawn()
+}
+
+enum StdoutEvent {
+    Line(String),
+    Eof,
+    ReadError(ErrorKind),
+}
 
 struct Demo {
     child: Child,
-    output: Receiver<String>,
+    output: Receiver<StdoutEvent>,
+    diagnostics: Receiver<Result<String, ErrorKind>>,
     authority: String,
     ticket: String,
 }
 
 impl Demo {
     fn start(options: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_between"))
-            .arg("--demo")
-            .args(options)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start local demo");
+        let mut child = spawn_child(
+            Command::new(env!("CARGO_BIN_EXE_between"))
+                .arg("--demo")
+                .args(options)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+        .expect("start local demo");
         let stdout = child.stdout.take().unwrap();
-        let (sender, output) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
+        let mut stderr = child.stderr.take().unwrap();
+        let (output_sender, output) = mpsc::channel();
+        let (diagnostics_sender, diagnostics) = mpsc::channel();
         let mut demo = Self {
             child,
             output,
+            diagnostics,
             authority: String::new(),
             ticket: String::new(),
         };
-        let url = demo
-            .output
-            .recv_timeout(Duration::from_secs(3))
-            .expect("demo emits one launch URL");
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                match line {
+                    Ok(line) => {
+                        if output_sender.send(StdoutEvent::Line(line)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = output_sender.send(StdoutEvent::ReadError(error.kind()));
+                        return;
+                    }
+                }
+            }
+            let _ = output_sender.send(StdoutEvent::Eof);
+        });
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let result = stderr
+                .read_to_string(&mut text)
+                .map(|_| text)
+                .map_err(|error| error.kind());
+            let _ = diagnostics_sender.send(result);
+        });
+        let url = match demo.output.recv_timeout(OUTPUT_TIMEOUT) {
+            Ok(StdoutEvent::Line(url)) => url,
+            Ok(StdoutEvent::Eof) => panic!("demo stdout closed before launch URL"),
+            Ok(StdoutEvent::ReadError(kind)) => panic!("demo stdout read error: {kind:?}"),
+            Err(error) => panic!("demo launch output unavailable: {error}"),
+        };
         let remainder = url
             .strip_prefix("http://127.0.0.1:")
             .expect("IPv4 loopback URL");
@@ -151,25 +192,25 @@ impl Demo {
             assert!(Instant::now() < deadline, "demo did not stop");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let mut diagnostics = String::new();
-        self.child
-            .stderr
-            .take()
-            .unwrap()
-            .read_to_string(&mut diagnostics)
-            .unwrap();
+        match self.output.recv_timeout(OUTPUT_TIMEOUT) {
+            Ok(StdoutEvent::Eof) => (),
+            Ok(StdoutEvent::Line(_)) => panic!("unexpected extra stdout ({reason})"),
+            Ok(StdoutEvent::ReadError(kind)) => panic!("stdout read error ({reason}): {kind:?}"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("stdout reader disconnected without EOF ({reason})")
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("stdout EOF timed out ({reason})"),
+        }
+        let diagnostics = match self.diagnostics.recv_timeout(OUTPUT_TIMEOUT) {
+            Ok(Ok(text)) => text,
+            Ok(Err(kind)) => panic!("stderr read error ({reason}): {kind:?}"),
+            Err(error) => panic!("stderr capture unavailable ({reason}): {error}"),
+        };
         assert!(diagnostics.contains(reason), "termination cause missing");
         assert!(!diagnostics.contains(&self.ticket));
         if let Some(token) = token {
             assert!(!diagnostics.contains(token), "session token in diagnostics");
         }
-        assert!(
-            matches!(
-                self.output.recv_timeout(Duration::from_secs(1)),
-                Err(mpsc::RecvTimeoutError::Disconnected)
-            ),
-            "unexpected extra stdout or output stream still open"
-        );
         let address = self.authority.parse().unwrap();
         let failure = TcpStream::connect_timeout(&address, Duration::from_millis(500))
             .expect_err("terminated listener must be closed");
@@ -553,11 +594,14 @@ fn foreground_interruption_closes_connections() {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
-    let signal = Command::new("/bin/kill")
-        .arg("-INT")
-        .arg(demo.child.id().to_string())
-        .status()
-        .unwrap();
+    let signal = spawn_child(
+        Command::new("/bin/kill")
+            .arg("-INT")
+            .arg(demo.child.id().to_string()),
+    )
+    .unwrap()
+    .wait()
+    .unwrap();
     assert!(signal.success());
     demo.exit("interrupted", Some(&token));
     let mut buffer = [0; 1];
