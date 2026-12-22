@@ -85,6 +85,17 @@ impl RepositoryReader {
     }
 }
 
+pub(super) fn resolve_one(
+    reader: &RepositoryReader,
+    revision: &[u8],
+    cancelled: &AtomicBool,
+    budget: ReadBudget,
+) -> Result<(CommittedEndpoint, ReadBudget), ReaderError> {
+    let mut resolution = Resolution::new(reader, cancelled, budget, PARENT_LIMIT)?;
+    let endpoint = resolution.resolve(revision)?;
+    Ok((endpoint, resolution.budget))
+}
+
 #[derive(Clone)]
 enum RefValue {
     Direct(ObjectId),

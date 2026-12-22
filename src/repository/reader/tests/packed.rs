@@ -763,3 +763,21 @@ fn captures_packed_tree_and_delta_blob() {
     assert_eq!(captured.target()[0].content(), Some(b"hello!".as_slice()));
     assert_eq!(captured.base()[0].id(), result.0);
 }
+
+#[test]
+fn captures_packed_index_blob() {
+    let repo = Repo::new();
+    let body = b"packed staged\0\xff";
+    let mut pack = start_pack(1);
+    let entry = append_blob(&mut pack, body);
+    write_pack(&repo, pack, &[entry]);
+    let index = super::super::index::tests::index(2, &[(0o100644, entry.0, b"file", 0, None)], b"");
+    fs::write(repo.git.join("index"), index).unwrap();
+    let snapshot = repo
+        .open()
+        .unwrap()
+        .capture_index(&AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(snapshot[0].content(), Some(body.as_slice()));
+    assert_eq!(snapshot[0].id(), entry.0);
+}

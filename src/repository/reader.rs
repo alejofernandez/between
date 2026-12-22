@@ -33,6 +33,10 @@ pub enum ReaderError {
     NoMergeBase,
     MultipleMergeBases,
     UnsupportedHistory,
+    InvalidIndex,
+    UnsupportedIndex,
+    UnmergedIndex,
+    UnsupportedComparison,
 }
 
 impl From<LayoutError> for ReaderError {
@@ -65,6 +69,10 @@ impl std::fmt::Display for ReaderError {
             Self::NonCommitRevision => f.write_str("revision does not resolve to a commit"),
             Self::NoMergeBase => f.write_str("commits have no common ancestor"),
             Self::MultipleMergeBases => f.write_str("commits have multiple best common ancestors"),
+            Self::InvalidIndex => f.write_str("malformed or mismatched Git index"),
+            Self::UnsupportedIndex => f.write_str("unsupported Git index format or feature"),
+            Self::UnmergedIndex => f.write_str("Git index contains unmerged entries"),
+            Self::UnsupportedComparison => f.write_str("unsupported comparison endpoints or mode"),
             Self::UnsupportedHistory => f.write_str("unsupported shallow or grafted history"),
         }
     }
@@ -431,9 +439,11 @@ impl ReadBudget {
     }
 }
 
+mod index;
 mod pack;
 mod revision;
 mod tree;
+pub use index::{IndexComparisonEndpoint, IndexComparisonSnapshot};
 pub use revision::{CommittedComparison, CommittedEndpoint, ComparisonMode};
 pub use tree::{CapturedEntry, CapturedEntryKind, CommittedSnapshot};
 

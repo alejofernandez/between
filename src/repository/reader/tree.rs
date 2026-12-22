@@ -83,9 +83,9 @@ impl std::fmt::Debug for CommittedSnapshot {
 }
 
 pub(super) struct TreeBudget {
-    entries: usize,
-    path_bytes: usize,
-    content_bytes: usize,
+    pub(super) entries: usize,
+    pub(super) path_bytes: usize,
+    pub(super) content_bytes: usize,
     active_tree_bytes: usize,
 }
 
@@ -100,20 +100,9 @@ impl TreeBudget {
     }
 
     fn path(&mut self, prefix: &[u8], name: &[u8], depth: usize) -> Result<Vec<u8>, ReaderError> {
-        if name.is_empty()
-            || matches!(name, b"." | b"..")
-            || name.eq_ignore_ascii_case(b".git")
-            || name.contains(&b'/')
-            || name.contains(&0)
-        {
-            return Err(ReaderError::InvalidObject);
-        }
+        validate_component(name, ReaderError::InvalidObject)?;
         let length = prefix.len() + usize::from(!prefix.is_empty()) + name.len();
-        if depth > MAX_DEPTH || name.len() > MAX_COMPONENT || length > MAX_PATH {
-            return Err(ReaderError::LimitExceeded);
-        }
-        ReadBudget::charge(&mut self.entries, 1)?;
-        ReadBudget::charge(&mut self.path_bytes, length)?;
+        self.charge_path(length, depth)?;
         let mut path = Vec::with_capacity(length);
         path.extend_from_slice(prefix);
         if !prefix.is_empty() {
@@ -122,6 +111,86 @@ impl TreeBudget {
         path.extend_from_slice(name);
         Ok(path)
     }
+
+    fn charge_path(&mut self, length: usize, depth: usize) -> Result<(), ReaderError> {
+        if depth > MAX_DEPTH || length > MAX_PATH {
+            return Err(ReaderError::LimitExceeded);
+        }
+        ReadBudget::charge(&mut self.entries, 1)?;
+        ReadBudget::charge(&mut self.path_bytes, length)
+    }
+
+    pub(super) fn index_path(&mut self, path: &[u8]) -> Result<(), ReaderError> {
+        if path.len() > MAX_PATH {
+            return Err(ReaderError::LimitExceeded);
+        }
+        let mut depth = 0;
+        for name in path.split(|&byte| byte == b'/') {
+            validate_component(name, ReaderError::InvalidIndex)?;
+            depth += 1;
+        }
+        self.charge_path(path.len(), depth)
+    }
+}
+
+fn validate_component(name: &[u8], invalid: ReaderError) -> Result<(), ReaderError> {
+    if name.is_empty()
+        || matches!(name, b"." | b"..")
+        || name.eq_ignore_ascii_case(b".git")
+        || name.contains(&b'/')
+        || name.contains(&0)
+    {
+        return Err(invalid);
+    }
+    if name.len() > MAX_COMPONENT {
+        return Err(ReaderError::LimitExceeded);
+    }
+    Ok(())
+}
+
+pub(super) fn capture_leaf(
+    reader: &RepositoryReader,
+    path: Vec<u8>,
+    id: ObjectId,
+    kind: CapturedEntryKind,
+    cancelled: &AtomicBool,
+    read_budget: &mut ReadBudget,
+    tree_budget: &mut TreeBudget,
+) -> Result<CapturedEntry, ReaderError> {
+    check_cancellation(cancelled)?;
+    let content = if kind == CapturedEntryKind::Gitlink {
+        None
+    } else {
+        let blob = reader.read_object_budgeted(id, cancelled, read_budget)?;
+        if blob.kind() != Kind::Blob {
+            return Err(ReaderError::InvalidObject);
+        }
+        ReadBudget::charge(&mut tree_budget.content_bytes, blob.data().len())?;
+        Some(blob.data)
+    };
+    Ok(CapturedEntry {
+        path,
+        id,
+        kind,
+        content,
+    })
+}
+
+pub(super) fn capture_single(
+    reader: &RepositoryReader,
+    id: ObjectId,
+    cancelled: &AtomicBool,
+    read_budget: &mut ReadBudget,
+    tree_budget: &mut TreeBudget,
+) -> Result<Vec<CapturedEntry>, ReaderError> {
+    Walk {
+        reader,
+        cancelled,
+        read_budget,
+        tree_budget,
+        ancestors: Vec::new(),
+    }
+    .tree(id)
 }
 
 pub(super) fn capture(
@@ -129,13 +198,13 @@ pub(super) fn capture(
     comparison: CommittedComparison,
     cancelled: &AtomicBool,
     read_budget: &mut ReadBudget,
-    tree_budget: TreeBudget,
+    mut tree_budget: TreeBudget,
 ) -> Result<CommittedSnapshot, ReaderError> {
     let mut walk = Walk {
         reader,
         cancelled,
         read_budget,
-        tree_budget,
+        tree_budget: &mut tree_budget,
         ancestors: Vec::new(),
     };
     let base = walk.tree(comparison.effective_base.tree)?;
@@ -152,7 +221,7 @@ struct Walk<'a> {
     reader: &'a RepositoryReader,
     cancelled: &'a AtomicBool,
     read_budget: &'a mut ReadBudget,
-    tree_budget: TreeBudget,
+    tree_budget: &'a mut TreeBudget,
     ancestors: Vec<ObjectId>,
 }
 
@@ -216,26 +285,15 @@ impl Walk<'_> {
             match kind {
                 None => self.visit(id, &path, entries)?,
                 Some(kind) => {
-                    let content = if kind == CapturedEntryKind::Gitlink {
-                        None
-                    } else {
-                        let blob = self.reader.read_object_budgeted(
-                            id,
-                            self.cancelled,
-                            self.read_budget,
-                        )?;
-                        if blob.kind() != Kind::Blob {
-                            return Err(ReaderError::InvalidObject);
-                        }
-                        ReadBudget::charge(&mut self.tree_budget.content_bytes, blob.data().len())?;
-                        Some(blob.data)
-                    };
-                    entries.push(CapturedEntry {
+                    entries.push(capture_leaf(
+                        self.reader,
                         path,
                         id,
                         kind,
-                        content,
-                    });
+                        self.cancelled,
+                        self.read_budget,
+                        self.tree_budget,
+                    )?);
                 }
             }
         }
