@@ -448,3 +448,24 @@ pub(super) fn write_ref(repo: &Repo, path: &str, body: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, body).unwrap();
 }
+
+// M1-04: committed capture resolves both endpoints and reads their trees.
+#[test]
+fn captures_committed_comparison() {
+    let repo = Repo::new();
+    let blob = repo.write_object(Kind::Blob, b"fixture");
+    let mut body = b"100644 file\0".to_vec();
+    body.extend_from_slice(blob.as_slice());
+    let tree = repo.write_object(Kind::Tree, &body);
+    let tip = commit(&repo, tree, &[], "tip", 1);
+    let name = tip.to_string();
+    let captured = repo.open().unwrap().capture_committed_comparison(
+        name.as_bytes(),
+        name.as_bytes(),
+        None,
+        &AtomicBool::new(false),
+    );
+    let captured = captured.unwrap();
+    assert_eq!(captured.base()[0].path(), b"file");
+    assert_eq!(captured.target()[0].content(), Some(b"fixture".as_slice()));
+}

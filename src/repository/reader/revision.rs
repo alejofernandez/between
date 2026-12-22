@@ -31,6 +31,43 @@ pub struct CommittedComparison {
 }
 
 impl RepositoryReader {
+    /// Resolve once and capture both pinned trees within the same operation budget.
+    pub fn capture_committed_comparison(
+        &self,
+        base: &[u8],
+        target: &[u8],
+        mode: Option<ComparisonMode>,
+        cancelled: &AtomicBool,
+    ) -> Result<CommittedSnapshot, ReaderError> {
+        self.capture_budgeted(
+            base,
+            target,
+            mode,
+            cancelled,
+            ReadBudget::comparison(),
+            tree::TreeBudget::new(),
+        )
+    }
+
+    pub(super) fn capture_budgeted(
+        &self,
+        base: &[u8],
+        target: &[u8],
+        mode: Option<ComparisonMode>,
+        cancelled: &AtomicBool,
+        mut budget: ReadBudget,
+        tree_budget: tree::TreeBudget,
+    ) -> Result<CommittedSnapshot, ReaderError> {
+        // Release the ref and commit graph cache before traversing tree objects.
+        let comparison = {
+            let mut resolution = Resolution::new(self, cancelled, budget, PARENT_LIMIT)?;
+            let comparison = resolution.compare(base, target, mode.unwrap_or_default())?;
+            budget = resolution.budget;
+            comparison
+        };
+        tree::capture(self, comparison, cancelled, &mut budget, tree_budget)
+    }
+
     /// Both revisions are resolved using the directory authority already held by this reader.
     /// The returned object IDs are independent of later ref changes.
     pub fn resolve_comparison(
@@ -89,7 +126,7 @@ impl<'a> Resolution<'a> {
     }
 
     fn compare(
-        mut self,
+        &mut self,
         base: &[u8],
         target: &[u8],
         mode: ComparisonMode,

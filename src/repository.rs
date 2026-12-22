@@ -84,6 +84,6 @@ mod tests;
 mod reader;
 #[cfg(unix)]
 pub use reader::{
-    CommittedComparison, CommittedEndpoint, ComparisonMode, GitObject, LooseObject, ReaderError,
-    RepositoryReader,
+    CapturedEntry, CapturedEntryKind, CommittedComparison, CommittedEndpoint, CommittedSnapshot,
+    ComparisonMode, GitObject, LooseObject, ReaderError, RepositoryReader,
 };

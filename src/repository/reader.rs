@@ -433,7 +433,9 @@ impl ReadBudget {
 
 mod pack;
 mod revision;
+mod tree;
 pub use revision::{CommittedComparison, CommittedEndpoint, ComparisonMode};
+pub use tree::{CapturedEntry, CapturedEntryKind, CommittedSnapshot};
 
 #[cfg(test)]
 mod tests;

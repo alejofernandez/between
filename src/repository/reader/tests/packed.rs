@@ -730,3 +730,36 @@ fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
         ReaderError::LimitExceeded
     );
 }
+
+// SR-28, SR-31: tree and blob captures use verified packed object chains.
+#[test]
+fn captures_packed_tree_and_delta_blob() {
+    let repo = Repo::new();
+    let mut pack = start_pack(3);
+    let base = append_blob(&mut pack, b"hello");
+    let result = append_entry(
+        &mut pack,
+        blob_id(b"hello!"),
+        Header::RefDelta { base_id: base.0 },
+        &[5, 6, 0x90, 5, 1, b'!'],
+    );
+    let mut tree = b"100644 file\0".to_vec();
+    tree.extend_from_slice(result.0.as_slice());
+    let tree_id = gix_object::compute_hash(HashKind::Sha1, Kind::Tree, &tree).unwrap();
+    let tree_entry = append_entry(&mut pack, tree_id, Header::Tree, &tree);
+    write_pack(&repo, pack, &[base, result, tree_entry]);
+    let tip = commit(&repo, tree_id, &[], "packed", 1);
+    let name = tip.to_string();
+    let captured = repo
+        .open()
+        .unwrap()
+        .capture_committed_comparison(
+            name.as_bytes(),
+            name.as_bytes(),
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(captured.target()[0].content(), Some(b"hello!".as_slice()));
+    assert_eq!(captured.base()[0].id(), result.0);
+}
