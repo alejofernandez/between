@@ -20,6 +20,9 @@ pub enum ReaderError {
     InvalidPackedRefs,
     MissingOrPackedObject,
     InvalidObject,
+    InvalidPack,
+    PackUnavailable,
+    MissingObject,
     LimitExceeded,
     Cancelled,
 }
@@ -42,6 +45,9 @@ impl std::fmt::Display for ReaderError {
             Self::MissingOrPackedObject => {
                 f.write_str("loose object missing or stored in an unsupported pack")
             }
+            Self::InvalidPack => f.write_str("malformed or mismatched Git pack"),
+            Self::PackUnavailable => f.write_str("pack or index unavailable"),
+            Self::MissingObject => f.write_str("Git object missing"),
             Self::InvalidObject => f.write_str("malformed or mismatched Git object"),
             Self::LimitExceeded => f.write_str("repository read exceeds its limit"),
             Self::Cancelled => f.write_str("repository read cancelled"),
@@ -50,20 +56,22 @@ impl std::fmt::Display for ReaderError {
 }
 impl std::error::Error for ReaderError {}
 
-pub struct LooseObject {
+pub struct GitObject {
     id: ObjectId,
     kind: Kind,
     data: Vec<u8>,
 }
-impl std::fmt::Debug for LooseObject {
+impl std::fmt::Debug for GitObject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LooseObject")
+        f.debug_struct("GitObject")
             .field("kind", &self.kind)
             .field("byte_len", &self.data.len())
             .finish()
     }
 }
-impl LooseObject {
+pub type LooseObject = GitObject;
+
+impl GitObject {
     pub fn id(&self) -> ObjectId {
         self.id
     }
@@ -121,6 +129,17 @@ impl RepositoryReader {
             }
         }
         Ok(())
+    }
+
+    pub fn read_object(
+        &self,
+        id: ObjectId,
+        cancelled: &AtomicBool,
+    ) -> Result<GitObject, ReaderError> {
+        match self.read_loose_object(id, cancelled) {
+            Err(ReaderError::MissingOrPackedObject) => pack::read(&self.objects, id, cancelled),
+            result => result,
+        }
     }
 
     /// Read an explicitly supplied internal object ID. Comparison-level authorization
@@ -295,6 +314,8 @@ fn inflate(input: &[u8], cancelled: &AtomicBool) -> Result<Vec<u8>, ReaderError>
         }
     }
 }
+
+mod pack;
 
 #[cfg(test)]
 mod tests;

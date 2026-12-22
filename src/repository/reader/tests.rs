@@ -395,3 +395,5 @@ fn repository_data_is_not_in_debug_or_error_messages() {
     let error = read(&reader, id).unwrap_err();
     assert!(!format!("{error:?} {error}").contains("synthetic-private-config-marker"));
 }
+
+mod packed;

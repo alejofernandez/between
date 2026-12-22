@@ -1,0 +1,605 @@
+use super::super::pack;
+use super::*;
+use gix_pack::data::entry::Header;
+
+fn checksum(data: &[u8]) -> ObjectId {
+    let mut hash = gix_hash::hasher(HashKind::Sha1);
+    hash.update(data);
+    hash.try_finalize().unwrap()
+}
+
+fn packed_header(kind: u8, size: usize, out: &mut Vec<u8>) {
+    let mut size = size;
+    let mut first = (kind << 4) | (size & 15) as u8;
+    size >>= 4;
+    if size != 0 {
+        first |= 128;
+    }
+    out.push(first);
+    while size != 0 {
+        let mut next = (size & 127) as u8;
+        size >>= 7;
+        if size != 0 {
+            next |= 128;
+        }
+        out.push(next);
+    }
+}
+
+fn write_pack(repo: &Repo, pack: Vec<u8>, entries: &[(ObjectId, usize)]) -> (PathBuf, PathBuf) {
+    let mut pack = pack;
+    let pack_id = checksum(&pack);
+    pack.extend_from_slice(pack_id.as_slice());
+    let file =
+        gix_pack::data::File::from_data(pack.as_slice(), PathBuf::new(), HashKind::Sha1).unwrap();
+    let mut index_entries = Vec::new();
+    for (n, &(id, offset)) in entries.iter().enumerate() {
+        let end = entries.get(n + 1).map_or(file.pack_end(), |e| e.1);
+        index_entries.push((id, offset, file.entry_crc32(offset as u64, end - offset)));
+    }
+    index_entries.sort_by_key(|e| e.0);
+    let mut index = b"\xfftOc\0\0\0\x02".to_vec();
+    for byte in 0..=255 {
+        let count = index_entries
+            .iter()
+            .filter(|e| e.0.as_slice()[0] <= byte)
+            .count() as u32;
+        index.extend_from_slice(&count.to_be_bytes());
+    }
+    for entry in &index_entries {
+        index.extend_from_slice(entry.0.as_slice());
+    }
+    for entry in &index_entries {
+        index.extend_from_slice(&entry.2.to_be_bytes());
+    }
+    for entry in &index_entries {
+        index.extend_from_slice(&(entry.1 as u32).to_be_bytes());
+    }
+    index.extend_from_slice(pack_id.as_slice());
+    index.extend_from_slice(checksum(&index).as_slice());
+    let dir = repo.git.join("objects/pack");
+    fs::create_dir_all(&dir).unwrap();
+    let pack_path = dir.join(format!("pack-{pack_id}.pack"));
+    let idx_path = dir.join(format!("pack-{pack_id}.idx"));
+    fs::write(&pack_path, pack).unwrap();
+    fs::write(&idx_path, index).unwrap();
+    (pack_path, idx_path)
+}
+
+fn start_pack(count: u32) -> Vec<u8> {
+    let mut pack = b"PACK\0\0\0\x02".to_vec();
+    pack.extend_from_slice(&count.to_be_bytes());
+    pack
+}
+
+fn append_blob(pack: &mut Vec<u8>, data: &[u8]) -> (ObjectId, usize) {
+    let offset = pack.len();
+    packed_header(3, data.len(), pack);
+    pack.extend_from_slice(&compress(data));
+    (
+        gix_object::compute_hash(HashKind::Sha1, Kind::Blob, data).unwrap(),
+        offset,
+    )
+}
+
+#[test]
+fn reads_packed_binary_blob() {
+    let repo = Repo::new();
+    let body = b"packed\0\xfffixture";
+    let mut pack = start_pack(1);
+    let entry = append_blob(&mut pack, body);
+    write_pack(&repo, pack, &[entry]);
+    let object = repo
+        .open()
+        .unwrap()
+        .read_object(entry.0, &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(object.id(), entry.0);
+    assert_eq!(object.kind(), Kind::Blob);
+    assert_eq!(object.data(), body);
+}
+
+fn append_entry(
+    pack: &mut Vec<u8>,
+    id: ObjectId,
+    header: Header,
+    payload: &[u8],
+) -> (ObjectId, usize) {
+    let offset = pack.len();
+    header.write_to(payload.len() as u64, pack).unwrap();
+    pack.extend_from_slice(&compress(payload));
+    (id, offset)
+}
+
+fn blob_id(data: &[u8]) -> ObjectId {
+    gix_object::compute_hash(HashKind::Sha1, Kind::Blob, data).unwrap()
+}
+
+fn read_packed(repo: &Repo, id: ObjectId) -> Result<GitObject, ReaderError> {
+    repo.open()?.read_object(id, &AtomicBool::new(false))
+}
+
+// SR-28, SR-31, T-14: use indexed, verified raw object content for all four kinds.
+#[test]
+fn reads_all_packed_object_kinds_and_empty_blob() {
+    let repo = Repo::new();
+    let mut pack = start_pack(4);
+    let blob = [];
+    let mut tree = b"100644 file\0".to_vec();
+    tree.extend_from_slice(blob_id(&blob).as_slice());
+    let tree_id = gix_object::compute_hash(HashKind::Sha1, Kind::Tree, &tree).unwrap();
+    let commit = format!(
+        "tree {tree_id}\nauthor Fixture <fixture@example.invalid> 0 +0000\ncommitter Fixture <fixture@example.invalid> 0 +0000\n\nfixture\n"
+    );
+    let commit_id =
+        gix_object::compute_hash(HashKind::Sha1, Kind::Commit, commit.as_bytes()).unwrap();
+    let tag = format!(
+        "object {commit_id}\ntype commit\ntag fixture\ntagger Fixture <fixture@example.invalid> 0 +0000\n\nfixture\n"
+    );
+    let cases = [
+        (Kind::Blob, Header::Blob, blob.as_slice()),
+        (Kind::Tree, Header::Tree, &tree),
+        (Kind::Commit, Header::Commit, commit.as_bytes()),
+        (Kind::Tag, Header::Tag, tag.as_bytes()),
+    ];
+    let entries: Vec<_> = cases
+        .iter()
+        .map(|(kind, header, bytes)| {
+            append_entry(
+                &mut pack,
+                gix_object::compute_hash(HashKind::Sha1, *kind, bytes).unwrap(),
+                *header,
+                bytes,
+            )
+        })
+        .collect();
+    write_pack(&repo, pack, &entries);
+    for (entry, (kind, _, bytes)) in entries.iter().zip(cases) {
+        let object = read_packed(&repo, entry.0).unwrap();
+        assert_eq!(object.kind(), kind);
+        assert_eq!(object.data(), bytes);
+    }
+}
+
+#[test]
+fn reads_offset_and_forward_reference_delta_chain() {
+    let repo = Repo::new();
+    let mut pack = start_pack(3);
+    let last = append_entry(
+        &mut pack,
+        blob_id(b"hello!?"),
+        Header::RefDelta {
+            base_id: blob_id(b"hello!"),
+        },
+        &[6, 7, 0x90, 6, 1, b'?'],
+    );
+    let base = append_blob(&mut pack, b"hello");
+    let distance = (pack.len() - base.1) as u64;
+    let middle = append_entry(
+        &mut pack,
+        blob_id(b"hello!"),
+        Header::OfsDelta {
+            base_distance: distance,
+        },
+        &[5, 6, 0x90, 5, 1, b'!'],
+    );
+    write_pack(&repo, pack, &[last, base, middle]);
+    for (id, bytes) in [
+        (last.0, b"hello!?".as_slice()),
+        (middle.0, b"hello!"),
+        (base.0, b"hello"),
+    ] {
+        let object = read_packed(&repo, id).unwrap();
+        assert_eq!(object.data(), bytes);
+        assert_eq!(object.id(), id);
+        assert_eq!(object.kind(), Kind::Blob);
+    }
+}
+
+#[test]
+fn loose_preference_and_missing_multiple_packs() {
+    let repo = Repo::new();
+    let id = blob_id(b"selected");
+    let mut pack = start_pack(1);
+    let entry = append_blob(&mut pack, b"other");
+    write_pack(&repo, pack, &[entry]);
+    let mut pack = start_pack(1);
+    let entry = append_blob(&mut pack, b"selected");
+    let (path, _) = write_pack(&repo, pack, &[entry]);
+    assert_eq!(read_packed(&repo, id).unwrap().data(), b"selected");
+    assert_eq!(
+        read_packed(&repo, blob_id(b"missing")).unwrap_err(),
+        ReaderError::MissingObject
+    );
+    repo.write_object(Kind::Blob, b"selected");
+    fs::write(&path, b"corrupt pack").unwrap();
+    assert_eq!(read_packed(&repo, id).unwrap().data(), b"selected");
+    repo.write_compressed(id, b"corrupt loose");
+    assert_eq!(
+        read_packed(&repo, id).unwrap_err(),
+        ReaderError::InvalidObject
+    );
+    let empty = Repo::new();
+    assert_eq!(
+        read_packed(&empty, id).unwrap_err(),
+        ReaderError::MissingObject
+    );
+}
+
+fn rewrite_index(path: &Path, edit: impl FnOnce(&mut Vec<u8>)) {
+    let mut bytes = fs::read(path).unwrap();
+    bytes.truncate(bytes.len() - 20);
+    edit(&mut bytes);
+    bytes.extend_from_slice(checksum(&bytes).as_slice());
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn rejects_pack_index_checksums_and_index_structure() {
+    for case in 0..7 {
+        let repo = Repo::new();
+        let mut pack = start_pack(1);
+        let entry = append_blob(&mut pack, b"fixture");
+        let (path, index) = write_pack(&repo, pack, &[entry]);
+        match case {
+            0 => {
+                let mut bytes = fs::read(path.clone()).unwrap();
+                bytes[12] ^= 1;
+                fs::write(path, bytes).unwrap();
+            }
+            1 => {
+                let mut bytes = fs::read(index.clone()).unwrap();
+                bytes[1032] ^= 1;
+                fs::write(index, bytes).unwrap();
+            }
+            2 => rewrite_index(&index, |bytes| bytes[1052] ^= 1), // entry CRC
+            3 => rewrite_index(&index, |bytes| {
+                bytes[1056..1060].copy_from_slice(&0u32.to_be_bytes())
+            }),
+            4 => rewrite_index(&index, |bytes| {
+                let n = bytes.len();
+                bytes[n - 20] ^= 1;
+            }), // pair checksum
+            5 => rewrite_index(&index, |bytes| bytes[8..1032].fill(0)), // fanout
+            6 => rewrite_index(&index, |bytes| bytes[..8].fill(0)),     // unsupported index
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            read_packed(&repo, entry.0).unwrap_err(),
+            ReaderError::InvalidPack
+        );
+    }
+}
+
+#[test]
+fn rejects_malformed_entry_size_and_trailing_compressed_data() {
+    let id = blob_id(b"fixture");
+    for case in 0..3 {
+        let repo = Repo::new();
+        let mut pack = start_pack(1);
+        let offset = pack.len();
+        match case {
+            0 => {
+                packed_header(3, 8, &mut pack);
+                pack.extend_from_slice(&compress(b"fixture"));
+            }
+            1 => {
+                packed_header(3, 7, &mut pack);
+                pack.extend_from_slice(&compress(b"fixture"));
+                pack.push(0);
+            }
+            2 => {
+                pack.extend_from_slice(&[0xb7, 0]);
+                pack.extend_from_slice(&compress(b"fixture"));
+            }
+            _ => unreachable!(),
+        }
+        write_pack(&repo, pack, &[(id, offset)]);
+        assert_eq!(
+            read_packed(&repo, id).unwrap_err(),
+            ReaderError::InvalidPack
+        );
+    }
+}
+
+#[test]
+fn rejects_missing_cycle_invalid_delta_and_wrong_base_id() {
+    for case in 0..6 {
+        let repo = Repo::new();
+        let mut pack = start_pack(2);
+        let good = blob_id(b"hello");
+        let target = blob_id(b"hello!");
+        let base = if case == 0 {
+            append_entry(
+                &mut pack,
+                good,
+                Header::RefDelta { base_id: target },
+                &[6, 5, 0x90, 5],
+            )
+        } else if case == 1 {
+            append_entry(&mut pack, good, Header::Blob, b"other")
+        } else {
+            append_blob(&mut pack, b"hello")
+        };
+        let payload: &[u8] = match case {
+            3 => &[5, 6, 0x90, 7],
+            4 => &[5, 6, 0x90, 5, 1, b'!', 0],
+            5 => &[4, 6, 0x90, 4, 2, b'!', b'!'],
+            _ => &[5, 6, 0x90, 5, 1, b'!'],
+        };
+        let delta = append_entry(
+            &mut pack,
+            target,
+            Header::RefDelta {
+                base_id: if case == 2 { blob_id(b"missing") } else { good },
+            },
+            payload,
+        );
+        write_pack(&repo, pack, &[base, delta]);
+        assert_eq!(
+            read_packed(&repo, target).unwrap_err(),
+            ReaderError::InvalidPack
+        );
+    }
+}
+
+#[test]
+fn rejects_depth_size_and_cancelled_requests() {
+    let repo = Repo::new();
+    let mut pack = start_pack(66);
+    let mut entries = vec![append_blob(&mut pack, &[0])];
+    for i in 1..=65u8 {
+        entries.push(append_entry(
+            &mut pack,
+            blob_id(&[i]),
+            Header::RefDelta {
+                base_id: entries.last().unwrap().0,
+            },
+            &[1, 1, 1, i],
+        ));
+    }
+    let id = entries.last().unwrap().0;
+    write_pack(&repo, pack, &entries);
+    assert_eq!(
+        read_packed(&repo, id).unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+    assert_eq!(
+        repo.open()
+            .unwrap()
+            .read_object(id, &AtomicBool::new(true))
+            .unwrap_err(),
+        ReaderError::Cancelled
+    );
+    let repo = Repo::new();
+    let mut pack = start_pack(1);
+    let offset = pack.len();
+    packed_header(3, OBJECT_LIMIT + 1, &mut pack);
+    pack.extend_from_slice(&compress(b"fixture"));
+    write_pack(&repo, pack, &[(id, offset)]);
+    assert_eq!(
+        read_packed(&repo, id).unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+}
+
+#[test]
+fn rejects_unsafe_pack_entries_and_keeps_captured_pack_directory() {
+    let repo = Repo::new();
+    let mut pack = start_pack(1);
+    let entry = append_blob(&mut pack, b"fixture");
+    let (path, index) = write_pack(&repo, pack, &[entry]);
+    let saved = repo.git.join("saved");
+    fs::rename(&path, &saved).unwrap();
+    assert_eq!(
+        read_packed(&repo, entry.0).unwrap_err(),
+        ReaderError::PackUnavailable
+    );
+    symlink(&saved, &path).unwrap();
+    assert_eq!(
+        read_packed(&repo, entry.0).unwrap_err(),
+        ReaderError::Layout(LayoutError::Unavailable)
+    );
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&saved, &path).unwrap();
+    assert_eq!(
+        read_packed(&repo, entry.0).unwrap_err(),
+        ReaderError::Layout(LayoutError::Unavailable)
+    );
+    fs::remove_file(&path).unwrap();
+    fs::rename(saved, &path).unwrap();
+    let reader = repo.open().unwrap();
+    let directory = reader.objects.optional_pack_directory().unwrap().unwrap();
+    let old = index.parent().unwrap();
+    let moved = repo.git.join("moved");
+    fs::rename(old, &moved).unwrap();
+    symlink(&moved, old).unwrap();
+    assert_eq!(
+        reader
+            .read_object(entry.0, &AtomicBool::new(false))
+            .unwrap_err(),
+        ReaderError::Layout(LayoutError::Unavailable)
+    );
+    assert_eq!(
+        pack::read_from_directory(&directory, entry.0, &AtomicBool::new(false))
+            .unwrap()
+            .data(),
+        b"fixture"
+    );
+}
+
+#[test]
+fn reads_pack_from_granted_linked_metadata() {
+    let repo = Repo::new();
+    let mut bytes = start_pack(1);
+    let entry = append_blob(&mut bytes, b"linked fixture");
+    write_pack(&repo, bytes, &[entry]);
+    let linked = Fixture::new();
+    let git = repo.git.join("worktrees/linked");
+    fs::create_dir_all(&git).unwrap();
+    fs::write(
+        linked.0.join(".git"),
+        format!("gitdir: {}\n", git.display()),
+    )
+    .unwrap();
+    fs::write(git.join("commondir"), b"../..\n").unwrap();
+    fs::write(
+        git.join("gitdir"),
+        linked.0.join(".git").as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    let layout = RepositoryLayout::authorize(RepositoryGrants {
+        worktree: &linked.0,
+        git_dir: Some(&git),
+        common_dir: Some(&repo.git),
+    })
+    .unwrap();
+    let reader = RepositoryReader::new(layout).unwrap();
+    assert_eq!(
+        reader
+            .read_object(entry.0, &AtomicBool::new(false))
+            .unwrap()
+            .data(),
+        b"linked fixture"
+    );
+}
+
+#[test]
+fn pack_directory_pair_and_index_budgets_are_enforced() {
+    let repo = Repo::new();
+    let directory = repo.git.join("objects/pack");
+    fs::create_dir(&directory).unwrap();
+    for i in 0..65 {
+        fs::write(directory.join(format!("pack-{i:040x}.pack")), []).unwrap();
+        fs::write(directory.join(format!("pack-{i:040x}.idx")), []).unwrap();
+    }
+    let id = blob_id(b"fixture");
+    assert_eq!(
+        read_packed(&repo, id).unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+    let repo = Repo::new();
+    let mut bytes = start_pack(1);
+    let entry = append_blob(&mut bytes, b"fixture");
+    let (path, index) = write_pack(&repo, bytes, &[entry]);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(index)
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    assert_eq!(
+        read_packed(&repo, id).unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        read_packed(&repo, id).unwrap_err(),
+        ReaderError::PackUnavailable
+    );
+}
+
+fn encode_size(mut size: usize, out: &mut Vec<u8>) {
+    loop {
+        let byte = (size & 127) as u8;
+        size >>= 7;
+        out.push(if size != 0 { byte | 128 } else { byte });
+        if size == 0 {
+            break;
+        }
+    }
+}
+
+#[test]
+fn repeated_reconstruction_work_is_bounded_before_decoding() {
+    let repo = Repo::new();
+    // Small delta instructions on a multi-megabyte base still entail large reconstruction work.
+    let mut body = vec![0; 2 * 1024 * 1024];
+    let mut bytes = start_pack(16);
+    let mut entries = vec![append_blob(&mut bytes, &body)];
+    for i in 1..16u8 {
+        let previous = entries.last().unwrap().0;
+        *body.last_mut().unwrap() = i;
+        let mut delta = Vec::new();
+        encode_size(body.len(), &mut delta);
+        encode_size(body.len(), &mut delta);
+        // Copy 2 MiB minus one from offset 0, then insert the changed last byte.
+        delta.extend_from_slice(&[0xf0, 0xff, 0xff, 0x1f, 1, i]);
+        entries.push(append_entry(
+            &mut bytes,
+            blob_id(&body),
+            Header::RefDelta { base_id: previous },
+            &delta,
+        ));
+    }
+    write_pack(&repo, bytes, &entries);
+    assert_eq!(
+        read_packed(&repo, entries.last().unwrap().0).unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+}
+
+#[test]
+fn rejects_overflowing_pack_headers_and_offset_delta_zero() {
+    let id = blob_id(b"fixture");
+    for raw_header in [
+        vec![0xb7, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10],
+        vec![0x67, 0],
+    ] {
+        let repo = Repo::new();
+        let mut bytes = start_pack(1);
+        let offset = bytes.len();
+        bytes.extend_from_slice(&raw_header);
+        bytes.extend_from_slice(&compress(b"fixture"));
+        write_pack(&repo, bytes, &[(id, offset)]);
+        assert_eq!(
+            read_packed(&repo, id).unwrap_err(),
+            ReaderError::InvalidPack
+        );
+    }
+}
+
+#[test]
+fn reconstructs_deltas_with_empty_base_or_result() {
+    for (base, result, instructions) in [
+        (b"".as_slice(), b"x".as_slice(), &[0u8, 1, 1, b'x'][..]),
+        (b"x", b"", &[1, 0][..]),
+    ] {
+        let repo = Repo::new();
+        let mut bytes = start_pack(2);
+        let base_entry = append_blob(&mut bytes, base);
+        let target = append_entry(
+            &mut bytes,
+            blob_id(result),
+            Header::RefDelta {
+                base_id: base_entry.0,
+            },
+            instructions,
+        );
+        write_pack(&repo, bytes, &[base_entry, target]);
+        assert_eq!(read_packed(&repo, target.0).unwrap().data(), result);
+    }
+}
+
+#[test]
+fn reads_pack_v3_and_checks_selected_pack_size() {
+    let repo = Repo::new();
+    let mut bytes = start_pack(1);
+    bytes[7] = 3;
+    let entry = append_blob(&mut bytes, b"version three fixture");
+    let (path, _) = write_pack(&repo, bytes, &[entry]);
+    assert_eq!(
+        read_packed(&repo, entry.0).unwrap().data(),
+        b"version three fixture"
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    assert_eq!(
+        read_packed(&repo, entry.0).unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+}

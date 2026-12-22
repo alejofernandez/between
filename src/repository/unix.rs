@@ -82,6 +82,42 @@ impl AuthorizedDirectory {
         self.metadata_child(&[OsStr::new("objects")])
     }
 
+    pub(super) fn optional_pack_directory(&self) -> Result<Option<Self>, LayoutError> {
+        let Some(fd) = self.open_directories_optional(&[OsStr::new("pack")])? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            fd,
+            display_path: self.display_path.join("pack"),
+            kind: DirectoryKind::Metadata,
+        }))
+    }
+
+    pub(super) fn entries(&self) -> Result<fs::Dir, LayoutError> {
+        fs::Dir::read_from(&self.fd).map_err(|_| LayoutError::Unavailable)
+    }
+
+    pub(super) fn check_regular_entry(&self, name: &std::ffi::CStr) -> Result<u64, LayoutError> {
+        if name.to_bytes().is_empty()
+            || name.to_bytes().contains(&b'/')
+            || matches!(name.to_bytes(), b"." | b"..")
+        {
+            return Err(LayoutError::InvalidPath);
+        }
+        let device = fs::fstat(&self.fd)
+            .map_err(|_| LayoutError::Unavailable)?
+            .st_dev;
+        let stat = fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| LayoutError::Unavailable)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || stat.st_nlink != 1
+            || stat.st_dev != device
+        {
+            return Err(LayoutError::Unavailable);
+        }
+        u64::try_from(stat.st_size).map_err(|_| LayoutError::Unavailable)
+    }
+
     fn open_worktree(path: &Path) -> Result<Self, LayoutError> {
         // The explicitly selected working root may resolve a platform alias.
         let canonical = std::fs::canonicalize(path).map_err(|_| LayoutError::Unavailable)?;

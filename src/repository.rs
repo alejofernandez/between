@@ -83,4 +83,4 @@ mod tests;
 #[cfg(unix)]
 mod reader;
 #[cfg(unix)]
-pub use reader::{LooseObject, ReaderError, RepositoryReader};
+pub use reader::{GitObject, LooseObject, ReaderError, RepositoryReader};
