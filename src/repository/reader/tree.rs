@@ -16,10 +16,10 @@ pub enum CapturedEntryKind {
 }
 
 pub struct CapturedEntry {
-    path: Vec<u8>,
-    id: ObjectId,
-    kind: CapturedEntryKind,
-    content: Option<Vec<u8>>,
+    pub(super) path: Vec<u8>,
+    pub(super) id: ObjectId,
+    pub(super) kind: CapturedEntryKind,
+    pub(super) content: Option<Vec<u8>>,
 }
 
 impl CapturedEntry {
@@ -99,7 +99,12 @@ impl TreeBudget {
         }
     }
 
-    fn path(&mut self, prefix: &[u8], name: &[u8], depth: usize) -> Result<Vec<u8>, ReaderError> {
+    pub(super) fn path(
+        &mut self,
+        prefix: &[u8],
+        name: &[u8],
+        depth: usize,
+    ) -> Result<Vec<u8>, ReaderError> {
         validate_component(name, ReaderError::InvalidObject)?;
         let length = prefix.len() + usize::from(!prefix.is_empty()) + name.len();
         self.charge_path(length, depth)?;
@@ -157,7 +162,7 @@ pub(super) fn capture_leaf(
     read_budget: &mut ReadBudget,
     tree_budget: &mut TreeBudget,
 ) -> Result<CapturedEntry, ReaderError> {
-    check_cancellation(cancelled)?;
+    read_budget.check(cancelled)?;
     let content = if kind == CapturedEntryKind::Gitlink {
         None
     } else {
@@ -229,9 +234,9 @@ impl Walk<'_> {
     fn tree(&mut self, id: ObjectId) -> Result<Vec<CapturedEntry>, ReaderError> {
         let mut entries = Vec::new();
         self.visit(id, b"", &mut entries)?;
-        check_cancellation(self.cancelled)?;
+        self.read_budget.check(self.cancelled)?;
         entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        check_cancellation(self.cancelled)?;
+        self.read_budget.check(self.cancelled)?;
         Ok(entries)
     }
 
@@ -241,7 +246,7 @@ impl Walk<'_> {
         prefix: &[u8],
         entries: &mut Vec<CapturedEntry>,
     ) -> Result<(), ReaderError> {
-        check_cancellation(self.cancelled)?;
+        self.read_budget.check(self.cancelled)?;
         if id.is_null() || self.ancestors.contains(&id) {
             return Err(ReaderError::InvalidObject);
         }
@@ -260,7 +265,7 @@ impl Walk<'_> {
         let mut names = BTreeSet::new();
         let mut previous: Option<(&[u8], bool)> = None;
         while offset < data.len() {
-            check_cancellation(self.cancelled)?;
+            self.read_budget.check(self.cancelled)?;
             // Validate the literal mode prefix before passing it to Gitoxide,
             // whose parser accepts noncanonical mode representations.
             let kind = entry_kind(&data[offset..])?;

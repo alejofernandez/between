@@ -23,3 +23,4 @@ gix-object = { version = "=0.64.1", default-features = false, features = ["sha1"
 gix-hash = { version = "=0.26.2", default-features = false, features = ["sha1"] }
 gix-zlib = { version = "=0.1.0", default-features = false }
 gix-pack = { version = "=0.74.2", default-features = false, features = ["sha1"] }
+gix-ignore = { version = "=0.22.1", default-features = false }

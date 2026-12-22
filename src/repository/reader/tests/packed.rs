@@ -202,6 +202,7 @@ fn reads_offset_and_forward_reference_delta_chain() {
         files: usize::MAX,
         work: 69,
         lookups: 1,
+        deadline: None,
     };
     assert_eq!(
         reader
@@ -215,6 +216,7 @@ fn reads_offset_and_forward_reference_delta_chain() {
         files: usize::MAX,
         work: 68,
         lookups: 1,
+        deadline: None,
     };
     assert_eq!(
         reader
@@ -683,6 +685,7 @@ fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
         files: 2 * (config_bytes + refs_bytes + captured),
         work: root_body.len() * 2 + child_body.len() * 2,
         lookups: 2,
+        deadline: None,
     };
     assert_eq!(
         reader
@@ -711,6 +714,7 @@ fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
         files: config_bytes + refs_bytes + captured - 1,
         work: root_body.len() * 2,
         lookups: 1,
+        deadline: None,
     };
     assert_eq!(
         reader
@@ -722,6 +726,7 @@ fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
         files: config_bytes + refs_bytes + captured,
         work: root_body.len() * 2 - 1,
         lookups: 1,
+        deadline: None,
     };
     assert_eq!(
         reader

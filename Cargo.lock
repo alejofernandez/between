@@ -21,6 +21,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gix-config",
  "gix-hash",
+ "gix-ignore",
  "gix-object",
  "gix-pack",
  "gix-ref",
@@ -364,6 +365,19 @@ dependencies = [
  "gix-hash",
  "hashbrown",
  "parking_lot",
+]
+
+[[package]]
+name = "gix-ignore"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65859a2f7de5e159d4344a5486ebf53b6bac22d5ec6afa836e47c10ae88a7f0f"
+dependencies = [
+ "bstr",
+ "gix-glob",
+ "gix-path",
+ "gix-trace",
+ "unicode-bom",
 ]
 
 [[package]]

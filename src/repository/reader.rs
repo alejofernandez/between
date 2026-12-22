@@ -37,6 +37,10 @@ pub enum ReaderError {
     UnsupportedIndex,
     UnmergedIndex,
     UnsupportedComparison,
+    UnsupportedWorktree,
+    UnsupportedIgnore,
+    NestedRepository,
+    DeadlineExceeded,
 }
 
 impl From<LayoutError> for ReaderError {
@@ -72,6 +76,12 @@ impl std::fmt::Display for ReaderError {
             Self::InvalidIndex => f.write_str("malformed or mismatched Git index"),
             Self::UnsupportedIndex => f.write_str("unsupported Git index format or feature"),
             Self::UnmergedIndex => f.write_str("Git index contains unmerged entries"),
+            Self::UnsupportedWorktree => f.write_str("unsupported working-copy state"),
+            Self::UnsupportedIgnore => f.write_str("unsupported or ambiguous ignore rules"),
+            Self::NestedRepository => {
+                f.write_str("nested repository requires separate authorization")
+            }
+            Self::DeadlineExceeded => f.write_str("working-copy capture deadline exceeded"),
             Self::UnsupportedComparison => f.write_str("unsupported comparison endpoints or mode"),
             Self::UnsupportedHistory => f.write_str("unsupported shallow or grafted history"),
         }
@@ -394,6 +404,7 @@ struct ReadBudget {
     files: usize,
     work: usize,
     lookups: usize,
+    deadline: Option<std::time::Instant>,
 }
 impl ReadBudget {
     fn comparison() -> Self {
@@ -401,13 +412,33 @@ impl ReadBudget {
             files: 512 * 1024 * 1024,
             work: 512 * 1024 * 1024,
             lookups: 4096,
+            deadline: None,
         }
+    }
+    fn working() -> Self {
+        let mut budget = Self::comparison();
+        budget.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        budget
+    }
+    fn check(&self, cancelled: &AtomicBool) -> Result<(), ReaderError> {
+        check_cancellation(cancelled)?;
+        self.check_deadline()
+    }
+    fn check_deadline(&self) -> Result<(), ReaderError> {
+        if self
+            .deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            return Err(ReaderError::DeadlineExceeded);
+        }
+        Ok(())
     }
     fn unlimited() -> Self {
         Self {
             files: usize::MAX,
             work: usize::MAX,
             lookups: usize::MAX,
+            deadline: None,
         }
     }
     fn charge(remaining: &mut usize, amount: usize) -> Result<(), ReaderError> {
@@ -417,9 +448,11 @@ impl ReadBudget {
         Ok(())
     }
     fn lookup(&mut self) -> Result<(), ReaderError> {
+        self.check_deadline()?;
         Self::charge(&mut self.lookups, 1)
     }
     fn work(&mut self, amount: usize) -> Result<(), ReaderError> {
+        self.check_deadline()?;
         Self::charge(&mut self.work, amount)
     }
     fn read(
@@ -429,12 +462,12 @@ impl ReadBudget {
         limit: usize,
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<u8>>, ReaderError> {
-        check_cancellation(cancelled)?;
+        self.check(cancelled)?;
         let bytes = directory.read_optional_file(path, limit.min(self.files))?;
         if let Some(bytes) = &bytes {
             Self::charge(&mut self.files, bytes.len())?;
         }
-        check_cancellation(cancelled)?;
+        self.check(cancelled)?;
         Ok(bytes)
     }
 }
@@ -443,9 +476,11 @@ mod index;
 mod pack;
 mod revision;
 mod tree;
+mod work;
 pub use index::{IndexComparisonEndpoint, IndexComparisonSnapshot};
 pub use revision::{CommittedComparison, CommittedEndpoint, ComparisonMode};
 pub use tree::{CapturedEntry, CapturedEntryKind, CommittedSnapshot};
+pub use work::{WorkComparisonEndpoint, WorkComparisonSnapshot};
 
 #[cfg(test)]
 mod tests;

@@ -128,10 +128,11 @@ impl RepositoryReader {
     }
 }
 
-struct Entry<'a> {
-    path: &'a [u8],
-    id: ObjectId,
-    kind: CapturedEntryKind,
+pub(super) struct Entry<'a> {
+    pub(super) path: &'a [u8],
+    pub(super) id: ObjectId,
+    pub(super) kind: CapturedEntryKind,
+    pub(super) skip_worktree: bool,
 }
 
 fn capture(
@@ -140,16 +141,42 @@ fn capture(
     budget: &mut ReadBudget,
     entry_budget: &mut tree::TreeBudget,
 ) -> Result<Vec<CapturedEntry>, ReaderError> {
-    let Some(bytes) = budget.read(
+    let bytes = read_index(reader, cancelled, budget)?;
+    let entries = plan(bytes.as_deref(), cancelled, entry_budget)?;
+    materialize(reader, &entries, cancelled, budget, entry_budget)
+}
+
+pub(super) fn read_index(
+    reader: &RepositoryReader,
+    cancelled: &AtomicBool,
+    budget: &mut ReadBudget,
+) -> Result<Option<Vec<u8>>, ReaderError> {
+    budget.read(
         reader.layout.git_dir(),
         Path::new("index"),
         INDEX_LIMIT,
         cancelled,
-    )?
-    else {
-        return Ok(Vec::new());
-    };
-    let entries = decode(&bytes, cancelled, entry_budget)?;
+    )
+}
+
+pub(super) fn plan<'a>(
+    bytes: Option<&'a [u8]>,
+    cancelled: &AtomicBool,
+    entry_budget: &mut tree::TreeBudget,
+) -> Result<Vec<Entry<'a>>, ReaderError> {
+    match bytes {
+        Some(bytes) => decode(bytes, cancelled, entry_budget),
+        None => Ok(Vec::new()),
+    }
+}
+
+pub(super) fn materialize(
+    reader: &RepositoryReader,
+    entries: &[Entry<'_>],
+    cancelled: &AtomicBool,
+    budget: &mut ReadBudget,
+    entry_budget: &mut tree::TreeBudget,
+) -> Result<Vec<CapturedEntry>, ReaderError> {
     let mut captured = Vec::new();
     for entry in entries {
         captured.push(tree::capture_leaf(
@@ -275,11 +302,13 @@ fn decode_entry<'a>(data: &mut &'a [u8], version: u32) -> Result<Entry<'a>, Read
     if flags & 0x3000 != 0 {
         return Err(ReaderError::UnmergedIndex);
     }
+    let mut skip_worktree = false;
     if flags & 0x4000 != 0 {
         if version != 3 {
             return Err(ReaderError::UnsupportedIndex);
         }
         let extended = u16::from_be_bytes(take(data, 2)?.try_into().expect("fixed extended flags"));
+        skip_worktree = extended & 0x4000 != 0;
         if extended & !0x4000 != 0 {
             return Err(ReaderError::UnsupportedIndex);
         }
@@ -300,7 +329,12 @@ fn decode_entry<'a>(data: &mut &'a [u8], version: u32) -> Result<Entry<'a>, Read
     if take(data, padding)?.iter().any(|&byte| byte != 0) {
         return Err(ReaderError::InvalidIndex);
     }
-    Ok(Entry { path, id, kind })
+    Ok(Entry {
+        path,
+        id,
+        kind,
+        skip_worktree,
+    })
 }
 
 #[cfg(test)]

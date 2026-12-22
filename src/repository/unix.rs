@@ -264,10 +264,155 @@ impl AuthorizedDirectory {
             return Err(LayoutError::LimitExceeded);
         }
         let after_read = fs::fstat(&file).map_err(|_| LayoutError::Unavailable)?;
-        if after_read.st_nlink != 1 {
+        if !same_stamp(&after, &after_read)
+            || result.len() != size
+            || !same_stamp(
+                &after,
+                &fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW)
+                    .map_err(|_| LayoutError::Unavailable)?,
+            )
+        {
             return Err(LayoutError::Unavailable);
         }
         Ok(Some(result))
+    }
+}
+
+/// Compare identity and changes relevant to a captured file or directory, excluding access time.
+pub(super) fn same_stamp(a: &fs::Stat, b: &fs::Stat) -> bool {
+    a.st_dev == b.st_dev
+        && a.st_ino == b.st_ino
+        && a.st_mode == b.st_mode
+        && a.st_nlink == b.st_nlink
+        && a.st_size == b.st_size
+        && a.st_mtime == b.st_mtime
+        && a.st_mtime_nsec == b.st_mtime_nsec
+        && a.st_ctime == b.st_ctime
+        && a.st_ctime_nsec == b.st_ctime_nsec
+}
+
+impl AuthorizedDirectory {
+    pub(super) fn work_stamp(&self) -> Result<fs::Stat, LayoutError> {
+        fs::fstat(&self.fd).map_err(|_| LayoutError::Unavailable)
+    }
+
+    pub(super) fn work_nested_marker(&self) -> Result<bool, LayoutError> {
+        let present = |name| match fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(_) => Err(LayoutError::Unavailable),
+        };
+        Ok(present(".git")? || (present("HEAD")? && present("objects")?))
+    }
+
+    pub(super) fn work_stat(&self, name: &OsStr) -> Result<fs::Stat, LayoutError> {
+        let raw = name.as_bytes();
+        if raw.is_empty()
+            || matches!(raw, b"." | b"..")
+            || raw.contains(&b'/')
+            || raw.contains(&0)
+            || raw.eq_ignore_ascii_case(b".git")
+        {
+            return Err(LayoutError::InvalidPath);
+        }
+        let stat = fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| LayoutError::Unavailable)?;
+        if stat.st_dev != self.work_stamp()?.st_dev {
+            return Err(LayoutError::Unavailable);
+        }
+        Ok(stat)
+    }
+
+    pub(super) fn work_verify(&self, name: &OsStr, expected: &fs::Stat) -> Result<(), LayoutError> {
+        if !same_stamp(expected, &self.work_stat(name)?) {
+            return Err(LayoutError::Unavailable);
+        }
+        Ok(())
+    }
+
+    pub(super) fn work_child(
+        &self,
+        name: &OsStr,
+        expected: &fs::Stat,
+    ) -> Result<Self, LayoutError> {
+        self.work_verify(name, expected)?;
+        if FileType::from_raw_mode(expected.st_mode) != FileType::Directory {
+            return Err(LayoutError::Unavailable);
+        }
+        let fd = open_dir(&self.fd, name)?;
+        let actual = fs::fstat(&fd).map_err(|_| LayoutError::Unavailable)?;
+        if !same_stamp(expected, &actual) {
+            return Err(LayoutError::Unavailable);
+        }
+        Ok(Self {
+            fd,
+            display_path: self.display_path.join(name),
+            kind: self.kind,
+        })
+    }
+
+    pub(super) fn work_file(
+        &self,
+        name: &OsStr,
+        expected: &fs::Stat,
+        limit: usize,
+    ) -> Result<Vec<u8>, LayoutError> {
+        self.work_verify(name, expected)?;
+        let kind = FileType::from_raw_mode(expected.st_mode);
+        let bytes = match kind {
+            FileType::RegularFile => {
+                if expected.st_nlink != 1 {
+                    return Err(LayoutError::Unavailable);
+                }
+                let size =
+                    usize::try_from(expected.st_size).map_err(|_| LayoutError::LimitExceeded)?;
+                if size > limit {
+                    return Err(LayoutError::LimitExceeded);
+                }
+                let fd = fs::openat(
+                    &self.fd,
+                    name,
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|_| LayoutError::Unavailable)?;
+                let opened = fs::fstat(&fd).map_err(|_| LayoutError::Unavailable)?;
+                if !same_stamp(expected, &opened) {
+                    return Err(LayoutError::Unavailable);
+                }
+                let mut file = std::fs::File::from(fd);
+                let mut data = Vec::new();
+                (&mut file)
+                    .take((limit + 1) as u64)
+                    .read_to_end(&mut data)
+                    .map_err(|_| LayoutError::Unavailable)?;
+                if data.len() > limit {
+                    return Err(LayoutError::LimitExceeded);
+                }
+                if data.len() != size
+                    || !same_stamp(
+                        expected,
+                        &fs::fstat(&file).map_err(|_| LayoutError::Unavailable)?,
+                    )
+                {
+                    return Err(LayoutError::Unavailable);
+                }
+                data
+            }
+            FileType::Symlink => {
+                let mut data = vec![0; limit + 1];
+                let size = fs::readlinkat_raw(&self.fd, name, data.as_mut_slice())
+                    .map_err(|_| LayoutError::Unavailable)?;
+                if size > limit {
+                    return Err(LayoutError::LimitExceeded);
+                }
+                data.truncate(size);
+                data
+            }
+            _ => return Err(LayoutError::Unavailable),
+        };
+        self.work_verify(name, expected)?;
+        Ok(bytes)
     }
 }
 

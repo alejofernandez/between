@@ -86,5 +86,5 @@ mod reader;
 pub use reader::{
     CapturedEntry, CapturedEntryKind, CommittedComparison, CommittedEndpoint, CommittedSnapshot,
     ComparisonMode, GitObject, IndexComparisonEndpoint, IndexComparisonSnapshot, LooseObject,
-    ReaderError, RepositoryReader,
+    ReaderError, RepositoryReader, WorkComparisonEndpoint, WorkComparisonSnapshot,
 };
