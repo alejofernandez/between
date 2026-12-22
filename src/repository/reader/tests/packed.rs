@@ -194,6 +194,34 @@ fn reads_offset_and_forward_reference_delta_chain() {
         assert_eq!(object.id(), id);
         assert_eq!(object.kind(), Kind::Blob);
     }
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    // Initial inflates cost 5 + 6 + 6. Repeated verification decodes
+    // each prefix for 5, 17, and 30 work bytes respectively.
+    let mut budget = ReadBudget {
+        files: usize::MAX,
+        work: 69,
+        lookups: 1,
+    };
+    assert_eq!(
+        reader
+            .read_object_budgeted(last.0, &cancelled, &mut budget)
+            .unwrap()
+            .data(),
+        b"hello!?"
+    );
+    assert_eq!(budget.work, 0);
+    let mut budget = ReadBudget {
+        files: usize::MAX,
+        work: 68,
+        lookups: 1,
+    };
+    assert_eq!(
+        reader
+            .read_object_budgeted(last.0, &cancelled, &mut budget)
+            .unwrap_err(),
+        ReaderError::LimitExceeded
+    );
 }
 
 #[test]
@@ -600,6 +628,105 @@ fn reads_pack_v3_and_checks_selected_pack_size() {
         .unwrap();
     assert_eq!(
         read_packed(&repo, entry.0).unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+}
+
+// M1-03, SR-31: packed commit and tag objects use the same verified endpoint reader.
+#[test]
+fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
+    let repo = Repo::new();
+    let tree = repo.write_object(Kind::Tree, b"");
+    let root_body = format!(
+        "tree {tree}\nauthor Fixture <fixture@example.invalid> 1 +0000\ncommitter Fixture <fixture@example.invalid> 1 +0000\n\nroot\n"
+    );
+    let root =
+        gix_object::compute_hash(HashKind::Sha1, Kind::Commit, root_body.as_bytes()).unwrap();
+    let child_body = format!(
+        "tree {tree}\nparent {root}\nauthor Fixture <fixture@example.invalid> 2 +0000\ncommitter Fixture <fixture@example.invalid> 2 +0000\n\nchild\n"
+    );
+    let child =
+        gix_object::compute_hash(HashKind::Sha1, Kind::Commit, child_body.as_bytes()).unwrap();
+    let tag_body = format!("object {child}\ntype commit\ntag fixture\n\nfixture\n");
+    let tag = gix_object::compute_hash(HashKind::Sha1, Kind::Tag, tag_body.as_bytes()).unwrap();
+    let mut pack_bytes = start_pack(3);
+    let entries = [
+        append_entry(&mut pack_bytes, root, Header::Commit, root_body.as_bytes()),
+        append_entry(
+            &mut pack_bytes,
+            child,
+            Header::Commit,
+            child_body.as_bytes(),
+        ),
+        append_entry(&mut pack_bytes, tag, Header::Tag, tag_body.as_bytes()),
+    ];
+    let (pack_path, index_path) = write_pack(&repo, pack_bytes, &entries);
+    write_ref(
+        &repo,
+        "packed-refs",
+        format!("{root} refs/heads/main\n{tag} refs/tags/release\n").as_bytes(),
+    );
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let result = reader
+        .resolve_comparison(b"main", b"release", None, &cancelled)
+        .unwrap();
+    assert_eq!(result.effective_base.commit, root);
+    assert_eq!(result.target.commit, child);
+    // Each distinct object captures the selected index and pack again. A standalone
+    // lookup captures both once, including metadata validated by the reader.
+    let config_bytes = fs::metadata(repo.git.join("config")).unwrap().len() as usize;
+    let refs_bytes = fs::metadata(repo.git.join("packed-refs")).unwrap().len() as usize;
+    let captured = fs::metadata(pack_path).unwrap().len() as usize
+        + fs::metadata(index_path).unwrap().len() as usize;
+    let mut budget = ReadBudget {
+        files: 2 * (config_bytes + refs_bytes + captured),
+        work: root_body.len() * 2 + child_body.len() * 2,
+        lookups: 2,
+    };
+    assert_eq!(
+        reader
+            .read_object_budgeted(root, &cancelled, &mut budget)
+            .unwrap()
+            .id(),
+        root
+    );
+    assert_eq!(budget.files, config_bytes + refs_bytes + captured);
+    assert_eq!(budget.work, child_body.len() * 2);
+    assert_eq!(
+        reader
+            .read_object_budgeted(child, &cancelled, &mut budget)
+            .unwrap()
+            .id(),
+        child
+    );
+    assert_eq!((budget.files, budget.work, budget.lookups), (0, 0, 0));
+    assert_eq!(
+        reader
+            .read_object_budgeted(tag, &cancelled, &mut budget)
+            .unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+    let mut budget = ReadBudget {
+        files: config_bytes + refs_bytes + captured - 1,
+        work: root_body.len() * 2,
+        lookups: 1,
+    };
+    assert_eq!(
+        reader
+            .read_object_budgeted(root, &cancelled, &mut budget)
+            .unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+    let mut budget = ReadBudget {
+        files: config_bytes + refs_bytes + captured,
+        work: root_body.len() * 2 - 1,
+        lookups: 1,
+    };
+    assert_eq!(
+        reader
+            .read_object_budgeted(root, &cancelled, &mut budget)
+            .unwrap_err(),
         ReaderError::LimitExceeded
     );
 }

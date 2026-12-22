@@ -1,6 +1,6 @@
 //! Bounded, descriptor-backed pack captures. Gitoxide only consumes in-memory bytes.
 use super::{
-    AuthorizedDirectory, GitObject, HashKind, OBJECT_LIMIT, ObjectId, ReaderError,
+    AuthorizedDirectory, GitObject, HashKind, OBJECT_LIMIT, ObjectId, ReadBudget, ReaderError,
     check_cancellation,
 };
 use gix_pack::data::entry::Header;
@@ -109,10 +109,10 @@ fn captured_file(
     name: &str,
     limit: usize,
     cancelled: &AtomicBool,
+    capture: &mut ReadBudget,
 ) -> Result<Vec<u8>, ReaderError> {
-    check_cancellation(cancelled)?;
-    let bytes = directory
-        .read_optional_file(Path::new(name), limit)?
+    let bytes = capture
+        .read(directory, Path::new(name), limit, cancelled)?
         .ok_or(ReaderError::PackUnavailable)?;
     check_cancellation(cancelled)?;
     Ok(bytes)
@@ -185,18 +185,29 @@ pub(super) fn read(
     objects: &AuthorizedDirectory,
     id: ObjectId,
     cancelled: &AtomicBool,
+    capture: &mut ReadBudget,
 ) -> Result<GitObject, ReaderError> {
     check_cancellation(cancelled)?;
     let directory = objects
         .optional_pack_directory()?
         .ok_or(ReaderError::MissingObject)?;
-    read_from_directory(&directory, id, cancelled)
+    read_from_directory_budgeted(&directory, id, cancelled, capture)
 }
 
+#[cfg(test)]
 pub(super) fn read_from_directory(
     directory: &AuthorizedDirectory,
     id: ObjectId,
     cancelled: &AtomicBool,
+) -> Result<GitObject, ReaderError> {
+    read_from_directory_budgeted(directory, id, cancelled, &mut ReadBudget::unlimited())
+}
+
+fn read_from_directory_budgeted(
+    directory: &AuthorizedDirectory,
+    id: ObjectId,
+    cancelled: &AtomicBool,
+    capture: &mut ReadBudget,
 ) -> Result<GitObject, ReaderError> {
     let mut selected = None;
     let mut total = 0;
@@ -206,6 +217,7 @@ pub(super) fn read_from_directory(
             &format!("pack-{pack_id}.idx"),
             INDEX_LIMIT.min(INDEX_TOTAL_LIMIT - total),
             cancelled,
+            capture,
         )?;
         budget(&mut total, bytes.len(), INDEX_TOTAL_LIMIT)?;
         let index = parse_index(&bytes, pack_id, pack_size, cancelled)?;
@@ -221,6 +233,7 @@ pub(super) fn read_from_directory(
         &format!("pack-{pack_id}.pack"),
         PACK_LIMIT,
         cancelled,
+        capture,
     )?;
     if bytes.len() as u64 != pack_size {
         return Err(ReaderError::PackUnavailable);
@@ -240,7 +253,7 @@ pub(super) fn read_from_directory(
     {
         return Err(ReaderError::InvalidPack);
     }
-    reconstruct(&pack, &index, offset, cancelled)
+    reconstruct(&pack, &index, offset, cancelled, capture)
 }
 
 struct ChainEntry {
@@ -255,6 +268,7 @@ fn reconstruct(
     index: &PackIndex,
     mut offset: u64,
     cancelled: &AtomicBool,
+    capture: &mut ReadBudget,
 ) -> Result<GitObject, ReaderError> {
     let mut chain = Vec::<ChainEntry>::new();
     let mut visited = BTreeSet::new();
@@ -302,6 +316,7 @@ fn reconstruct(
             return Err(ReaderError::LimitExceeded);
         }
         budget(&mut work, size, WORK_LIMIT)?;
+        capture.work(size)?;
         let mut payload = vec![0; size];
         let consumed = pack
             .decompress_entry(&entry, &mut inflater, &mut payload)
@@ -362,9 +377,6 @@ fn reconstruct(
     if allocation > ALLOCATION_LIMIT {
         return Err(ReaderError::LimitExceeded);
     }
-    decoded
-        .try_reserve_exact(allocation)
-        .map_err(|_| ReaderError::LimitExceeded)?;
     let resolve = |id: &gix_hash::oid, _: &mut Vec<u8>| {
         chain
             .iter()
@@ -387,7 +399,11 @@ fn reconstruct(
             budget(&mut cumulative, item.result_size, WORK_LIMIT)?;
         }
         budget(&mut work, cumulative, WORK_LIMIT)?;
+        capture.work(cumulative)?;
     }
+    decoded
+        .try_reserve_exact(allocation)
+        .map_err(|_| ReaderError::LimitExceeded)?;
     let mut result = None;
     for item in chain.iter().rev() {
         check_cancellation(cancelled)?;

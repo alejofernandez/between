@@ -5,19 +5,19 @@ use std::{fs, io::Write, os::unix::fs::symlink, path::PathBuf};
 
 const CONFIG: &[u8] = b"[core]\nrepositoryformatversion = 0\nbare = false\n";
 
-struct Repo {
+pub(super) struct Repo {
     root: Fixture,
-    git: PathBuf,
+    pub(super) git: PathBuf,
 }
 impl Repo {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = Fixture::new();
         let git = root.0.join(".git");
         fs::create_dir_all(git.join("objects")).unwrap();
         fs::write(git.join("config"), CONFIG).unwrap();
         Self { root, git }
     }
-    fn open(&self) -> Result<RepositoryReader, ReaderError> {
+    pub(super) fn open(&self) -> Result<RepositoryReader, ReaderError> {
         let layout = RepositoryLayout::authorize(RepositoryGrants {
             worktree: &self.root.0,
             git_dir: None,
@@ -26,7 +26,7 @@ impl Repo {
         .unwrap();
         RepositoryReader::new(layout)
     }
-    fn loose_path(&self, id: ObjectId) -> PathBuf {
+    pub(super) fn loose_path(&self, id: ObjectId) -> PathBuf {
         let id = id.to_string();
         self.git.join("objects").join(&id[..2]).join(&id[2..])
     }
@@ -36,7 +36,7 @@ impl Repo {
         fs::write(&path, compressed).unwrap();
         path
     }
-    fn write_object(&self, kind: Kind, body: &[u8]) -> ObjectId {
+    pub(super) fn write_object(&self, kind: Kind, body: &[u8]) -> ObjectId {
         let id = gix_object::compute_hash(HashKind::Sha1, kind, body).unwrap();
         let mut bytes = gix_object::encode::loose_header(kind, body.len() as u64).to_vec();
         bytes.extend_from_slice(body);
@@ -397,3 +397,54 @@ fn repository_data_is_not_in_debug_or_error_messages() {
 }
 
 mod packed;
+
+// M1-03, SR-25, SR-32: endpoints resolve from authorized ref and object bytes.
+#[test]
+fn resolves_diverging_commits_with_both_modes() {
+    let repo = Repo::new();
+    let tree = repo.write_object(Kind::Tree, b"");
+    let root = commit(&repo, tree, &[], "root", 10);
+    let left = commit(&repo, tree, &[root], "left", 1);
+    let right = commit(&repo, tree, &[root], "right", 2);
+    write_ref(&repo, "refs/heads/main", left.to_string().as_bytes());
+    write_ref(&repo, "refs/heads/topic", right.to_string().as_bytes());
+    write_ref(&repo, "HEAD", b"ref: refs/heads/topic\n");
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let comparison = reader
+        .resolve_comparison(b"main", b"HEAD", None, &cancelled)
+        .unwrap();
+    assert_eq!(comparison.requested_base.commit, left);
+    assert_eq!(comparison.target.commit, right);
+    assert_eq!(
+        comparison.effective_base,
+        CommittedEndpoint { commit: root, tree }
+    );
+    assert_eq!(comparison.mode, ComparisonMode::MergeBase);
+    let direct = reader
+        .resolve_comparison(b"main", b"HEAD", Some(ComparisonMode::Direct), &cancelled)
+        .unwrap();
+    assert_eq!(direct.effective_base.commit, left);
+    write_ref(&repo, "refs/heads/topic", left.to_string().as_bytes());
+    assert_eq!(comparison.target.commit, right);
+}
+
+pub(super) fn commit(
+    repo: &Repo,
+    tree: ObjectId,
+    parents: &[ObjectId],
+    message: &str,
+    time: u32,
+) -> ObjectId {
+    let mut body = format!("tree {tree}\n");
+    for parent in parents {
+        body.push_str(&format!("parent {parent}\n"));
+    }
+    body.push_str(&format!("author Fixture <fixture@example.invalid> {time} +0000\ncommitter Fixture <fixture@example.invalid> {time} +0000\n\n{message}\n"));
+    repo.write_object(Kind::Commit, body.as_bytes())
+}
+pub(super) fn write_ref(repo: &Repo, path: &str, body: &[u8]) {
+    let path = repo.git.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
