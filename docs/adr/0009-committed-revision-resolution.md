@@ -14,7 +14,7 @@ Support direct and merge-base modes with merge-base as the default. Keep request
 
 Each resolution has a shared budget of 512 MiB captured file bytes, 512 MiB inflated or reconstructed object work, 4096 object lookups and 32768 parent edges. Repeated config, ref, index and pack captures count. Per-lookup limits from ADR 0008 also apply. Retain parsed commit IDs, tree IDs and parent IDs within the operation to avoid reading the same commit again. No raw commit bodies are cached. Check cancellation between bounded reads, decoder calls and graph steps.
 
-The resolver reads all ancestors for merge-base, and each distinct packed object lookup currently repeats index and selected pack capture and verification. These choices limit larger histories. Performance optimization, snapshot-wide limits and cancellation within individual library calls require further work. Ref values are cached per name, but reading several refs is not an atomic repository-wide snapshot. Returned IDs remain pinned if refs change later. Tree bodies are validated in a subsequent story.
+The resolver reads all ancestors for merge-base, and each distinct packed object lookup currently repeats index and selected pack capture and verification. These choices limit larger histories. Performance optimization and cancellation within individual library calls require further work. Ref values are cached per name, but reading several refs is not an atomic repository-wide snapshot. Returned IDs remain pinned if refs change later. US-010 extends the same operation budget to both committed tree captures and validates their tree bodies. See [ADR 0010](0010-committed-tree-capture.md).
 
 ## Verification
 

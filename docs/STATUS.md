@@ -6,7 +6,7 @@
 - Product vision, security requirements, architecture, and M0 functional requirements are documented.
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
 - The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. All M0 stories have landed. The synthetic foundation is demonstrated, with full milestone security acceptance still open.
-- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository authorization API and initial bounded Gitoxide reader are implemented and tested on synthetic data. The reader validates metadata, reads loose and packed SHA-1 objects, and resolves committed endpoints for both comparison modes through authorized directory descriptors. See [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md) and [ADR 0009](adr/0009-committed-revision-resolution.md).
+- The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository authorization API and initial bounded Gitoxide reader are implemented and tested on synthetic data. The reader validates metadata, reads loose and packed SHA-1 objects, resolves committed endpoints for both comparison modes, and captures both committed trees and their file bytes through authorized directory descriptors. See [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md), [ADR 0009](adr/0009-committed-revision-resolution.md) and [ADR 0010](adr/0010-committed-tree-capture.md).
 
 ## Active milestone
 
@@ -34,10 +34,12 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 
 [US-009](stories/US-009.md) landed at `ad5780b`. Independent worktree and integrated `main` verification passed 87 Rust tests (13 new comparison tests) and four Rust check stages. The internal resolver supports committed ref and tag resolution, direct and default merge-base comparison, and aggregate read limits. Large history performance and session integration remain open.
 
+[US-010](stories/US-010.md) landed at `d6f4743`. Independent worktree and integrated `main` verification passed 97 Rust tests (10 new capture tests) and four Rust check stages. The internal committed snapshot preserves raw paths, mode, object IDs and verified blob bytes, including symlink targets and gitlink IDs. Current aggregate limits restrict larger comparisons. Real repository performance and session integration remain open.
+
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Define and implement bounded committed tree traversal from the pinned endpoints, including raw paths, symlink targets and submodule references as data. Index and working-copy snapshots follow.
+2. Define and implement bounded Git index capture for `INDEX`, reusing the authorized object reader and committed snapshot entry representation where appropriate. Working-copy capture follows.
 
 ## Open technical decisions
 
