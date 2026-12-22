@@ -35,7 +35,7 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Drill the next M1 story for bounded ref and committed revision resolution, including packed refs, direct and merge-base endpoint semantics. Keep the existing directory and object authorization boundary.
+2. Implement and independently review [US-009](stories/US-009.md), bounded ref and committed comparison endpoint resolution for direct and merge-base modes.
 
 ## Open technical decisions
 

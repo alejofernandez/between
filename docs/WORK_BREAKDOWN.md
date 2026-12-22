@@ -52,6 +52,7 @@ See [M1 requirements](M1_REQUIREMENTS.md). Work starts with synthetic repository
 | [US-006](stories/US-006.md) | Establish repository and worktree authorization boundary | SPIKE-002 | `landed` | Implementer (Codex), Lead review |
 | [US-007](stories/US-007.md) | Integrate Gitoxide metadata and loose-object readers | US-006 | `landed` | Implementer (Codex), Lead review |
 | [US-008](stories/US-008.md) | Read packed and delta objects with Gitoxide | US-007 | `landed` | Implementer (Codex), Lead review |
+| [US-009](stories/US-009.md) | Resolve committed revisions and comparison endpoints | US-008 | `drilled` | Unassigned |
 
 SPIKE-002 was completed by the Lead directly as an investigation. Its [reproduction record](../experiments/git-library/README.md) contains the fixture, exact probes and locked versions. The maintainer selected `gix`. Remaining repository adapter boundaries will be addressed by successive stories. Full M0 browser acceptance remains open.
 
