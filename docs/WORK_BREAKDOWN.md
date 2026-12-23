@@ -79,7 +79,9 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 | ID | Story | Dependencies | Status | Assignee |
 | --- | --- | --- | --- | --- |
-| [US-015](stories/US-015.md) | Compute bounded file changes and line hunks | US-014, M1 internal acceptance | `drilled` | Lead assignment pending |
+| [US-015](stories/US-015.md) | Compute bounded file changes and line hunks | US-014, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
+
+- **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
 ## Later milestones
 

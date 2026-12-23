@@ -134,6 +134,10 @@ Compare:
 
 The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. The maintainer selected `gix` for M1. The initial Gitoxide component reader supports bounded loose and packed SHA-1 objects with same-pack delta reconstruction, committed revision resolution, committed tree and staged index capture, and working-copy capture, tested on synthetic data. The internal snapshot owner supports bounded mutable refresh and is integrated with repository session resource constraints. Real-data transport and viewer integration remain pending.
 
+## Diff model
+
+US-015 computes a borrowed manifest and selected file detail from an immutable snapshot generation. The manifest identifies raw-path and mode changes, including unique exact rename pairs. The text engine uses bounded Myers edit scripts with matching-edge trimming and explicit line, work, trace, hunk and output-byte limits. Binary data, symlinks, gitlinks and metadata/type changes have distinct detail types. Text lines remain raw data with original terminators. Future session and rendering operations must authorize comparison and generation and preserve text-safe presentation. See [ADR 0015](adr/0015-bounded-diff-engine.md).
+
 ## Frontend spike
 
 The viewer needs rendering, navigation, and state management, but no server-side rendering or general web platform. Compare Preact, vanilla TypeScript, Lit, and other small, maintained choices using the same prototype.

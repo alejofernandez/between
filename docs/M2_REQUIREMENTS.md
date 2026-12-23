@@ -1,6 +1,6 @@
 # M2 — Safe diff rendering
 
-Status: initial implementation baseline. The [M1 acceptance review](../tests/M1_ACCEPTANCE.md) permits synthetic M2 development. Real repository data exposure still requires the outstanding security acceptance decisions.
+Status: initial implementation baseline. US-015 implements the bounded internal file manifest and line hunk subset in [ADR 0015](adr/0015-bounded-diff-engine.md). The [M1 acceptance review](../tests/M1_ACCEPTANCE.md) permits synthetic M2 development. Real repository data exposure still requires the outstanding security acceptance decisions.
 
 ## Objective
 

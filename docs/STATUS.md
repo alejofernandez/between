@@ -11,7 +11,7 @@
 
 ## Active milestone
 
-M1 internal backend implementation is complete. The [M1 acceptance review](../tests/M1_ACCEPTANCE.md) accepts its tested subset for synthetic M2 development. Standalone release security acceptance remains open. [M0 security acceptance](../tests/M0_ACCEPTANCE.md) needs review before real data is displayed in the browser. See [M1 requirements](M1_REQUIREMENTS.md) and [WORK_BREAKDOWN.md](WORK_BREAKDOWN.md).
+M2 — Safe diff rendering, initially using synthetic data. M1 internal backend implementation is complete. The [M1 acceptance review](../tests/M1_ACCEPTANCE.md) accepts its tested subset for synthetic M2 development. Standalone release security acceptance remains open. [M0 security acceptance](../tests/M0_ACCEPTANCE.md) needs review before real data is displayed in the browser. See [M2 requirements](M2_REQUIREMENTS.md) and [WORK_BREAKDOWN.md](WORK_BREAKDOWN.md).
 
 ## In progress
 
@@ -47,9 +47,11 @@ M1 internal backend implementation is complete. The [M1 acceptance review](../te
 
 M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and all four local Rust check stages. The [review record](../tests/M1_ACCEPTANCE.md) maps each M1 requirement to evidence and remaining conditions. It identifies browser isolation, filesystem containment, global ignore handling, committed/index-only capture deadlines and real-data transport integration as unresolved before real repository exposure.
 
+[US-015](stories/US-015.md) landed at `2b0690e`. Independent worktree and integrated `main` verification passed 162 Rust tests (13 new diff tests) and four Rust check stages. The internal diff engine uses a borrowed generation-bound manifest, unique exact rename inference and bounded line hunks. It preserves raw line endings, modes and non-text metadata. See [ADR 0015](adr/0015-bounded-diff-engine.md). Frontend selection, rendering and wire integration remain open.
+
 ## Next steps
 
-1. Drill bounded diff computation and the small-frontend investigation for M2 using synthetic data and the accepted internal snapshot/session backend.
+1. Define and run the small-frontend investigation for M2 using synthetic diff data, comparing self-contained bundle size, dependencies, maintainability and CSP compatibility. Record the framework decision before implementation.
 2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
 
 ## Open technical decisions

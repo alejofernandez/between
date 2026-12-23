@@ -20,3 +20,4 @@ Individual decision records will be added as the design and technical investigat
 - [0012 — Working-copy capture](0012-working-copy-capture.md)
 - [0013 — Comparison snapshot lifecycle](0013-comparison-snapshot-lifecycle.md)
 - [0014 — Repository session authorization](0014-repository-session-authorization.md)
+- [0015 — Bounded diff engine](0015-bounded-diff-engine.md)
