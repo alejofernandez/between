@@ -20,7 +20,7 @@ cargo build --locked --offline
 ./target/debug/between --demo
 ```
 
-`--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. Open that URL in a browser on the same machine. The trusted host removes the launch fragment, redeems the ticket and initializes the sandboxed viewer. The viewer displays one synthetic comparison and its granted scopes. Reloading the page requires a new invocation.
+`--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. Open that URL in a browser on the same machine. The trusted host removes the launch fragment, redeems the ticket and initializes the sandboxed viewer. The Preact viewer displays a synthetic changed-file list, unified line hunks, metadata and granted scopes. Select files with the pointer or keyboard, or use **Read again** to repeat the authorized synthetic read. Reloading the page requires a new invocation.
 
 On macOS, `--demo --open` explicitly opens the launch URL using the system opener. Other platforms report that browser launch is unsupported. Automated checks exercise the launch contract without opening a browser. Use Ctrl+C to stop the server. It also stops when the ticket expires, the absolute session lifetime expires, or the session becomes idle. The reason is reported on stderr.
 
@@ -32,9 +32,9 @@ On macOS, `--demo --open` explicitly opens the launch URL using the system opene
 
 Durations require a positive integer followed by `s`, `m`, or `h`. An invocation without `--demo` reports that Git comparisons are unavailable, except for `--help` and `--version`. Unsupported, duplicate, or invalid options return an error.
 
-The Rust tests exercise the in-memory session core and the real CLI and HTTP interfaces using synthetic comparisons. The host and viewer use a dedicated message channel and route-specific CSP. Browser verification remains separate. Git repository access remains future work. The browser investigation recorded limitations involving navigation and transferred message-port authority.
+The Rust tests exercise the in-memory session core and the real CLI and HTTP interfaces using synthetic comparisons. The host and viewer use a dedicated message channel and route-specific CSP. Browser verification remains separate. The bounded internal Git reader and diff engine are implemented, while real repository data is still outside the CLI and viewer. The browser investigation recorded limitations involving navigation and transferred message-port authority.
 
-The verification command runs formatting, Clippy, tests, and build in order and reports any failed stage. It can also be run via its absolute path from another working directory. Browser isolation experiments under `experiments/` are separate from Rust verification and are not run by this command. Application browser and host protocol checks are described in [tests/browser/README.md](tests/browser/README.md).
+The verification command runs formatting, Clippy, tests, and build in order and reports any failed stage. It can also be run via its absolute path from another working directory. Browser isolation experiments under `experiments/` are separate from Rust verification and are not run by this command. Application browser and host protocol checks are described in [tests/browser/README.md](tests/browser/README.md). See the [frontend developer guide](frontend/README.md) for reproducible Preact builds, unit checks and visual captures. Cargo builds embed the generated assets and require no Node installation.
 
 ## Documentation status
 

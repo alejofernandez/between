@@ -51,9 +51,11 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [SPIKE-003](stories/SPIKE-003.md) is complete. The Lead directly compared vanilla TypeScript, Preact and Lit with an isolated synthetic fixture. Type checking, repeat builds, all nine ordinary browser check groups and all 162 existing Rust tests passed. [ADR 0016](adr/0016-frontend-framework-investigation.md) records the maintainer’s selection of Preact with TypeScript and esbuild.
 
+[US-016](stories/US-016.md) landed at `4d071b0`. The synthetic Preact viewer displays ten changed-file entries, unified text hunks and non-text metadata. Independent worktree and integrated `main` checks passed the exact asset rebuild, seven frontend and eleven host unit tests, 162 Rust tests and four Rust verification stages, and 27 ordinary application browser check groups. Four inspected local visual states matched across immediate repeats and both worktrees. See [ADR 0017](adr/0017-synthetic-diff-viewer.md).
+
 ## Next steps
 
-1. Implement [US-016](stories/US-016.md), the synthetic Preact diff viewer, with bounded data validation, inert text rendering and existing browser isolation.
+1. Define the authorized generation-scoped manifest and file-detail contract using synthetic snapshot data and the internal diff engine. Extend bounded rendering behavior and establish a reproducible versioned visual baseline harness.
 2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
 
 ## Open technical decisions

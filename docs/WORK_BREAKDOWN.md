@@ -81,11 +81,13 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | --- | --- | --- | --- | --- |
 | [US-015](stories/US-015.md) | Compute bounded file changes and line hunks | US-014, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
 | [SPIKE-003](stories/SPIKE-003.md) | Compare minimal frontend candidates | US-015, M1 internal acceptance | `landed` | Lead (Codex) |
-| [US-016](stories/US-016.md) | Render synthetic diff viewer | US-015, SPIKE-003, M1 internal acceptance | `assigned` | Implementer (Codex), Lead review |
+| [US-016](stories/US-016.md) | Render synthetic diff viewer | US-015, SPIKE-003, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
 - **SPIKE-003:** Lead (Codex), direct investigation on `main` from `97262e0` at the maintainer’s request. The isolated fixture compared vanilla TypeScript, Preact and Lit. Type checking, repeat builds, all nine candidate/engine browser check groups, all 162 existing Rust tests and four Rust verification stages passed. The [ADR](adr/0016-frontend-framework-investigation.md) records the maintainer’s decision to use Preact with TypeScript and esbuild.
+
+- **US-016:** Implementer, Codex sub-agent (GPT-6, `/root/us_016`). Branch `feat/m2-us-016-synthetic-viewer`, dedicated worktree `between-us-016/Code diff tool`, base `34571f0`. Reviewed and fast-forwarded `4d071b0`. The Lead independently passed the byte-exact frontend build check, seven frontend units, eleven host units, all 162 Rust tests and four Rust verification stages, and 27 ordinary application browser groups in the worktree and integrated `main`. Four visually inspected Chromium captures matched their immediate repeats and the integrated captures byte-for-byte. See [ADR 0017](adr/0017-synthetic-diff-viewer.md). Real-data acceptance and reproducible versioned visual baselines remain open.
 
 ## Later milestones
 

@@ -22,3 +22,4 @@ Individual decision records will be added as the design and technical investigat
 - [0014 — Repository session authorization](0014-repository-session-authorization.md)
 - [0015 — Bounded diff engine](0015-bounded-diff-engine.md)
 - [0016 — Minimal frontend investigation](0016-frontend-framework-investigation.md)
+- [0017 — Synthetic diff viewer](0017-synthetic-diff-viewer.md)

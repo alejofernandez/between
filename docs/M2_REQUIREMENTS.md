@@ -1,6 +1,6 @@
 # M2 — Safe diff rendering
 
-Status: initial implementation baseline. US-015 implements the bounded internal file manifest and line hunk subset in [ADR 0015](adr/0015-bounded-diff-engine.md). The [M1 acceptance review](../tests/M1_ACCEPTANCE.md) permits synthetic M2 development. Real repository data exposure still requires the outstanding security acceptance decisions.
+Status: internal diff engine and synthetic viewer implemented. US-015 implements the bounded internal file manifest and line hunk subset in [ADR 0015](adr/0015-bounded-diff-engine.md). US-016 implements the synthetic Preact viewer and its interim bounded contract in [ADR 0017](adr/0017-synthetic-diff-viewer.md). The [M1 acceptance review](../tests/M1_ACCEPTANCE.md) permits synthetic M2 development. Real repository data exposure still requires the outstanding security acceptance decisions.
 
 ## Objective
 

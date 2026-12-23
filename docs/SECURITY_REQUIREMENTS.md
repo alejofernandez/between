@@ -64,6 +64,10 @@ These requirements are the target for the standalone release. They are not secur
 - **SR-34** Dependency and toolchain versions must be reviewable and reproducible. Security-sensitive dependency additions require explicit review.
 - **SR-35** Documentation must distinguish verified properties, current proposals, known limitations, and exclusions.
 
+## Synthetic viewer implementation evidence
+
+[ADR 0017](adr/0017-synthetic-diff-viewer.md) and [US-016](stories/US-016.md) describe the bounded synthetic comparison contract, response size caps, text rendering and exact static stylesheet CSP allowance. The ordinary application browser and unit tests provide evidence for SR-15–SR-24 and SR-31–SR-34 in the tested configuration. Full SR-37 assurance, real-data authorization and rendering limits still require acceptance review. Browser JSON parsing and structured cloning can allocate before validation.
+
 ## Deferred requirements
 
 Separate requirements and threat models are required before enabling:
