@@ -7,6 +7,7 @@
 - Comparison semantics, capability policy, CLI defaults, session lifecycle, and agent workflow have been agreed. Remaining technical choices are marked as investigations or proposals.
 - The Rust CLI, in-memory session core, local HTTP transport and synthetic browser viewer are integrated and locally tested. All M0 stories have landed. The synthetic foundation is demonstrated, with full milestone security acceptance still open.
 - The maintainer selected `gix` for the M1 adapter. The ordinary and linked repository authorization API and initial bounded Gitoxide reader are implemented and tested on synthetic data. The reader validates metadata, reads loose and packed SHA-1 objects, resolves committed endpoints, and captures committed, staged and working-copy entries through authorized directory descriptors. See [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md), [ADR 0009](adr/0009-committed-revision-resolution.md), [ADR 0010](adr/0010-committed-tree-capture.md), [ADR 0011](adr/0011-staged-index-capture.md) and [ADR 0012](adr/0012-working-copy-capture.md).
+- The internal repository session manager owns the authorized snapshot, checks operation and resource permissions and generation consistency, and shares the M0 session lifecycle. See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md) and [ADR 0014](adr/0014-repository-session-authorization.md). The CLI and viewer still use synthetic data.
 
 ## Active milestone
 
@@ -42,10 +43,12 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 
 [US-013](stories/US-013.md) landed at `14e6c89`. Independent worktree and integrated `main` verification passed 132 Rust tests (12 new snapshot tests) and four Rust check stages. An internal snapshot owner retains the original reader and pinned endpoints, provides generation-scoped reads, and replaces mutable sides only after complete successful recapture. Session integration remains open.
 
+[US-014](stories/US-014.md) landed at `5c7ca1c`. Independent worktree and integrated `main` verification passed 149 Rust tests (17 new repository-session tests) and four Rust check stages. The shared lifecycle authenticates repository summary, changed-entry reads and refresh for an immutable comparison. Expiry and revocation suppress in-flight results. Wire integration and browser assurance remain open.
+
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Define integration of the snapshot owner with the session core and immutable resource policy. Verify authentication, scope and generation checks with synthetic data before exposing real repository data through the viewer.
+2. Record M1 acceptance evidence and remaining repository and session limitations against the milestone requirements. Then drill the bounded diff computation and frontend investigation stories for M2. Real-data CLI, transport and viewer integration require the browser residual-risk decision.
 
 ## Open technical decisions
 

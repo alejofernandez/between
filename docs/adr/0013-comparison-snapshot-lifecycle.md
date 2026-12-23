@@ -1,6 +1,6 @@
 # 0013 — Comparison snapshot lifecycle
 
-Status: implemented and locally verified with synthetic repository data. Session and viewer integration remain pending.
+Status: implemented and locally verified with synthetic repository data. The internal repository session manager is integrated in US-014. Wire and viewer integration remain pending.
 
 ## Decision
 
@@ -20,4 +20,4 @@ Reuse the capture limits and WORK deadline in [ADR 0010](0010-committed-tree-cap
 
 [US-013](../stories/US-013.md) adds 12 tests, covering direct and merge-base capture, local endpoint directions, exact raw path and generation lookup, successful refresh, failed second-side capture and retry, committed object removal, root replacement, linked worktree isolation, stale and overflow rejection, cancellation, deadline and shared budget boundaries. Independent worktree and integrated `main` verification passed 132 Rust tests and all four local Rust check stages on macOS. No dependencies were added.
 
-The owner serializes updates through Rust ownership. A future backend must authorize requests against immutable session resources, serialize access, and check expected generations for diff and context reads. A snapshot is a bounded collection rather than an atomic repository-wide filesystem observation. Existing filesystem, local-ignore and platform limitations remain. The CLI and viewer still use synthetic data.
+The owner serializes updates through Rust ownership. US-014 implements internal session authorization, owner serialization and generation checks for comparison reads and refreshes. See [ADR 0014](0014-repository-session-authorization.md). A snapshot is a bounded collection rather than an atomic repository-wide filesystem observation. Existing filesystem, local-ignore and platform limitations remain. The CLI and viewer still use synthetic data.
