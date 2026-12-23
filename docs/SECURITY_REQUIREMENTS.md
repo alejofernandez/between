@@ -66,7 +66,7 @@ These requirements are the target for the standalone release. They are not secur
 
 ## Synthetic viewer implementation evidence
 
-[ADR 0017](adr/0017-synthetic-diff-viewer.md) and [US-016](stories/US-016.md) describe the bounded synthetic comparison contract, response size caps, text rendering and exact static stylesheet CSP allowance. The ordinary application browser and unit tests provide evidence for SR-15–SR-24 and SR-31–SR-34 in the tested configuration. Full SR-37 assurance, real-data authorization and rendering limits still require acceptance review. Browser JSON parsing and structured cloning can allocate before validation.
+[ADR 0017](adr/0017-synthetic-diff-viewer.md) and [US-016](stories/US-016.md) describe the bounded synthetic comparison contract, response size caps, text rendering and exact static stylesheet CSP allowance. [US-017](stories/US-017.md) and [ADR 0018](adr/0018-computed-synthetic-diff-contract.md) add actual computed manifest/detail reads, scope and generation checks, bounded serialization and operation lifecycle checks. The ordinary application browser and unit tests provide evidence for SR-10–SR-24 and SR-31–SR-34 in the tested synthetic configuration. Full SR-37 assurance, real-data authorization and rendering limits still require acceptance review. Browser JSON parsing and structured cloning can allocate before validation.
 
 ## Deferred requirements
 

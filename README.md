@@ -20,7 +20,7 @@ cargo build --locked --offline
 ./target/debug/between --demo
 ```
 
-`--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. Open that URL in a browser on the same machine. The trusted host removes the launch fragment, redeems the ticket and initializes the sandboxed viewer. The Preact viewer displays a synthetic changed-file list, unified line hunks, metadata and granted scopes. Select files with the pointer or keyboard, or use **Read again** to repeat the authorized synthetic read. Reloading the page requires a new invocation.
+`--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. Open that URL in a browser on the same machine. The trusted host removes the launch fragment, redeems the ticket and initializes the sandboxed viewer. The backend computes the changed-file list from fixed synthetic base and target data using the internal diff engine. The Preact viewer requests selected unified line hunks and metadata on demand and displays granted scopes and snapshot generation. Select files with the pointer or keyboard, or use **Read again** to repeat the authorized synthetic read. Reloading the page requires a new invocation.
 
 On macOS, `--demo --open` explicitly opens the launch URL using the system opener. Other platforms report that browser launch is unsupported. Automated checks exercise the launch contract without opening a browser. Use Ctrl+C to stop the server. It also stops when the ticket expires, the absolute session lifetime expires, or the session becomes idle. The reason is reported on stderr.
 

@@ -1,6 +1,6 @@
 # 0015 — Bounded diff engine
 
-Status: implemented and locally verified with synthetic snapshots. Session, transport and viewer integration remain pending.
+Status: implemented and locally verified with synthetic snapshots. [ADR 0018](0018-computed-synthetic-diff-contract.md) connects the engine to the synthetic demo session, transport and viewer. Repository-backed wire integration remains pending.
 
 ## Decision
 

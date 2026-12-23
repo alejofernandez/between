@@ -1,6 +1,6 @@
 # 0017 — Synthetic diff viewer
 
-Status: implemented for `--demo`. Real-data browser acceptance remains open.
+Status: viewer implemented for `--demo`. [ADR 0018](0018-computed-synthetic-diff-contract.md) replaces the initial fixed comparison response with computed manifest and selected-detail reads. The original implementation evidence below describes US-016. Real-data browser acceptance remains open.
 
 ## Decision
 

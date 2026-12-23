@@ -53,9 +53,11 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-016](stories/US-016.md) landed at `4d071b0`. The synthetic Preact viewer displays ten changed-file entries, unified text hunks and non-text metadata. Independent worktree and integrated `main` checks passed the exact asset rebuild, seven frontend and eleven host unit tests, 162 Rust tests and four Rust verification stages, and 27 ordinary application browser check groups. Four inspected local visual states matched across immediate repeats and both worktrees. See [ADR 0017](adr/0017-synthetic-diff-viewer.md).
 
+[US-017](stories/US-017.md) landed at `eb5d883`. The synthetic demo runs the actual bounded diff computation and serves an authorized manifest and selected detail through RPC v2. Independent worktree and integrated `main` verification passed 167 Rust tests, four Rust stages, ten frontend and eleven host unit tests, exact asset rebuild and 27 ordinary browser check groups. Four inspected local visual states matched across the worktree and integrated build. The Cargo lockfile and 98-package macOS graph remain unchanged. See [ADR 0018](adr/0018-computed-synthetic-diff-contract.md).
+
 ## Next steps
 
-1. Implement [US-017](stories/US-017.md), the authorized generation-scoped manifest and file-detail contract using synthetic captured data and the internal diff engine.
+1. Integrate the same bounded diff manifest and detail operations into the internal repository-session dispatcher using synthetic repository fixtures. Review end-to-end authorization, lifetime and delivery before enabling real repository data. Establish a reproducible versioned visual baseline harness in a focused follow-up.
 2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
 
 ## Open technical decisions

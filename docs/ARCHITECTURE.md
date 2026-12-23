@@ -19,7 +19,7 @@
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
 | Host-viewer channel | Implemented M0 candidate | Dedicated viewer-created `MessageChannel`; application smoke tests passed. Transferable authority and navigation limitations remain open |
 | Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata, loose and packed SHA-1 object access, committed revision resolution, and committed, index and working-copy captures. See [ADR 0005](adr/0005-git-library-investigation.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md), [ADR 0009](adr/0009-committed-revision-resolution.md), [ADR 0010](adr/0010-committed-tree-capture.md), [ADR 0011](adr/0011-staged-index-capture.md) and [ADR 0012](adr/0012-working-copy-capture.md) |
-| Frontend | Selected, synthetic viewer implemented | Preact, TypeScript and esbuild. See [ADR 0016](adr/0016-frontend-framework-investigation.md) and [ADR 0017](adr/0017-synthetic-diff-viewer.md) |
+| Frontend | Selected, computed synthetic viewer implemented | Preact, TypeScript and esbuild. See [ADR 0016](adr/0016-frontend-framework-investigation.md), [ADR 0017](adr/0017-synthetic-diff-viewer.md) and [ADR 0018](adr/0018-computed-synthetic-diff-contract.md) |
 | OS sandbox | Future | Deferred until after the initial release |
 | MCP and tunnel access | Future | Separate threat models required |
 
@@ -94,7 +94,7 @@ The implemented M0 communication candidate is:
 
 The M0 application passed smoke tests on Chromium, Firefox and WebKit. [SPIKE-001](adr/0003-browser-isolation-spike.md) also recorded synthetic channel and opaque-origin isolation observations, as well as limitations involving iframe navigation and transferable port authority. US-005 must assess the remaining application boundary verification. A simpler or different channel may be chosen if evidence shows the candidate is unsafe or incompatible.
 
-US-016 implements a bounded synthetic comparison contract shared by the host and viewer validators, with a separate Preact renderer. It embeds a static stylesheet allowed by exact path in each page’s CSP. The host bounds HTTP response reading and forwards validated data only after the existing authorized operation. Real-data transport remains pending. See [ADR 0017](adr/0017-synthetic-diff-viewer.md).
+US-016 implements the Preact renderer, shared host and viewer validator, and exact-path static stylesheet CSP allowance. US-017 computes the demo manifest and selected detail using the bounded diff engine and RPC version 2. The authenticated session summary supplies comparison and generation. The host bounds HTTP response reading and validates each manifest/detail request and reply; the viewer independently validates and renders the selected detail. A single reserved blocking worker keeps computation outside the HTTP event loop. Real-data transport remains pending. See [ADR 0017](adr/0017-synthetic-diff-viewer.md) and [ADR 0018](adr/0018-computed-synthetic-diff-contract.md).
 
 The viewer should use a host-independent, typed request and response contract. JSON-RPC is the proposed protocol, with future MCP Apps compatibility as an evaluation criterion. Only the standalone host communicates with the HTTP backend. The browser isolation spike will also evaluate navigation-based data disclosure, which CSP alone may be unable to prevent.
 
