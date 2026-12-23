@@ -26,8 +26,8 @@ impl std::fmt::Debug for IndexComparisonEndpoint {
 pub struct IndexComparisonSnapshot {
     base_endpoint: IndexComparisonEndpoint,
     target_endpoint: IndexComparisonEndpoint,
-    base: Vec<CapturedEntry>,
-    target: Vec<CapturedEntry>,
+    pub(super) base: Vec<CapturedEntry>,
+    pub(super) target: Vec<CapturedEntry>,
 }
 
 impl std::fmt::Debug for IndexComparisonSnapshot {

@@ -475,10 +475,15 @@ impl ReadBudget {
 mod index;
 mod pack;
 mod revision;
+mod snapshot;
 mod tree;
 mod work;
 pub use index::{IndexComparisonEndpoint, IndexComparisonSnapshot};
 pub use revision::{CommittedComparison, CommittedEndpoint, ComparisonMode};
+pub use snapshot::{
+    ComparisonSnapshot, SnapshotComparison, SnapshotEndpoint, SnapshotError, SnapshotOwner,
+    SnapshotSide,
+};
 pub use tree::{CapturedEntry, CapturedEntryKind, CommittedSnapshot};
 pub use work::{WorkComparisonEndpoint, WorkComparisonSnapshot};
 

@@ -32,8 +32,8 @@ impl std::fmt::Debug for WorkComparisonEndpoint {
 pub struct WorkComparisonSnapshot {
     base_endpoint: WorkComparisonEndpoint,
     target_endpoint: WorkComparisonEndpoint,
-    base: Vec<CapturedEntry>,
-    target: Vec<CapturedEntry>,
+    pub(super) base: Vec<CapturedEntry>,
+    pub(super) target: Vec<CapturedEntry>,
 }
 impl std::fmt::Debug for WorkComparisonSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -246,7 +246,7 @@ struct Walker<'a, 'b> {
     rules: Vec<Rules>,
     captured: Vec<CapturedEntry>,
 }
-fn capture(
+pub(super) fn capture(
     reader: &RepositoryReader,
     tracked: &[index::Entry<'_>],
     cancelled: &AtomicBool,

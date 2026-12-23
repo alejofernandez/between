@@ -53,8 +53,8 @@ impl std::fmt::Debug for CapturedEntry {
 
 pub struct CommittedSnapshot {
     comparison: CommittedComparison,
-    base: Vec<CapturedEntry>,
-    target: Vec<CapturedEntry>,
+    pub(super) base: Vec<CapturedEntry>,
+    pub(super) target: Vec<CapturedEntry>,
 }
 
 impl CommittedSnapshot {
