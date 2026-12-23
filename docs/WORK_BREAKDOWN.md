@@ -73,6 +73,14 @@ SPIKE-002 was completed by the Lead directly as an investigation. Its [reproduct
 
 The Lead reviewed M1 acceptance at `0058d60`, reran all 149 Rust tests and all four local verification stages, and recorded the [requirement-level evidence and remaining conditions](../tests/M1_ACCEPTANCE.md). The supported internal backend is accepted for synthetic M2 work. Real-data CLI, HTTP and viewer exposure and standalone release security acceptance remain open. No repository implementation story is currently assigned.
 
+## M2 — Safe diff rendering
+
+See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data while the M0/M1 real-data acceptance conditions remain open.
+
+| ID | Story | Dependencies | Status | Assignee |
+| --- | --- | --- | --- | --- |
+| [US-015](stories/US-015.md) | Compute bounded file changes and line hunks | US-014, M1 internal acceptance | `drilled` | Lead assignment pending |
+
 ## Later milestones
 
-Remaining M1 work, M2 through M4 and future investigations remain in the roadmap. Drill stories progressively when their milestone is active. Keep completed story briefs as reference files. As the work breakdown grows, condense completed milestones to a summary and links rather than loading all historical briefs for routine implementation.
+Remaining M1 acceptance conditions, further M2 work, M3 through M4 and future investigations remain in the roadmap. Drill stories progressively when their milestone is active. Keep completed story briefs as reference files. As the work breakdown grows, condense completed milestones to a summary and links rather than loading all historical briefs for routine implementation.
