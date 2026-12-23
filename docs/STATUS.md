@@ -57,7 +57,7 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 ## Next steps
 
-1. Integrate the same bounded diff manifest and detail operations into the internal repository-session dispatcher using synthetic repository fixtures. Review end-to-end authorization, lifetime and delivery before enabling real repository data. Establish a reproducible versioned visual baseline harness in a focused follow-up.
+1. Implement [US-018](stories/US-018.md), the repository-session dispatcher integration for bounded manifest and selected detail operations, using synthetic repository fixtures.
 2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
 
 ## Open technical decisions
