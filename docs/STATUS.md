@@ -55,7 +55,7 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 ## Next steps
 
-1. Define the authorized generation-scoped manifest and file-detail contract using synthetic snapshot data and the internal diff engine. Extend bounded rendering behavior and establish a reproducible versioned visual baseline harness.
+1. Implement [US-017](stories/US-017.md), the authorized generation-scoped manifest and file-detail contract using synthetic captured data and the internal diff engine.
 2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
 
 ## Open technical decisions
