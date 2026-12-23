@@ -1,6 +1,6 @@
 # M1 — Safe repository access
 
-Status: implementation baseline based on the agreed capability, comparison and security requirements. Concrete platform restrictions, limits and implementation choices are established in the story briefs and ADRs. Open product choices remain identified in [CLI_REQUIREMENTS.md](CLI_REQUIREMENTS.md).
+Status: the internal implementation baseline is accepted for synthetic downstream M2 work. See the [M1 acceptance review](../tests/M1_ACCEPTANCE.md) for requirement-level evidence and unresolved conditions before real-data exposure. Standalone release security acceptance remains open. Concrete platform restrictions, limits and implementation choices are established in the story briefs and ADRs. Open product choices remain identified in [CLI_REQUIREMENTS.md](CLI_REQUIREMENTS.md).
 
 ## Objective
 
