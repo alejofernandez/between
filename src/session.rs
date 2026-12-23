@@ -384,11 +384,14 @@ impl Lifecycle {
     }
 }
 
-/// The M0 synthetic manager keeps protected reads and lifecycle transitions
-/// under the same lock.
+/// The synthetic manager owns the immutable demo data and its lifecycle. The
+/// legacy summary API uses the lifecycle lock, while computed reads reserve a
+/// single nonblocking worker without holding the lifecycle lock during work.
 pub struct SessionManager {
     policy: Policy,
     lifecycle: Lifecycle,
+    demo: demo_fixture::DemoSnapshot,
+    demo_busy: AtomicBool,
 }
 
 impl SessionManager {
@@ -403,8 +406,17 @@ impl SessionManager {
         clock: impl Fn() -> Instant + Send + Sync + 'static,
         random: impl Fn() -> Result<[u8; CREDENTIAL_BYTES], Error> + Send + Sync + 'static,
     ) -> Result<(Self, Credential), Error> {
+        let demo = demo_fixture::DemoSnapshot::new(policy.comparison);
         let (lifecycle, ticket) = Lifecycle::create_with(limits, clock, random)?;
-        Ok((Self { policy, lifecycle }, ticket))
+        Ok((
+            Self {
+                policy,
+                lifecycle,
+                demo,
+                demo_busy: AtomicBool::new(false),
+            },
+            ticket,
+        ))
     }
 
     pub fn redeem(&self, presented: &str) -> Result<Credential, Error> {
@@ -433,6 +445,11 @@ impl SessionManager {
         self.lifecycle.revoke()
     }
 }
+
+mod demo_fixture;
+mod demo_rpc;
+mod demo_wire;
+pub use demo_rpc::{DemoRpcRequest, DemoWork};
 
 #[cfg(test)]
 #[path = "session_tests.rs"]

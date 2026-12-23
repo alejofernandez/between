@@ -2,7 +2,9 @@
 //!
 //! The caller remains responsible for authorizing access to the snapshot and
 //! its generation. These operations only inspect data already captured in it.
-use crate::repository::{CapturedEntry, CapturedEntryKind, ComparisonSnapshot};
+#[cfg(unix)]
+use crate::repository::ComparisonSnapshot;
+use crate::repository::{CapturedEntry, CapturedEntryKind};
 use gix_hash::ObjectId;
 use std::{
     cmp::Ordering,
@@ -332,6 +334,7 @@ impl fmt::Debug for DiffManifest<'_> {
 }
 
 impl<'a> DiffManifest<'a> {
+    #[cfg(unix)]
     pub fn new(
         snapshot: &'a ComparisonSnapshot,
         cancelled: &AtomicBool,
@@ -339,11 +342,35 @@ impl<'a> DiffManifest<'a> {
         Self::build(snapshot, &mut Budget::new(cancelled))
     }
 
+    #[cfg(unix)]
     fn build(snapshot: &'a ComparisonSnapshot, budget: &mut Budget<'_>) -> Result<Self, DiffError> {
+        Self::build_entries(
+            snapshot.generation(),
+            snapshot.base(),
+            snapshot.target(),
+            budget,
+        )
+    }
+
+    pub(crate) fn from_entries(
+        generation: u64,
+        base: &'a [CapturedEntry],
+        target: &'a [CapturedEntry],
+        cancelled: &AtomicBool,
+    ) -> Result<Self, DiffError> {
+        Self::build_entries(generation, base, target, &mut Budget::new(cancelled))
+    }
+
+    fn build_entries(
+        generation: u64,
+        base: &'a [CapturedEntry],
+        target: &'a [CapturedEntry],
+        budget: &mut Budget<'_>,
+    ) -> Result<Self, DiffError> {
         let mut changes = Vec::<Option<FileChange<'a>>>::new();
         let mut candidates = BTreeMap::<(EntryFamily, ObjectId), RenameCandidates>::new();
-        let mut base = snapshot.base().iter().peekable();
-        let mut target = snapshot.target().iter().peekable();
+        let mut base = base.iter().peekable();
+        let mut target = target.iter().peekable();
         while base.peek().is_some() || target.peek().is_some() {
             budget.step()?;
             let order = match (base.peek(), target.peek()) {
@@ -426,7 +453,7 @@ impl<'a> DiffManifest<'a> {
         }
         budget.check()?;
         Ok(Self {
-            generation: snapshot.generation(),
+            generation,
             changes: result,
         })
     }
@@ -451,5 +478,5 @@ impl<'a> DiffManifest<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

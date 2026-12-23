@@ -353,7 +353,7 @@ fn synthetic_session_and_rpc() {
         "POST",
         "/api/rpc",
         &headers,
-        r#"{"v":1,"id":1,"op":"diff:read","resource":"demo-a"}"#,
+        r#"{"v":2,"id":1,"op":"diff:manifest","resource":"demo-a","generation":1}"#,
     );
     status(&reply, 200);
     assert!(reply.contains("Synthetic comparison A"));
@@ -367,11 +367,32 @@ fn synthetic_session_and_rpc() {
             .is_some_and(|files| files.len() >= 8)
     );
     assert!(!reply.contains(&token));
+    let files = result["files"].as_array().unwrap();
+    assert!(files.iter().all(|file| file.get("detail").is_none()));
+    let greeting_path = "7372632f6772656574696e672e7473";
+    let greeting = files
+        .iter()
+        .find(|file| file["newPath"] == greeting_path)
+        .unwrap();
+    let request = serde_json::json!({"v":2,"id":2,"op":"diff:detail","resource":"demo-a","generation":1,"fileId":greeting["id"]});
+    let detail = demo.roundtrip("POST", "/api/rpc", &headers, &request.to_string());
+    status(&detail, 200);
+    let (_, body) = detail.split_once("\r\n\r\n").unwrap();
+    let detail: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(detail["result"]["fileId"], greeting["id"]);
+    assert_eq!(detail["result"]["detail"]["kind"], "text");
+    assert_eq!(
+        detail["result"]["detail"]["hunks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     let metadata = demo.roundtrip(
         "POST",
         "/api/rpc",
         &headers,
-        r#"{"v":1,"id":2,"op":"session:read"}"#,
+        r#"{"v":2,"id":2,"op":"session:read","resource":null}"#,
     );
     status(&metadata, 200);
     assert!(metadata.contains("session:read") && metadata.contains("demo-a"));
@@ -459,7 +480,7 @@ fn rejects_invalid_request_headers_and_envelopes() {
     }
     let token = demo.redeem();
     let authorized = format!("{headers}Authorization: Bearer {token}\r\n");
-    let valid = r#"{"v":1,"id":1,"op":"session:read","resource":null}"#;
+    let valid = r#"{"v":2,"id":1,"op":"session:read","resource":null}"#;
     for headers in [
         headers.clone(),
         format!("{headers}Authorization: Bearer invalid-token\r\n"),
@@ -469,20 +490,46 @@ fn rejects_invalid_request_headers_and_envelopes() {
     }
     for (body, expected) in [
         (r#"{"v":2,"id":1,"op":"session:read"}"#, 400),
-        (r#"{"v":1,"id":-1,"op":"session:read"}"#, 400),
-        (r#"{"v":1,"id":1,"op":"session:read","extra":true}"#, 400),
-        (r#"{"v":1,"id":1,"op":"session:read","resource":1}"#, 400),
+        (r#"{"v":1,"id":1,"op":"session:read","resource":null}"#, 400),
+        (r#"{"v":2,"id":0,"op":"session:read","resource":null}"#, 400),
+        (
+            r#"{"v":2,"id":9007199254740992,"op":"session:read","resource":null}"#,
+            400,
+        ),
+        (
+            r#"{"v":2,"id":1,"id":2,"op":"session:read","resource":null}"#,
+            400,
+        ),
+        (
+            r#"{"v":2,"id":1,"op":"session:read","resource":null,"resource":null}"#,
+            400,
+        ),
+        (
+            r#"{"v":2,"id":1,"op":"diff:manifest","resource":"demo-a","generation":2}"#,
+            403,
+        ),
+        (
+            r#"{"v":2,"id":1,"op":"diff:detail","resource":"demo-a","generation":1,"fileId":"f64"}"#,
+            403,
+        ),
+        (
+            r#"{"v":2,"id":1,"op":"diff:detail","resource":"demo-a","generation":1,"fileId":"f01"}"#,
+            400,
+        ),
+        (r#"{"v":2,"id":-1,"op":"session:read"}"#, 400),
+        (r#"{"v":2,"id":1,"op":"session:read","extra":true}"#, 400),
+        (r#"{"v":2,"id":1,"op":"session:read","resource":1}"#, 400),
         (r#"[1,1,"session:read",null]"#, 400),
         (
-            r#"{"v":1,"id":1,"op":"diff:read","resource":"demo-b"}"#,
+            r#"{"v":2,"id":1,"op":"diff:manifest","resource":"demo-b","generation":1}"#,
             403,
         ),
-        (r#"{"v":1,"id":1,"op":"diff:read"}"#, 403),
+        (r#"{"v":2,"id":1,"op":"diff:manifest"}"#, 400),
         (
-            r#"{"v":1,"id":1,"op":"session:read","resource":"demo-a"}"#,
-            403,
+            r#"{"v":2,"id":1,"op":"session:read","resource":"demo-a"}"#,
+            400,
         ),
-        (r#"{"v":1,"id":1,"op":"unknown"}"#, 403),
+        (r#"{"v":2,"id":1,"op":"unknown"}"#, 400),
     ] {
         let reply = demo.roundtrip("POST", "/api/rpc", &authorized, body);
         status(&reply, expected);
@@ -685,8 +732,9 @@ fn concurrent_http_redemption_creates_one_session() {
     }
 }
 
-const READ_SESSION: &str = r#"{"v":1,"id":1,"op":"session:read","resource":null}"#;
-const READ_OTHER: &str = r#"{"v":1,"id":1,"op":"diff:read","resource":"demo-b"}"#;
+const READ_SESSION: &str = r#"{"v":2,"id":1,"op":"session:read","resource":null}"#;
+const READ_OTHER: &str =
+    r#"{"v":2,"id":1,"op":"diff:manifest","resource":"demo-b","generation":1}"#;
 
 fn authorized(demo: &Demo, token: &str) -> String {
     format!("{}Authorization: Bearer {token}\r\n", demo.headers())

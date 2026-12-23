@@ -1,5 +1,5 @@
 //! Byte-oriented Gitoxide integration. All filesystem access goes through the layout grant.
-use super::{AuthorizedDirectory, LayoutError, RepositoryLayout};
+use super::{AuthorizedDirectory, CapturedEntry, CapturedEntryKind, LayoutError, RepositoryLayout};
 use gix_hash::{Kind as HashKind, ObjectId};
 use gix_object::{Kind, ObjectRef};
 use std::{
@@ -484,8 +484,8 @@ pub use snapshot::{
     ComparisonSnapshot, SnapshotComparison, SnapshotEndpoint, SnapshotError, SnapshotOwner,
     SnapshotSide,
 };
+pub use tree::CommittedSnapshot;
 pub(crate) use tree::valid_snapshot_path;
-pub use tree::{CapturedEntry, CapturedEntryKind, CommittedSnapshot};
 pub use work::{WorkComparisonEndpoint, WorkComparisonSnapshot};
 
 #[cfg(test)]

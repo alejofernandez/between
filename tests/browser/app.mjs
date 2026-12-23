@@ -7,7 +7,7 @@ import { chromium, firefox, webkit } from "playwright";
 
 const executable = fileURLToPath(new URL("../../target/debug/between", import.meta.url));
 const visual = process.argv.includes("--visual");
-const visualDirectory = new URL("../../test-results/us-016/", import.meta.url);
+const visualDirectory = new URL("../../test-results/us-017/", import.meta.url);
 
 async function capture(page, name) {
   await page.evaluate(() => document.fonts.ready);
@@ -107,41 +107,54 @@ async function ready(page, launch) {
   return frame;
 }
 
-async function inspectDetails(frame, captureLink) {
-  check(await frame.locator(".file-button").count() === 10, "changed files visible");
-  check(await frame.locator("#selected-path").textContent() === "src/greeting.ts", "first file selected");
-  check(await frame.locator(".hunk").count() === 2, "multiple hunks visible");
+async function selectFile(frame, path, keyboard = false) {
+  const button = frame.locator(".file-button").filter({ hasText: path });
+  check(await button.count() === 1, "unique changed file");
+  if (keyboard) await button.press("Enter"); else await button.click();
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  check(await button.getAttribute("aria-pressed") === "true", "file selection");
+  return await button.getAttribute("data-file-id");
+}
+
+async function inspectDetails(frame, captureText, captureLink) {
+  const selections = [];
+  check(await frame.locator(".file-button").count() === 11, "changed files visible");
+  check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first sorted file selected");
+  selections.push(await selectFile(frame,"src/greeting.ts"));
+  check(await frame.locator(".hunk").count() === 2, "multiple computed hunks visible");
   check(await frame.locator(".diff-row.deletion .old-number").first().textContent() === "3", "old line number");
   check(await frame.locator(".diff-row.addition .new-number").first().textContent() === "3", "new line number");
   check((await frame.locator(".diff-row.addition .line-text").first().textContent()).includes('<em>literal markup</em> & "quotes"'), "literal markup row");
   check(await frame.locator(".line-text em").count() === 0, "no parsed markup");
   check(await frame.locator(".line-ending").filter({ hasText: "CRLF" }).count() === 2, "CRLF distinction");
   check(await frame.locator(".line-ending").filter({ hasText: "No newline" }).count() === 2, "missing newline distinction");
-  const added = frame.locator('[data-file-id="f2"]');
-  await added.press("Enter");
-  check(await added.getAttribute("aria-pressed") === "true", "keyboard selection");
+  await captureText?.();
+  selections.push(await selectFile(frame,"<b>literal</b>",true));
   check((await frame.locator("#selected-path").textContent()).includes('<b>literal</b>'), "literal file path");
   check((await frame.locator("#selected-path").textContent()).includes("\\xff"), "invalid path byte escaped");
   check(await frame.locator("#selected-path b").count() === 0, "path remains text");
   check((await frame.locator(".line-text").first().textContent()).includes("\\u{202e}"), "bidi control escaped");
-  await frame.locator('[data-file-id="f3"]').click();
+  selections.push(await selectFile(frame,"src/legacy.ts"));
   check(await frame.locator(".diff-row.deletion").count() === 1, "deleted file detail");
-  await frame.locator('[data-file-id="f4"]').click();
+  selections.push(await selectFile(frame,"docs/overview.md"));
   check((await frame.locator(".metadata").textContent()).includes("docs/intro.md"), "rename old path");
   check((await frame.locator(".metadata").textContent()).includes("docs/overview.md"), "rename new path");
-  await frame.locator('[data-file-id="f6"]').click();
+  selections.push(await selectFile(frame,"scripts/check.sh"));
   check((await frame.locator(".metadata").textContent()).includes("100755"), "mode change");
-  await frame.locator('[data-file-id="f7"]').click();
-  check((await frame.locator(".reference-values").textContent()).includes("fixtures/new\\xff"), "link target bytes as text");
+  selections.push(await selectFile(frame,"current"));
+  check((await frame.locator(".reference-values").textContent()).includes("new\\xfe"), "link target bytes as text");
   await captureLink?.();
-  await frame.locator('[data-file-id="f8"]').click();
-  check((await frame.locator(".reference-values").textContent()).includes("2".repeat(40)), "gitlink ID");
-  await frame.locator('[data-file-id="f9"]').click();
+  selections.push(await selectFile(frame,"vendor/example"));
+  check((await frame.locator(".reference-values").textContent()).includes("0f".repeat(20)), "gitlink ID");
+  selections.push(await selectFile(frame,"config"));
   check((await frame.locator(".metadata").textContent()).includes("120000"), "type change mode");
-  await frame.locator('[data-file-id="f10"]').click();
+  selections.push(await selectFile(frame,"generated/large.txt"));
   check(await frame.locator(".notice h3").textContent() === "Diff unavailable", "unavailable file state");
-  await frame.locator('[data-file-id="f5"]').click();
+  selections.push(await selectFile(frame,"src/empty.ts"));
+  check(await frame.locator(".notice h3").textContent() === "Empty file", "empty file state");
+  selections.push(await selectFile(frame,"assets/icon.bin"));
   check(await frame.locator(".notice h3").textContent() === "Binary file", "binary file state");
+  return selections;
 }
 
 async function main() {
@@ -171,18 +184,20 @@ async function main() {
           if (request.method() !== "POST") return;
           const path = new URL(request.url()).pathname;
           if (path === "/api/session/redeem" || path === "/api/rpc") {
-            operations.push({ path, fromHost: request.frame() === page.mainFrame() });
+            operations.push({ path, fromHost: request.frame() === page.mainFrame(), call: path === "/api/rpc" ? request.postDataJSON() : undefined });
           }
         });
         const diagnostics = [];
         page.on("pageerror", () => diagnostics.push("pageerror"));
         page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) diagnostics.push("CSP"); });
         const frame = await ready(page, demo.launch);
-        if (visual && name === "chromium") await capture(page, "text-diff");
-        await inspectDetails(frame, visual && name === "chromium" ? () => capture(page, "link-detail") : undefined);
+        check(operations.length === 4 && operations.slice(1).map(item=>item.call.op).join(",") === "session:read,diff:manifest,diff:detail", "one initial file detail requested");
+        const initial = operations[3].call.fileId;
+        const selections = await inspectDetails(frame, visual && name === "chromium" ? () => capture(page,"text-diff") : undefined, visual && name === "chromium" ? () => capture(page, "link-detail") : undefined);
         if (visual && name === "chromium") await capture(page, "binary-detail");
         check(diagnostics.length === 0, "no page errors or CSP diagnostics");
-        check(operations.length === 3 && operations.every(item => item.fromHost), "host-only requests");
+        check(operations.length === 4 + selections.length && operations.every(item => item.fromHost), "host-only requests");
+        check(operations.slice(3).every((item,i)=>item.call.op === "diff:detail" && item.call.resource === "demo-a" && item.call.generation === 1 && item.call.fileId === [initial,...selections][i]), "one generation-bound detail request per selection");
         check(operations[0].path === "/api/session/redeem" &&
           operations.slice(1).every(item => item.path === "/api/rpc"), "operation order");
         console.log("  PASS " + stage);
@@ -213,7 +228,7 @@ async function main() {
         const operations = [];
         page.on("request", request => {
           if (request.method() === "POST" && new URL(request.url()).pathname === "/api/rpc") {
-            operations.push(request.frame() === page.mainFrame());
+            operations.push({host: request.frame() === page.mainFrame(), call: request.postDataJSON()});
           }
         });
         const [frame, response] = await Promise.all([ready(page, demo.launch), redemption]);
@@ -239,14 +254,15 @@ async function main() {
         console.log("  PASS " + stage);
 
         stage = "repeated authorized read";
-        check(operations.length === 2 && operations.every(Boolean), "initial RPCs from host");
-        await frame.locator('[data-file-id="f5"]').click();
+        check(operations.length === 3 && operations.every(item=>item.host), "initial RPCs from host");
+        const selected = await selectFile(frame,"src/greeting.ts");
         await frame.locator("#read").click();
         await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
-        check(operations.length === 4 && operations.every(Boolean), "repeated RPCs from host");
+        check(operations.length === 7 && operations.every(item=>item.host), "repeated RPCs from host");
+        check(operations.at(-1).call.fileId === selected, "reread requested previous selected detail");
         check(await frame.locator("#diff").textContent() === "Synthetic comparison A: added greeting", "repeated synthetic text");
-        check(await frame.locator('[data-file-id="f5"]').getAttribute("aria-pressed") === "true", "same-generation selection preserved");
-        check(await frame.locator(".notice h3").textContent() === "Binary file", "same-generation detail preserved");
+        check(await frame.locator(`[data-file-id="${selected}"]`).getAttribute("aria-pressed") === "true", "same-generation selection preserved");
+        check(await frame.locator(".hunk").count() === 2, "same-generation detail preserved");
         console.log("  PASS " + stage);
 
         stage = "ordinary iframe reload revokes viewer";
@@ -255,7 +271,7 @@ async function main() {
         await child.evaluate(() => { setTimeout(() => location.reload(), 0); });
         await page.locator("#status").filter({ hasText: "Viewer changed" }).waitFor();
         check(await page.locator("iframe").count() === 0, "viewer removed after reload");
-        check(operations.length === 4, "no new RPC after ordinary reload");
+        check(operations.length === 7, "no new RPC after ordinary reload");
       });
       console.log("  PASS " + stage);
       await demo.stop();

@@ -1,13 +1,17 @@
-// US-016 synthetic response contract. Keep independent of UI and transport.
+// US-017 synthetic protocol v2. Keep independent of UI and transport.
 export type ComparisonId = "demo-a" | "demo-b";
 export type Mode = "100644" | "100755" | "120000" | "160000";
 export type Change = "added" | "deleted" | "modified" | "renamed" | "mode-changed" | "type-changed";
 export type Row = { kind: "context" | "addition" | "deletion"; old: number | null; new: number | null; text: string; ending: "lf" | "crlf" | "none" };
 export type Hunk = { oldStart: number; oldCount: number; newStart: number; newCount: number; rows: Row[] };
 export type Detail = { kind: "text"; hunks: Hunk[] } | { kind: "binary" | "metadata" | "unavailable" } | { kind: "symlink" | "gitlink"; old: string | null; new: string | null };
-export type FileChange = { id: string; change: Change; oldPath: string | null; newPath: string | null; oldMode: Mode | null; newMode: Mode | null; detail: Detail };
+export type FileChange = { id: string; change: Change; oldPath: string | null; newPath: string | null; oldMode: Mode | null; newMode: Mode | null };
 export type Comparison = { id: ComparisonId; text: string; generation: number; files: FileChange[] };
-export type Session = { comparison: ComparisonId; scopes: ("session:read" | "diff:read")[] };
+export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read")[] };
+export type DetailReply = { id: ComparisonId; generation: number; fileId: string; detail: Detail };
+export type Request = { v: 2; id: number; op: "session:read"; resource: null } |
+  { v: 2; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number } |
+  { v: 2; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string };
 
 export const limits = { files: 64, hunks: 128, rows: 2048, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 32768, field: 4096, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
@@ -36,7 +40,8 @@ function boundedArray(value: unknown, maximum: number): value is unknown[] {
   return true;
 }
 export function validSession(value: unknown): value is Session {
-  return exact(value, ["comparison", "scopes"]) && validComparisonId(value.comparison) &&
+  return exact(value, ["comparison", "scopes", "generation"]) && validComparisonId(value.comparison) &&
+    integer(value.generation, 1, limits.generation) &&
     boundedArray(value.scopes, 2) &&
     new Set(value.scopes).size === value.scopes.length &&
     value.scopes.every(scope => scope === "session:read" || scope === "diff:read");
@@ -59,7 +64,8 @@ class Budget {
 }
 
 function validateHunks(value: unknown, budget: Budget, oldAbsent: boolean, newAbsent: boolean): boolean {
-  if (!boundedArray(value, limits.hunks - budget.hunks) || value.length === 0) return false;
+  if (!boundedArray(value, limits.hunks - budget.hunks)) return false;
+  if (value.length === 0) return oldAbsent || newAbsent;
   budget.hunks += value.length;
   let previousOldEnd = 0;
   let previousNewEnd = 0;
@@ -111,9 +117,9 @@ function validateHunks(value: unknown, budget: Budget, oldAbsent: boolean, newAb
 }
 
 function validateFile(value: unknown, budget: Budget): value is FileChange {
-  if (!exact(value, ["id", "change", "oldPath", "newPath", "oldMode", "newMode", "detail"]) ||
-      !budget.text(value.id, 32) || !/^f[1-9][0-9]*(?![\s\S])/.test(value.id) || !oneOf(value.change, changes)) return false;
-  const { oldPath, newPath, oldMode, newMode, change, detail } = value;
+  if (!exact(value, ["id", "change", "oldPath", "newPath", "oldMode", "newMode"]) ||
+      !budget.text(value.id, 32) || !validFileId(value.id) || !oneOf(value.change, changes)) return false;
+  const { oldPath, newPath, oldMode, newMode, change } = value;
   const oldAbsent = oldPath === null;
   const newAbsent = newPath === null;
   if ((oldAbsent ? oldMode !== null : !budget.hex(oldPath) || !oneOf(oldMode, modes)) ||
@@ -125,6 +131,13 @@ function validateFile(value: unknown, budget: Budget): value is FileChange {
         (change === "type-changed") !== (family(oldMode) !== family(newMode)) ||
         (change === "mode-changed" && oldMode === newMode)) return false;
   }
+  return true;
+}
+
+function validateDetail(detail: unknown, file: FileChange, budget: Budget): detail is Detail {
+  const { oldPath, newPath, oldMode, newMode, change } = file;
+  const oldAbsent = oldPath === null;
+  const newAbsent = newPath === null;
   if (exact(detail, ["kind"]) && detail.kind === "unavailable") return true;
   const kind = family(oldMode ?? newMode);
   if (change === "type-changed" || change === "mode-changed") return exact(detail, ["kind"]) && detail.kind === "metadata";
@@ -142,24 +155,22 @@ function validateFile(value: unknown, budget: Budget): value is FileChange {
   return detail.kind === "gitlink" && (oldAbsent ? detail.old === null : oid(detail.old)) && (newAbsent ? detail.new === null : oid(detail.new));
 }
 
-export function validComparison(value: unknown, expected: unknown): value is Comparison {
+export function validComparison(value: unknown, expected: ComparisonId, generation: number): value is Comparison {
   const budget = new Budget();
   if (!exact(value, ["id", "text", "generation", "files"]) ||
       !validComparisonId(value.id) || value.id !== expected || !budget.text(value.text, 512) ||
-      !integer(value.generation, 1, limits.generation) || !boundedArray(value.files, limits.files)) return false;
-  const ids = new Set<string>();
+      !integer(value.generation, 1, limits.generation) || value.generation !== generation || !boundedArray(value.files, limits.files)) return false;
   const oldPaths = new Set<string>();
   const newPaths = new Set<string>();
-  for (const file of value.files) {
-    if (!validateFile(file, budget) || ids.has(file.id) ||
+  for (const [index, file] of value.files.entries()) {
+    if (!validateFile(file, budget) || file.id !== `f${index + 1}` ||
         (file.oldPath !== null && oldPaths.has(file.oldPath)) || (file.newPath !== null && newPaths.has(file.newPath))) return false;
-    ids.add(file.id);
     if (file.oldPath !== null) oldPaths.add(file.oldPath);
     if (file.newPath !== null) newPaths.add(file.newPath);
   }
-  // Shape, counts, and text are bounded before serialization. Reserve room
-  // for the fixed RPC reply envelope and its safe-integer request ID.
-  return encoder.encode(JSON.stringify(value)).length <= limits.responseBytes - 128;
+  // Shape, counts, and text are bounded before serialization.
+  // validReply also checks the entire RPC envelope.
+  return encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }
 
 // Raw path/link bytes are printable ASCII or explicit escaped bytes. Literal
@@ -177,4 +188,34 @@ export function displayBytes(hex: string): string {
 // bidi overrides), tabs and literal backslashes visible.
 export function displayText(text: string): string {
   return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char === "\\" ? "\\\\" : char === "\t" ? "\\t" : "\\u{" + char.codePointAt(0)!.toString(16) + "}");
+}
+
+function validFileId(value: unknown): value is string {
+  return typeof value === "string" && /^f[1-9][0-9]?(?![\s\S])/.test(value) && Number(value.slice(1)) <= limits.files;
+}
+
+export function validRequest(value: unknown): value is Request {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as Record<string, unknown>;
+  if (request.v !== 2 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
+  const keys = ["v", "id", "op", "resource", "generation"];
+  if (request.op === "diff:detail") keys.push("fileId");
+  else if (request.op !== "diff:manifest") return false;
+  return exact(request, keys) && validComparisonId(request.resource) && integer(request.generation, 1, limits.generation) &&
+    (request.op !== "diff:detail" || validFileId(request.fileId));
+}
+
+export function validDetail(value: unknown, expected: ComparisonId, generation: number, file: FileChange): value is DetailReply {
+  return exact(value, ["id", "generation", "fileId", "detail"]) && value.id === expected && value.generation === generation &&
+    value.fileId === file.id && validateDetail(value.detail, file, new Budget()) &&
+    encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
+}
+
+export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 2, id: number, result: unknown} {
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 2 || value.id !== request.id) return false;
+  const valid = request.op === "session:read" ? validSession(value.result) :
+    request.op === "diff:manifest" ? validComparison(value.result, request.resource, request.generation) :
+    file !== undefined && file.id === request.fileId && validDetail(value.result, request.resource, request.generation, file);
+  return valid && encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }

@@ -80,17 +80,19 @@ impl RepositoryLayout {
 #[cfg(all(test, unix))]
 mod tests;
 
+mod captured;
+pub use captured::{CapturedEntry, CapturedEntryKind};
+
 #[cfg(unix)]
 mod reader;
 #[cfg(unix)]
 pub(crate) use reader::valid_snapshot_path;
 #[cfg(unix)]
 pub use reader::{
-    CapturedEntry, CapturedEntryKind, CommittedComparison, CommittedEndpoint, CommittedSnapshot,
-    ComparisonMode, ComparisonSnapshot, GitObject, IndexComparisonEndpoint,
-    IndexComparisonSnapshot, LooseObject, ReaderError, RepositoryReader, SnapshotComparison,
-    SnapshotEndpoint, SnapshotError, SnapshotOwner, SnapshotSide, WorkComparisonEndpoint,
-    WorkComparisonSnapshot,
+    CommittedComparison, CommittedEndpoint, CommittedSnapshot, ComparisonMode, ComparisonSnapshot,
+    GitObject, IndexComparisonEndpoint, IndexComparisonSnapshot, LooseObject, ReaderError,
+    RepositoryReader, SnapshotComparison, SnapshotEndpoint, SnapshotError, SnapshotOwner,
+    SnapshotSide, WorkComparisonEndpoint, WorkComparisonSnapshot,
 };
 
 #[cfg(all(test, unix))]

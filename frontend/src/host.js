@@ -1,4 +1,4 @@
-import { exact, validComparisonId, validComparison, validSession, limits } from "./contract";
+import { exact, validRequest, validReply, limits } from "./contract";
 
 (() => {
   "use strict";
@@ -13,6 +13,8 @@ import { exact, validComparisonId, validComparison, validSession, limits } from 
   let port;
   let timer;
   let pending;
+  let session;
+  let manifest;
 
   function credential(value) {
     return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
@@ -28,6 +30,8 @@ import { exact, validComparisonId, validComparison, validSession, limits } from 
     port = undefined;
     marker = undefined;
     token = undefined;
+    session = undefined;
+    manifest = undefined;
     iframe?.remove();
     iframe = undefined;
     status.textContent = message;
@@ -81,23 +85,6 @@ import { exact, validComparisonId, validComparison, validSession, limits } from 
     }
   }
 
-  function validRequest(data) {
-    if (!exact(data, ["v", "id", "op", "resource"]) ||
-        data.v !== 1 || !Number.isSafeInteger(data.id) || data.id < 1) {
-      return false;
-    }
-    return (data.op === "session:read" && data.resource === null) ||
-      (data.op === "diff:read" && validComparisonId(data.resource));
-  }
-
-  function validResult(data, request) {
-    if (!exact(data, ["v", "id", "result"]) ||
-        data.v !== 1 || data.id !== request.id) return false;
-    const result = data.result;
-    if (request.op === "session:read") return validSession(result);
-    return validComparison(result, request.resource);
-  }
-
   async function onRequest(event, channel) {
     for (const unexpected of event.ports) unexpected.close();
     if (state !== "connected" || port !== channel) return;
@@ -106,14 +93,24 @@ import { exact, validComparisonId, validComparison, validSession, limits } from 
       return;
     }
     const request = event.data;
+    if (request.op !== "session:read" &&
+        (!session || session.comparison !== request.resource || session.generation !== request.generation || !session.scopes.includes("diff:read"))) {
+      revoke("Viewer request denied. Start a new Between invocation.");
+      return;
+    }
+    const file = request.op === "diff:detail" && manifest?.files.find(file => file.id === request.fileId);
+    if (request.op === "diff:detail" && !file) {
+      revoke("Viewer request denied. Start a new Between invocation.");
+      return;
+    }
     try {
-      const reply = await post("/api/rpc", {
-        v: 1, id: request.id, op: request.op, resource: request.resource,
-      }, token);
+      const reply = await post("/api/rpc", request, token);
       if (state !== "connected" || port !== channel) return;
       if (reply === null) {
         revoke("Request denied or session expired. Start a new Between invocation.");
-      } else if (validResult(reply, request)) {
+      } else if (validReply(reply, request, file || undefined)) {
+        if (request.op === "session:read") { session = reply.result; manifest = undefined; }
+        if (request.op === "diff:manifest") manifest = reply.result;
         channel.postMessage(reply);
       } else {
         revoke("Invalid backend response. Start a new Between invocation.");

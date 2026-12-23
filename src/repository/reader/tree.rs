@@ -7,50 +7,6 @@ const MAX_DEPTH: usize = 64;
 const MAX_COMPONENT: usize = 255;
 const MAX_PATH: usize = 4096;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CapturedEntryKind {
-    Regular,
-    Executable,
-    Symlink,
-    Gitlink,
-}
-
-pub struct CapturedEntry {
-    pub(super) path: Vec<u8>,
-    pub(super) id: ObjectId,
-    pub(super) kind: CapturedEntryKind,
-    pub(super) content: Option<Vec<u8>>,
-}
-
-impl CapturedEntry {
-    pub fn path(&self) -> &[u8] {
-        &self.path
-    }
-
-    pub fn id(&self) -> ObjectId {
-        self.id
-    }
-
-    pub fn kind(&self) -> CapturedEntryKind {
-        self.kind
-    }
-
-    /// Raw blob bytes (including a symlink target), or no content for a gitlink.
-    pub fn content(&self) -> Option<&[u8]> {
-        self.content.as_deref()
-    }
-}
-
-impl std::fmt::Debug for CapturedEntry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CapturedEntry")
-            .field("kind", &self.kind)
-            .field("path_len", &self.path.len())
-            .field("content_len", &self.content.as_ref().map(Vec::len))
-            .finish()
-    }
-}
-
 pub struct CommittedSnapshot {
     comparison: CommittedComparison,
     pub(super) base: Vec<CapturedEntry>,

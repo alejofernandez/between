@@ -1,8 +1,6 @@
 //! Standalone loopback transport. Authority remains in the session dispatcher.
 use crate::cli::DemoOptions;
-use between::session::{
-    ComparisonId, EndReason, Policy, Response as SessionResponse, Scope, SessionManager,
-};
+use between::session::{ComparisonId, DemoRpcRequest, EndReason, Policy, Scope, SessionManager};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{
@@ -13,7 +11,6 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io::{self, Write};
@@ -25,6 +22,7 @@ use tokio::task::JoinSet;
 use tokio::time::{interval, timeout};
 
 const MAX_BYTES: usize = 16 * 1024;
+const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_HEADERS: usize = 32;
 const MAX_CONNECTIONS: usize = 32;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,15 +31,12 @@ const VIEWER_HTML: &str = include_str!("web/viewer.html");
 const HOST_SCRIPT: &str = include_str!("web/host.js");
 const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
 const STYLESHEET: &str = include_str!("web/style.css");
-const DEMO_FILES: &str = include_str!("web/demo-files.json");
-const MAX_RESPONSE_BYTES: usize = 256 * 1024;
-const _: () = assert!(DEMO_FILES.len() <= MAX_RESPONSE_BYTES);
 const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 type Reply = Response<Full<Bytes>>;
 
 struct Server {
-    sessions: SessionManager,
+    sessions: Arc<SessionManager>,
     authority: String,
     origin: String,
 }
@@ -80,7 +75,7 @@ where
         (sessions, launch_url)
     };
     let server = Arc::new(Server {
-        sessions,
+        sessions: Arc::new(sessions),
         authority,
         origin,
     });
@@ -229,15 +224,6 @@ struct RedeemReply {
     token: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RpcRequest {
-    v: u32,
-    id: u64,
-    op: String,
-    resource: Option<String>,
-}
-
 impl Server {
     async fn handle(&self, request: Request<Incoming>) -> Reply {
         if request.version() != Version::HTTP_11
@@ -356,24 +342,23 @@ impl Server {
                 Err(_) => error(StatusCode::FORBIDDEN),
             };
         }
-        let Ok(call) = serde_json::from_slice::<RpcRequest>(&body) else {
+        let Ok(call) = serde_json::from_slice::<DemoRpcRequest>(&body) else {
             return error(StatusCode::BAD_REQUEST);
         };
-        if call.v != 1 {
+        if !call.valid() {
             return error(StatusCode::BAD_REQUEST);
         }
         let Some(token) = bearer else {
             return error(StatusCode::FORBIDDEN);
         };
-        match self
-            .sessions
-            .dispatch(&token, &call.op, call.resource.as_deref())
-        {
-            Ok(result) => match rpc_result(result) {
-                Ok(result) => json_reply(&json!({"v": 1, "id": call.id, "result": result})),
-                Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR),
-            },
-            Err(_) => error(StatusCode::FORBIDDEN),
+        let Ok(work) = self.sessions.prepare_demo_rpc(token.clone(), call) else {
+            return error(StatusCode::FORBIDDEN);
+        };
+        match tokio::task::spawn_blocking(move || work.run()).await {
+            Ok(Ok(bytes)) if self.sessions.confirm_demo_delivery(&token).is_ok() => {
+                response(StatusCode::OK, "application/json", Bytes::from(bytes))
+            }
+            _ => error(StatusCode::FORBIDDEN),
         }
     }
 }
@@ -382,30 +367,6 @@ fn single_header(headers: &hyper::HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(first)
-}
-
-fn rpc_result(result: SessionResponse) -> Result<Value, serde_json::Error> {
-    match result {
-        SessionResponse::Session { comparison, scopes } => {
-            let scopes = scopes
-                .into_iter()
-                .map(|scope| match scope {
-                    Scope::SessionRead => "session:read",
-                    Scope::DiffRead => "diff:read",
-                    Scope::DiffRefresh => "diff:refresh",
-                })
-                .collect::<Vec<_>>();
-            Ok(json!({"comparison": comparison.as_str(), "scopes": scopes}))
-        }
-        SessionResponse::Comparison { id, text } => {
-            // Fixed demo data is selected only after the dispatcher grants this read.
-            let files: Value = match id {
-                ComparisonId::DemoA => serde_json::from_str(DEMO_FILES)?,
-                ComparisonId::DemoB => json!([]),
-            };
-            Ok(json!({"id": id.as_str(), "text": text, "generation": 1, "files": files}))
-        }
-    }
 }
 
 fn response(status: StatusCode, content_type: &'static str, body: Bytes) -> Reply {

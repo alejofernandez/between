@@ -1,13 +1,12 @@
 import { render } from "preact";
-import { useState } from "preact/hooks";
-import { displayBytes, displayText, type FileChange, type Comparison, type Session, type Hunk } from "./contract";
+import { displayBytes, displayText, type FileChange, type Comparison, type Session, type Hunk, type Detail, type DetailReply } from "./contract";
 import { createViewerChannel } from "./channel";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
 const rowMarks = { context: " ", addition: "+", deletion: "−" } as const;
 const modeLabels = { "100644": "Regular file", "100755": "Executable file", "120000": "Symbolic link", "160000": "Submodule" } as const;
 
-type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; session?: Session; comparison?: Comparison };
+type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; session?: Session; comparison?: Comparison; selected?: string; detail?: DetailReply };
 
 function pathLabel(hex: string | null) { return hex === null ? "—" : displayBytes(hex); }
 function filePath(file: FileChange) { return pathLabel(file.newPath ?? file.oldPath); }
@@ -27,8 +26,7 @@ function TextHunk({ hunk }: { hunk: Hunk }) {
   </section>;
 }
 
-function FileDetail({ file }: { file: FileChange }) {
-  const detail = file.detail;
+function FileDetail({ file, detail }: { file: FileChange; detail?: Detail }) {
   return <article class="file-detail" aria-label="Selected file detail">
     <div class="detail-heading">
       <span class={`change-label ${file.change}`}>{labels[file.change]}</span>
@@ -41,7 +39,7 @@ function FileDetail({ file }: { file: FileChange }) {
       </dl>
     </div>
     <div class="detail-content" id="file-content">
-      {detail.kind === "text" ? detail.hunks.map(hunk => <TextHunk key={`${hunk.oldStart}:${hunk.newStart}`} hunk={hunk} />) :
+      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? detail.hunks.length ? detail.hunks.map(hunk => <TextHunk key={`${hunk.oldStart}:${hunk.newStart}`} hunk={hunk} />) : <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><dd>{detail.old === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.old) : detail.old}</dd><dt>New</dt><dd>{detail.new === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.new) : detail.new}</dd></dl>
@@ -51,25 +49,26 @@ function FileDetail({ file }: { file: FileChange }) {
   </article>;
 }
 
-function Workspace({ comparison, loading }: { comparison: Comparison; loading: boolean }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const active = comparison.files.find(file => file.id === selectedId) ?? comparison.files[0];
+function Workspace({ view, choose }: { view: View & { comparison: Comparison }; choose: (fileId: string) => void }) {
+  const { comparison, detail, selected } = view;
+  const loading = view.status !== "ready";
+  const active = comparison.files.find(file => file.id === selected);
   return <div class="workspace" aria-busy={loading}>
     <nav class="file-panel" aria-label="Changed files">
       <h2>Changed files <span>{comparison.files.length}</span></h2>
       <ul class="file-list">{comparison.files.map(file => <li key={file.id}>
-        <button type="button" class="file-button" data-file-id={file.id} aria-pressed={file === active} disabled={loading} onClick={() => setSelectedId(file.id)}>
+        <button type="button" class="file-button" data-file-id={file.id} aria-pressed={file === active} disabled={loading} onClick={() => choose(file.id)}>
           <span class={`file-indicator ${file.change}`} aria-hidden="true">{labels[file.change][0]}</span>
           <span class="file-caption"><span class="file-path">{filePath(file)}</span><span class="file-kind">{labels[file.change]}</span></span>
         </button>
       </li>)}</ul>
       {comparison.files.length === 0 && <p class="empty-list">No changed files.</p>}
     </nav>
-    {active ? <FileDetail key={active.id} file={active} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
+    {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
   </div>;
 }
 
-function Viewer({ view, read }: { view: View; read: () => void }) {
+function Viewer({ view, read, choose }: { view: View; read: () => void; choose: (fileId: string) => void }) {
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
       <div><h1 id="diff">{view.comparison ? displayText(view.comparison.text) : "Synthetic comparison"}</h1>
@@ -78,7 +77,7 @@ function Viewer({ view, read }: { view: View; read: () => void }) {
       <button id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>
     </header>
     <p id="status" class="viewer-status" role="status">{view.message}</p>
-    {view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} comparison={view.comparison} loading={view.status !== "ready"} /> :
+    {view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} choose={choose} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
   </main>;
 }
@@ -86,9 +85,9 @@ function Viewer({ view, read }: { view: View; read: () => void }) {
 const root = document.getElementById("app")!;
 let view: View = { status: "connecting", message: "Connecting to Between…" };
 const channel = createViewerChannel({
-  loading() { view = { ...view, status: "loading", message: "Reading comparison…" }; update(); },
-  ready(session, comparison) { view = { status: "ready", message: "Comparison ready", session, comparison }; update(); },
+  loading(session, comparison, selected) { view = { status: "loading", message: comparison ? "Reading file detail…" : "Reading comparison…", session, comparison, selected }; update(); },
+  ready(session, comparison, selected, detail) { view = { status: "ready", message: "Comparison ready", session, comparison, selected, detail }; update(); },
   closed(message) { view = { status: "closed", message }; update(); },
 });
-function update() { render(<Viewer view={view} read={channel.readComparison} />, root); }
+function update() { render(<Viewer view={view} read={channel.readComparison} choose={channel.selectFile} />, root); }
 update();
