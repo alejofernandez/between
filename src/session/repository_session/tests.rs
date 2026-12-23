@@ -923,3 +923,5 @@ fn poisoned_owner_or_lifecycle_lock_fails_closed() {
     );
     assert!(manager.lifecycle.cancelled.load(Ordering::Acquire));
 }
+
+mod diff;

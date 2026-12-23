@@ -1,5 +1,6 @@
 //! Repository-backed operations on one already authorized comparison.
-use super::*;
+use super::{diff_wire as wire, *};
+use crate::diff::DiffManifest;
 use crate::repository::{
     CapturedEntryKind, SnapshotComparison, SnapshotEndpoint, SnapshotError, SnapshotOwner,
     SnapshotSide, valid_snapshot_path,
@@ -23,6 +24,20 @@ pub enum RepositoryRequest<'a> {
         generation: u64,
         side: SnapshotSide,
         path: &'a [u8],
+    },
+    /// Compute change metadata from the selected generation. The request ID
+    /// is used only for the encoded response correlation.
+    Manifest {
+        comparison_id: &'a str,
+        generation: u64,
+        request_id: u64,
+    },
+    /// Compute one selected file from the manifest of that generation.
+    Detail {
+        comparison_id: &'a str,
+        generation: u64,
+        request_id: u64,
+        file_id: &'a str,
     },
     Refresh {
         comparison_id: &'a str,
@@ -49,6 +64,17 @@ pub enum RepositoryResponse {
         kind: CapturedEntryKind,
         id: ObjectId,
         content: Option<Vec<u8>>,
+    },
+    /// Fully encoded, bounded RPC v2 envelope.
+    Manifest {
+        generation: u64,
+        bytes: Vec<u8>,
+    },
+    /// Fully encoded detail envelope. Unavailable details are not activity.
+    Detail {
+        generation: u64,
+        unavailable: bool,
+        bytes: Vec<u8>,
     },
     Refreshed {
         generation: u64,
@@ -90,6 +116,21 @@ impl fmt::Debug for RepositoryResponse {
                 .field("kind", kind)
                 .field("content_len", &content.as_ref().map(Vec::len))
                 .finish_non_exhaustive(),
+            Self::Manifest { generation, bytes } => f
+                .debug_struct("Manifest")
+                .field("generation", generation)
+                .field("byte_count", &bytes.len())
+                .finish_non_exhaustive(),
+            Self::Detail {
+                generation,
+                unavailable,
+                bytes,
+            } => f
+                .debug_struct("Detail")
+                .field("generation", generation)
+                .field("unavailable", unavailable)
+                .field("byte_count", &bytes.len())
+                .finish_non_exhaustive(),
             Self::Refreshed { generation } => f
                 .debug_struct("Refreshed")
                 .field("generation", generation)
@@ -103,6 +144,8 @@ pub enum RepositorySessionError {
     Session(Error),
     Busy,
     Snapshot(SnapshotError),
+    DiffLimit,
+    DiffCancelled,
 }
 
 impl From<Error> for RepositorySessionError {
@@ -117,12 +160,25 @@ impl From<SnapshotError> for RepositorySessionError {
     }
 }
 
+impl From<wire::ConversionError> for RepositorySessionError {
+    fn from(error: wire::ConversionError) -> Self {
+        match error {
+            wire::ConversionError::Limit => Self::DiffLimit,
+            wire::ConversionError::Cancelled => Self::DiffCancelled,
+            wire::ConversionError::Selection => Error::Denied.into(),
+            wire::ConversionError::Invalid => Error::Unavailable.into(),
+        }
+    }
+}
+
 impl fmt::Display for RepositorySessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Session(error) => error.fmt(f),
             Self::Busy => f.write_str("comparison operation already active"),
             Self::Snapshot(error) => error.fmt(f),
+            Self::DiffLimit => f.write_str("computed diff exceeds response limits"),
+            Self::DiffCancelled => f.write_str("computed diff cancelled"),
         }
     }
 }
@@ -194,6 +250,9 @@ impl RepositorySessionManager {
         self.lifecycle.revoke()
     }
 
+    /// Authorization covers completion under the owner lock. A future
+    /// transport must also recheck the active session immediately before
+    /// returning the response and account for already in-flight data.
     pub fn dispatch(
         &self,
         presented: &str,
@@ -208,7 +267,9 @@ impl RepositorySessionManager {
         let (scope, resource) = match request {
             RepositoryRequest::Session => (Scope::SessionRead, None),
             RepositoryRequest::Comparison { comparison_id, .. }
-            | RepositoryRequest::Entry { comparison_id, .. } => {
+            | RepositoryRequest::Entry { comparison_id, .. }
+            | RepositoryRequest::Manifest { comparison_id, .. }
+            | RepositoryRequest::Detail { comparison_id, .. } => {
                 (Scope::DiffRead, Some(comparison_id))
             }
             RepositoryRequest::Refresh { comparison_id, .. } => {
@@ -218,10 +279,27 @@ impl RepositorySessionManager {
         if !self.scopes.contains(&scope) || resource.is_some_and(|id| id != self.comparison_id) {
             return Err(Error::Denied);
         }
-        if let RepositoryRequest::Entry { path, .. } = request {
-            if !valid_snapshot_path(path) {
-                return Err(Error::Denied);
+        let valid = match request {
+            RepositoryRequest::Entry { path, .. } => valid_snapshot_path(path),
+            RepositoryRequest::Manifest {
+                generation,
+                request_id,
+                ..
+            } => wire::valid_generation(generation) && wire::valid_request_id(request_id),
+            RepositoryRequest::Detail {
+                generation,
+                request_id,
+                file_id,
+                ..
+            } => {
+                wire::valid_generation(generation)
+                    && wire::valid_request_id(request_id)
+                    && wire::selection(file_id).is_some()
             }
+            _ => true,
+        };
+        if !valid {
+            return Err(Error::Denied);
         }
         Ok(())
     }
@@ -257,7 +335,21 @@ impl RepositorySessionManager {
         // Keep the owner lock until the outcome has been authorized for delivery.
         // A terminal transition can cancel work and does not wait for this lock.
         let mut state = self.lifecycle.lock()?;
-        self.lifecycle.complete(&mut state, presented, outcome)
+        if matches!(
+            &outcome,
+            Ok(RepositoryResponse::Detail {
+                unavailable: true,
+                ..
+            })
+        ) {
+            // A correlated unavailable result can be delivered while active,
+            // but exhausting a file budget is not successful session activity.
+            self.lifecycle
+                .check_active(&mut state, presented, (self.lifecycle.clock)())?;
+            outcome
+        } else {
+            self.lifecycle.complete(&mut state, presented, outcome)
+        }
     }
 
     fn execute(
@@ -305,6 +397,50 @@ impl RepositorySessionManager {
                     kind: entry.kind(),
                     id: entry.id(),
                     content: entry.content().map(<[u8]>::to_vec),
+                })
+            }
+            RepositoryRequest::Manifest {
+                generation,
+                request_id,
+                ..
+            } => {
+                let snapshot = owner.snapshot(generation)?;
+                let cancelled = &self.lifecycle.cancelled;
+                let mut budget = wire::Budget::new(cancelled);
+                let manifest =
+                    DiffManifest::new(snapshot, cancelled).map_err(wire::ConversionError::from)?;
+                let bytes = wire::manifest_reply(
+                    request_id,
+                    &self.comparison_id,
+                    "Repository comparison",
+                    &manifest,
+                    &mut budget,
+                )?;
+                Ok(RepositoryResponse::Manifest { generation, bytes })
+            }
+            RepositoryRequest::Detail {
+                generation,
+                request_id,
+                file_id,
+                ..
+            } => {
+                let snapshot = owner.snapshot(generation)?;
+                let cancelled = &self.lifecycle.cancelled;
+                let mut budget = wire::Budget::new(cancelled);
+                let manifest =
+                    DiffManifest::new(snapshot, cancelled).map_err(wire::ConversionError::from)?;
+                let reply = wire::detail_reply(
+                    request_id,
+                    &self.comparison_id,
+                    "Repository comparison",
+                    &manifest,
+                    file_id,
+                    &mut budget,
+                )?;
+                Ok(RepositoryResponse::Detail {
+                    generation,
+                    unavailable: reply.unavailable,
+                    bytes: reply.bytes,
                 })
             }
             RepositoryRequest::Refresh { generation, .. } => {

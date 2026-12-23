@@ -448,7 +448,7 @@ impl SessionManager {
 
 mod demo_fixture;
 mod demo_rpc;
-mod demo_wire;
+mod diff_wire;
 pub use demo_rpc::{DemoRpcRequest, DemoWork};
 
 #[cfg(test)]

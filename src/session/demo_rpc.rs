@@ -1,5 +1,5 @@
 //! Versioned synthetic reads. Authority remains in the session manager.
-use super::{Error, Scope, SessionManager, demo_fixture::GENERATION, demo_wire as wire};
+use super::{Error, Scope, SessionManager, demo_fixture::GENERATION, diff_wire as wire};
 use crate::diff::DiffManifest;
 use serde::Deserialize;
 use serde_json::json;
@@ -43,34 +43,17 @@ impl DemoRpcRequest {
     pub fn valid(&self) -> bool {
         let (version, id) = self.envelope();
         version == wire::VERSION
-            && id != 0
-            && id <= 9_007_199_254_740_991
+            && wire::valid_request_id(id)
             && match self {
                 Self::Session { resource, .. } => resource.is_null(),
-                Self::Manifest { generation, .. } => (1..=2_147_483_647).contains(generation),
+                Self::Manifest { generation, .. } => wire::valid_generation(*generation),
                 Self::Detail {
                     generation,
                     file_id,
                     ..
-                } => (1..=2_147_483_647).contains(generation) && selection(file_id).is_some(),
+                } => wire::valid_generation(*generation) && wire::selection(file_id).is_some(),
             }
     }
-}
-
-fn selection(id: &str) -> Option<usize> {
-    let digits = id.strip_prefix('f')?;
-    if digits.is_empty()
-        || digits.len() > 2
-        || digits.starts_with('0')
-        || !digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    digits
-        .parse::<usize>()
-        .ok()?
-        .checked_sub(1)
-        .filter(|n| *n < 64)
 }
 
 /// One reserved, authorized RPC. The nonblocking permit is released on drop,
@@ -163,7 +146,6 @@ impl DemoWork {
     }
 
     fn compute(&self) -> Result<(Vec<u8>, bool), Error> {
-        use wire::ConversionError;
         let cancelled = &self.manager.lifecycle.cancelled;
         let mut budget = wire::Budget::new(cancelled);
         let comparison = self.manager.policy.comparison;
@@ -192,80 +174,29 @@ impl DemoWork {
         let manifest =
             DiffManifest::from_entries(GENERATION, &snapshot.base, &snapshot.target, cancelled)
                 .map_err(|_| Error::Unavailable)?;
-        let generation = manifest.generation();
         match &self.call {
-            DemoRpcRequest::Manifest { .. } => {
-                let files =
-                    wire::manifest(&manifest, &mut budget).map_err(|_| Error::Unavailable)?;
-                // The bounded writer applies the complete response budget.
-                #[derive(serde::Serialize)]
-                struct Result<'a> {
-                    id: &'a str,
-                    text: &'a str,
-                    generation: u64,
-                    files: Vec<wire::File>,
-                }
-                wire::encode(
-                    id,
-                    Result {
-                        id: comparison.as_str(),
-                        text: comparison.synthetic_text(),
-                        generation,
-                        files,
-                    },
-                    &budget,
-                )
-                .map(|bytes| (bytes, true))
-                .map_err(|_| Error::Unavailable)
-            }
-            DemoRpcRequest::Detail { file_id, .. } => {
-                let index = selection(file_id).ok_or(Error::Denied)?;
-                if index >= manifest.changes().len() {
-                    return Err(Error::Denied);
-                }
-                // An unavailable detail may only be returned for a known selection
-                // and a counted limit/deadline. Invalid snapshots and cancellation fail closed.
-                #[derive(serde::Serialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Result<'a> {
-                    id: &'a str,
-                    generation: u64,
-                    file_id: &'a str,
-                    detail: wire::Detail<'a>,
-                }
-                let value = manifest
-                    .detail(index, cancelled)
-                    .map_err(ConversionError::from)
-                    .and_then(|detail| wire::detail(detail, &mut budget))
-                    .and_then(|detail| {
-                        wire::encode(
-                            id,
-                            Result {
-                                id: comparison.as_str(),
-                                generation,
-                                file_id,
-                                detail,
-                            },
-                            &budget,
-                        )
-                    });
-                match value {
-                    Ok(bytes) => Ok((bytes, true)),
-                    Err(ConversionError::Limit) => wire::encode(
-                        id,
-                        Result {
-                            id: comparison.as_str(),
-                            generation,
-                            file_id,
-                            detail: wire::Detail::Unavailable,
-                        },
-                        &wire::Budget::new(cancelled),
-                    )
-                    .map(|bytes| (bytes, false))
-                    .map_err(|_| Error::Unavailable),
-                    Err(_) => Err(Error::Unavailable),
-                }
-            }
+            DemoRpcRequest::Manifest { .. } => wire::manifest_reply(
+                id,
+                comparison.as_str(),
+                comparison.synthetic_text(),
+                &manifest,
+                &mut budget,
+            )
+            .map(|bytes| (bytes, true))
+            .map_err(|_| Error::Unavailable),
+            DemoRpcRequest::Detail { file_id, .. } => wire::detail_reply(
+                id,
+                comparison.as_str(),
+                comparison.synthetic_text(),
+                &manifest,
+                file_id,
+                &mut budget,
+            )
+            .map(|reply| (reply.bytes, !reply.unavailable))
+            .map_err(|error| match error {
+                wire::ConversionError::Selection => Error::Denied,
+                _ => Error::Unavailable,
+            }),
             DemoRpcRequest::Session { .. } => Err(Error::Denied),
         }
     }
