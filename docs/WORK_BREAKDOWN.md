@@ -57,6 +57,7 @@ See [M1 requirements](M1_REQUIREMENTS.md). Work starts with synthetic repository
 | [US-011](stories/US-011.md) | Capture the staged Git index | US-010 | `landed` | Implementer (Codex), Lead review |
 | [US-012](stories/US-012.md) | Capture the bounded working copy | US-011 | `landed` | Implementer (Codex), Lead review |
 | [US-013](stories/US-013.md) | Own stable comparison snapshots and refresh mutable endpoints | US-012 | `landed` | Implementer (Codex), Lead review |
+| [US-014](stories/US-014.md) | Integrate authorized comparison snapshots with the session core | US-013 | `drilled` | Lead assignment pending |
 
 SPIKE-002 was completed by the Lead directly as an investigation. Its [reproduction record](../experiments/git-library/README.md) contains the fixture, exact probes and locked versions. The maintainer selected `gix`. Remaining repository adapter boundaries will be addressed by successive stories. Full M0 browser acceptance remains open.
 
