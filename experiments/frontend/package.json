@@ -1,0 +1,19 @@
+{
+  "name": "between-frontend-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "measure": "node measure.mjs"
+  },
+  "dependencies": {
+    "lit": "3.3.3",
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.2",
+    "playwright": "1.62.1",
+    "typescript": "5.9.3"
+  }
+}

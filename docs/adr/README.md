@@ -21,3 +21,4 @@ Individual decision records will be added as the design and technical investigat
 - [0013 — Comparison snapshot lifecycle](0013-comparison-snapshot-lifecycle.md)
 - [0014 — Repository session authorization](0014-repository-session-authorization.md)
 - [0015 — Bounded diff engine](0015-bounded-diff-engine.md)
+- [0016 — Minimal frontend investigation](0016-frontend-framework-investigation.md)

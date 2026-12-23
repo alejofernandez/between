@@ -45,7 +45,7 @@ Render real changes while preserving the M0 and M1 boundaries.
 
 The [M1 acceptance review](../tests/M1_ACCEPTANCE.md) accepts the internal backend for synthetic M2 development. Start diff computation and the frontend investigation with synthetic data. Review the unresolved repository and browser acceptance conditions before wiring real repository data into the rendering path.
 
-- complete the Preact / vanilla TypeScript / Lit frontend spike;
+- review the completed [Preact / vanilla TypeScript / Lit frontend spike](adr/0016-frontend-framework-investigation.md);
 - select and record the frontend decision;
 - render all repository-controlled values as untrusted text;
 - add bounded parsing, cancellation, and large-diff behavior;

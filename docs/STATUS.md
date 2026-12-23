@@ -49,13 +49,15 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-015](stories/US-015.md) landed at `2b0690e`. Independent worktree and integrated `main` verification passed 162 Rust tests (13 new diff tests) and four Rust check stages. The internal diff engine uses a borrowed generation-bound manifest, unique exact rename inference and bounded line hunks. It preserves raw line endings, modes and non-text metadata. See [ADR 0015](adr/0015-bounded-diff-engine.md). Frontend selection, rendering and wire integration remain open.
 
+[SPIKE-003](stories/SPIKE-003.md) is complete. The Lead directly compared vanilla TypeScript, Preact and Lit with an isolated synthetic fixture. Type checking, repeat builds, all nine ordinary browser check groups and all 162 existing Rust tests passed. [ADR 0016](adr/0016-frontend-framework-investigation.md) recommends vanilla TypeScript and esbuild for the initial viewer.
+
 ## Next steps
 
-1. Define and run the small-frontend investigation for M2 using synthetic diff data, comparing self-contained bundle size, dependencies, maintainability and CSP compatibility. Record the framework decision before implementation.
+1. Confirm the frontend selection. Then define the synthetic viewer story for the bounded diff data contract, safe text representation and rendering limits.
 2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
 
 ## Open technical decisions
 
-The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. The Gitoxide reader supports a bounded metadata, loose-object and packed-object subset. General repository access and production frontend framework selection remain open.
+The dedicated `MessageChannel` candidate and route-specific CSP are implemented. The application tests confirm opaque DOM access denial, credential-free observed DOM/URLs/storage, and revocation when an ordinary iframe reload is detected. The spike recorded navigation-based request and transferable-port limitations, and the wider browser effects remain unverified on the application. The M0 timeout ranges and Rust HTTP transport are documented in [ADR 0004](adr/0004-local-http-transport.md) and the CLI requirements. The Gitoxide reader supports a bounded metadata, loose-object and packed-object subset. General repository access remains open. The frontend investigation is complete, with production selection awaiting maintainer confirmation.
 
 The Lead updates this checkpoint when a significant planning decision changes, a story lands, or a session closes. The repository and committed handbacks are the source of truth if status and Git state disagree.

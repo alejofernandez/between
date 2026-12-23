@@ -19,7 +19,7 @@
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
 | Host-viewer channel | Implemented M0 candidate | Dedicated viewer-created `MessageChannel`; application smoke tests passed. Transferable authority and navigation limitations remain open |
 | Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata, loose and packed SHA-1 object access, committed revision resolution, and committed, index and working-copy captures. See [ADR 0005](adr/0005-git-library-investigation.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md), [ADR 0009](adr/0009-committed-revision-resolution.md), [ADR 0010](adr/0010-committed-tree-capture.md), [ADR 0011](adr/0011-staged-index-capture.md) and [ADR 0012](adr/0012-working-copy-capture.md) |
-| Frontend | Open investigation | Compare Preact, vanilla TypeScript, Lit, and other small maintained options |
+| Frontend | Investigation complete, selection pending | Vanilla TypeScript and esbuild recommended for M2. See [ADR 0016](adr/0016-frontend-framework-investigation.md) |
 | OS sandbox | Future | Deferred until after the initial release |
 | MCP and tunnel access | Future | Separate threat models required |
 
@@ -140,7 +140,7 @@ US-015 computes a borrowed manifest and selected file detail from an immutable s
 
 ## Frontend spike
 
-The viewer needs rendering, navigation, and state management, but no server-side rendering or general web platform. Compare Preact, vanilla TypeScript, Lit, and other small, maintained choices using the same prototype.
+The viewer needs rendering, navigation, and state management. The Lead compared Preact, vanilla TypeScript and Lit using the same synthetic prototype. See [ADR 0016](adr/0016-frontend-framework-investigation.md) for the measurements and recommendation.
 
 Selection criteria, in order, are:
 
@@ -151,9 +151,9 @@ Selection criteria, in order, are:
 5. self-contained distribution; and
 6. bundle size and development ergonomics.
 
-Evaluate compatibility with a future MCP host as part of the prototype without relaxing standalone security requirements.
+The fixture uses a shared typed model independent of framework-specific state. Production adoption requires a host-independent data contract and the existing isolation boundary. MCP hosting remains future work.
 
-AngularJS is not a candidate because it is end-of-life. Preact is a candidate, not a decision.
+Vanilla TypeScript is the Lead recommendation. The maintainer has yet to confirm production selection. AngularJS was excluded because support ended.
 
 ## Future interfaces
 

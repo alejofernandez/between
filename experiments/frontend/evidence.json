@@ -1,0 +1,1084 @@
+{
+  "platform": "macOS 26.7.3 arm64",
+  "packages": {
+    "lit": "3.3.3",
+    "preact": "11.3.0",
+    "esbuild": "0.27.2",
+    "playwright": "1.62.1",
+    "typescript": "5.9.3"
+  },
+  "build": {
+    "css": {
+      "raw": 1822,
+      "gzip": 780,
+      "brotli": 631
+    },
+    "candidates": {
+      "vanilla": {
+        "js": {
+          "raw": 2205,
+          "gzip": 1106,
+          "brotli": 990
+        },
+        "runtimePackages": {},
+        "sourceNonblankLines": 66
+      },
+      "preact": {
+        "js": {
+          "raw": 15208,
+          "gzip": 6426,
+          "brotli": 5847
+        },
+        "runtimePackages": {
+          "preact": 13188
+        },
+        "sourceNonblankLines": 49
+      },
+      "lit": {
+        "js": {
+          "raw": 20097,
+          "gzip": 7679,
+          "brotli": 6999
+        },
+        "runtimePackages": {
+          "@lit/reactive-element": 6868,
+          "lit-html": 9104,
+          "lit-element": 742
+        },
+        "sourceNonblankLines": 49
+      }
+    }
+  },
+  "browser": {
+    "node": "v26.4.0",
+    "viewport": [
+      1280,
+      720
+    ],
+    "browsers": {
+      "chromium": {
+        "version": "151.0.7922.34",
+        "candidates": {
+          "vanilla": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 6.0999999940395355,
+                  "framesMs": 56.30000001192093
+                },
+                {
+                  "domMs": 6.100000023841858,
+                  "framesMs": 60.80000001192093
+                },
+                {
+                  "domMs": 6.5999999940395355,
+                  "framesMs": 60.19999998807907
+                },
+                {
+                  "domMs": 6.5,
+                  "framesMs": 61.099999994039536
+                },
+                {
+                  "domMs": 6.699999988079071,
+                  "framesMs": 59.599999994039536
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 8.200000017881393,
+                  "framesMs": 31.200000017881393
+                },
+                {
+                  "domMs": 8.299999982118607,
+                  "framesMs": 31.099999994039536
+                },
+                {
+                  "domMs": 8.800000011920929,
+                  "framesMs": 32.19999998807907
+                },
+                {
+                  "domMs": 9.400000005960464,
+                  "framesMs": 32.400000005960464
+                },
+                {
+                  "domMs": 8.400000005960464,
+                  "framesMs": 31.69999998807907
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 8.300000011920929,
+                  "framesMs": 50.599999994039536
+                },
+                {
+                  "domMs": 8,
+                  "framesMs": 50.599999994039536
+                },
+                {
+                  "domMs": 7.9000000059604645,
+                  "framesMs": 50.900000005960464
+                },
+                {
+                  "domMs": 7.4000000059604645,
+                  "framesMs": 51
+                },
+                {
+                  "domMs": 7.5,
+                  "framesMs": 50.19999998807907
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 4,
+                  "framesMs": 13.400000005960464
+                },
+                {
+                  "domMs": 4.200000017881393,
+                  "framesMs": 9.100000023841858
+                },
+                {
+                  "domMs": 4.0999999940395355,
+                  "framesMs": 11.5
+                },
+                {
+                  "domMs": 4.200000017881393,
+                  "framesMs": 7.5
+                },
+                {
+                  "domMs": 4,
+                  "framesMs": 8.5
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 6.5,
+                "frames": 60.2
+              },
+              "hideContext": {
+                "dom": 8.4,
+                "frames": 31.7
+              },
+              "showContext": {
+                "dom": 7.9,
+                "frames": 50.6
+              },
+              "selectSmall": {
+                "dom": 4.1,
+                "frames": 9.1
+              }
+            }
+          },
+          "preact": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 18.899999976158142,
+                  "framesMs": 63.39999997615814
+                },
+                {
+                  "domMs": 17.5,
+                  "framesMs": 61.400000005960464
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 76.5
+                },
+                {
+                  "domMs": 17.299999982118607,
+                  "framesMs": 62.29999998211861
+                },
+                {
+                  "domMs": 17.299999982118607,
+                  "framesMs": 82.5
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 13,
+                  "framesMs": 19.19999998807907
+                },
+                {
+                  "domMs": 13.199999988079071,
+                  "framesMs": 19.69999998807907
+                },
+                {
+                  "domMs": 15.200000017881393,
+                  "framesMs": 22.700000017881393
+                },
+                {
+                  "domMs": 13.900000005960464,
+                  "framesMs": 19.900000005960464
+                },
+                {
+                  "domMs": 12.699999988079071,
+                  "framesMs": 18.399999976158142
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 19.099999994039536,
+                  "framesMs": 50.5
+                },
+                {
+                  "domMs": 19.900000005960464,
+                  "framesMs": 49.29999998211861
+                },
+                {
+                  "domMs": 18.80000001192093,
+                  "framesMs": 47
+                },
+                {
+                  "domMs": 20.19999998807907,
+                  "framesMs": 53.099999994039536
+                },
+                {
+                  "domMs": 18.5,
+                  "framesMs": 49.5
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 9.400000005960464,
+                  "framesMs": 10.300000011920929
+                },
+                {
+                  "domMs": 8,
+                  "framesMs": 13.199999988079071
+                },
+                {
+                  "domMs": 7.799999982118607,
+                  "framesMs": 8.5
+                },
+                {
+                  "domMs": 8.299999982118607,
+                  "framesMs": 12.199999988079071
+                },
+                {
+                  "domMs": 8.099999994039536,
+                  "framesMs": 13
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 17.5,
+                "frames": 63.4
+              },
+              "hideContext": {
+                "dom": 13.2,
+                "frames": 19.7
+              },
+              "showContext": {
+                "dom": 19.1,
+                "frames": 49.5
+              },
+              "selectSmall": {
+                "dom": 8.1,
+                "frames": 12.2
+              }
+            }
+          },
+          "lit": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 13.700000017881393,
+                  "framesMs": 68
+                },
+                {
+                  "domMs": 14.599999994039536,
+                  "framesMs": 61.30000001192093
+                },
+                {
+                  "domMs": 14.300000011920929,
+                  "framesMs": 61.70000001788139
+                },
+                {
+                  "domMs": 16.700000017881393,
+                  "framesMs": 71.09999999403954
+                },
+                {
+                  "domMs": 18.599999994039536,
+                  "framesMs": 70.40000000596046
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 8.599999994039536,
+                  "framesMs": 16.400000005960464
+                },
+                {
+                  "domMs": 9.699999988079071,
+                  "framesMs": 16.599999994039536
+                },
+                {
+                  "domMs": 8.5,
+                  "framesMs": 14.900000005960464
+                },
+                {
+                  "domMs": 13.899999976158142,
+                  "framesMs": 22.899999976158142
+                },
+                {
+                  "domMs": 12.800000011920929,
+                  "framesMs": 19.400000005960464
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 8.799999982118607,
+                  "framesMs": 36.5
+                },
+                {
+                  "domMs": 10.5,
+                  "framesMs": 42
+                },
+                {
+                  "domMs": 11.800000011920929,
+                  "framesMs": 43.70000001788139
+                },
+                {
+                  "domMs": 13.5,
+                  "framesMs": 43.599999994039536
+                },
+                {
+                  "domMs": 14.900000005960464,
+                  "framesMs": 54.5
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 11.599999994039536,
+                  "framesMs": 12.5
+                },
+                {
+                  "domMs": 17.100000023841858,
+                  "framesMs": 18.200000017881393
+                },
+                {
+                  "domMs": 14.800000011920929,
+                  "framesMs": 15.700000017881393
+                },
+                {
+                  "domMs": 17.899999976158142,
+                  "framesMs": 19.399999976158142
+                },
+                {
+                  "domMs": 21.599999994039536,
+                  "framesMs": 23.099999994039536
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 14.6,
+                "frames": 68
+              },
+              "hideContext": {
+                "dom": 9.7,
+                "frames": 16.6
+              },
+              "showContext": {
+                "dom": 11.8,
+                "frames": 43.6
+              },
+              "selectSmall": {
+                "dom": 17.1,
+                "frames": 18.2
+              }
+            }
+          }
+        }
+      },
+      "firefox": {
+        "version": "153.0",
+        "candidates": {
+          "vanilla": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 13,
+                  "framesMs": 83
+                },
+                {
+                  "domMs": 12,
+                  "framesMs": 85
+                },
+                {
+                  "domMs": 15,
+                  "framesMs": 86
+                },
+                {
+                  "domMs": 13,
+                  "framesMs": 83
+                },
+                {
+                  "domMs": 12,
+                  "framesMs": 81
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 13,
+                  "framesMs": 49
+                },
+                {
+                  "domMs": 13,
+                  "framesMs": 47
+                },
+                {
+                  "domMs": 13,
+                  "framesMs": 48
+                },
+                {
+                  "domMs": 13,
+                  "framesMs": 47
+                },
+                {
+                  "domMs": 14,
+                  "framesMs": 47
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 15,
+                  "framesMs": 84
+                },
+                {
+                  "domMs": 17,
+                  "framesMs": 85
+                },
+                {
+                  "domMs": 15,
+                  "framesMs": 83
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 89
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 87
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 7,
+                  "framesMs": 12
+                },
+                {
+                  "domMs": 6,
+                  "framesMs": 8
+                },
+                {
+                  "domMs": 7,
+                  "framesMs": 11
+                },
+                {
+                  "domMs": 6,
+                  "framesMs": 13
+                },
+                {
+                  "domMs": 7,
+                  "framesMs": 11
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 13,
+                "frames": 83
+              },
+              "hideContext": {
+                "dom": 13,
+                "frames": 47
+              },
+              "showContext": {
+                "dom": 16,
+                "frames": 85
+              },
+              "selectSmall": {
+                "dom": 7,
+                "frames": 11
+              }
+            }
+          },
+          "preact": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 21,
+                  "framesMs": 92
+                },
+                {
+                  "domMs": 21,
+                  "framesMs": 95
+                },
+                {
+                  "domMs": 24,
+                  "framesMs": 97
+                },
+                {
+                  "domMs": 26,
+                  "framesMs": 103
+                },
+                {
+                  "domMs": 19,
+                  "framesMs": 94
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 31,
+                  "framesMs": 46
+                },
+                {
+                  "domMs": 31,
+                  "framesMs": 46
+                },
+                {
+                  "domMs": 33,
+                  "framesMs": 48
+                },
+                {
+                  "domMs": 32,
+                  "framesMs": 48
+                },
+                {
+                  "domMs": 35,
+                  "framesMs": 49
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 26,
+                  "framesMs": 82
+                },
+                {
+                  "domMs": 27,
+                  "framesMs": 86
+                },
+                {
+                  "domMs": 33,
+                  "framesMs": 93
+                },
+                {
+                  "domMs": 27,
+                  "framesMs": 86
+                },
+                {
+                  "domMs": 23,
+                  "framesMs": 81
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 13,
+                  "framesMs": 19
+                },
+                {
+                  "domMs": 14,
+                  "framesMs": 21
+                },
+                {
+                  "domMs": 13,
+                  "framesMs": 17
+                },
+                {
+                  "domMs": 13,
+                  "framesMs": 20
+                },
+                {
+                  "domMs": 13,
+                  "framesMs": 14
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 21,
+                "frames": 95
+              },
+              "hideContext": {
+                "dom": 32,
+                "frames": 48
+              },
+              "showContext": {
+                "dom": 27,
+                "frames": 86
+              },
+              "selectSmall": {
+                "dom": 13,
+                "frames": 19
+              }
+            }
+          },
+          "lit": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 21,
+                  "framesMs": 98
+                },
+                {
+                  "domMs": 22,
+                  "framesMs": 102
+                },
+                {
+                  "domMs": 24,
+                  "framesMs": 102
+                },
+                {
+                  "domMs": 38,
+                  "framesMs": 122
+                },
+                {
+                  "domMs": 27,
+                  "framesMs": 109
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 21,
+                  "framesMs": 36
+                },
+                {
+                  "domMs": 24,
+                  "framesMs": 37
+                },
+                {
+                  "domMs": 24,
+                  "framesMs": 37
+                },
+                {
+                  "domMs": 25,
+                  "framesMs": 38
+                },
+                {
+                  "domMs": 29,
+                  "framesMs": 46
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 17,
+                  "framesMs": 80
+                },
+                {
+                  "domMs": 20,
+                  "framesMs": 86
+                },
+                {
+                  "domMs": 19,
+                  "framesMs": 81
+                },
+                {
+                  "domMs": 19,
+                  "framesMs": 86
+                },
+                {
+                  "domMs": 23,
+                  "framesMs": 91
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 21,
+                  "framesMs": 24
+                },
+                {
+                  "domMs": 21,
+                  "framesMs": 26
+                },
+                {
+                  "domMs": 22,
+                  "framesMs": 22
+                },
+                {
+                  "domMs": 22,
+                  "framesMs": 26
+                },
+                {
+                  "domMs": 22,
+                  "framesMs": 23
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 24,
+                "frames": 102
+              },
+              "hideContext": {
+                "dom": 24,
+                "frames": 37
+              },
+              "showContext": {
+                "dom": 19,
+                "frames": 86
+              },
+              "selectSmall": {
+                "dom": 22,
+                "frames": 24
+              }
+            }
+          }
+        }
+      },
+      "webkit": {
+        "version": "26.5",
+        "candidates": {
+          "vanilla": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 12,
+                  "framesMs": 115
+                },
+                {
+                  "domMs": 11,
+                  "framesMs": 118
+                },
+                {
+                  "domMs": 11,
+                  "framesMs": 113
+                },
+                {
+                  "domMs": 10,
+                  "framesMs": 111
+                },
+                {
+                  "domMs": 11,
+                  "framesMs": 113
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 17,
+                  "framesMs": 81
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 76
+                },
+                {
+                  "domMs": 17,
+                  "framesMs": 69
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 71
+                },
+                {
+                  "domMs": 17,
+                  "framesMs": 69
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 17,
+                  "framesMs": 119
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 119
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 119
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 118
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 121
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 11,
+                  "framesMs": 31
+                },
+                {
+                  "domMs": 11,
+                  "framesMs": 28
+                },
+                {
+                  "domMs": 11,
+                  "framesMs": 34
+                },
+                {
+                  "domMs": 12,
+                  "framesMs": 26
+                },
+                {
+                  "domMs": 11,
+                  "framesMs": 16
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 11,
+                "frames": 113
+              },
+              "hideContext": {
+                "dom": 17,
+                "frames": 71
+              },
+              "showContext": {
+                "dom": 16,
+                "frames": 119
+              },
+              "selectSmall": {
+                "dom": 11,
+                "frames": 28
+              }
+            }
+          },
+          "preact": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 18,
+                  "framesMs": 127
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 117
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 117
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 120
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 125
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 19,
+                  "framesMs": 25
+                },
+                {
+                  "domMs": 20,
+                  "framesMs": 27
+                },
+                {
+                  "domMs": 20,
+                  "framesMs": 32
+                },
+                {
+                  "domMs": 20,
+                  "framesMs": 28
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 25
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 18,
+                  "framesMs": 75
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 74
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 75
+                },
+                {
+                  "domMs": 19,
+                  "framesMs": 77
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 81
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 18,
+                  "framesMs": 32
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 24
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 21
+                },
+                {
+                  "domMs": 19,
+                  "framesMs": 23
+                },
+                {
+                  "domMs": 19,
+                  "framesMs": 31
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 18,
+                "frames": 120
+              },
+              "hideContext": {
+                "dom": 20,
+                "frames": 27
+              },
+              "showContext": {
+                "dom": 18,
+                "frames": 75
+              },
+              "selectSmall": {
+                "dom": 18,
+                "frames": 24
+              }
+            }
+          },
+          "lit": {
+            "checks": "passed",
+            "trials": 5,
+            "samples": {
+              "selectLarge": [
+                {
+                  "domMs": 21,
+                  "framesMs": 138
+                },
+                {
+                  "domMs": 19,
+                  "framesMs": 126
+                },
+                {
+                  "domMs": 20,
+                  "framesMs": 126
+                },
+                {
+                  "domMs": 20,
+                  "framesMs": 132
+                },
+                {
+                  "domMs": 22,
+                  "framesMs": 132
+                }
+              ],
+              "hideContext": [
+                {
+                  "domMs": 15,
+                  "framesMs": 28
+                },
+                {
+                  "domMs": 16,
+                  "framesMs": 32
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 27
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 28
+                },
+                {
+                  "domMs": 22,
+                  "framesMs": 26
+                }
+              ],
+              "showContext": [
+                {
+                  "domMs": 12,
+                  "framesMs": 73
+                },
+                {
+                  "domMs": 13,
+                  "framesMs": 73
+                },
+                {
+                  "domMs": 24,
+                  "framesMs": 97
+                },
+                {
+                  "domMs": 15,
+                  "framesMs": 76
+                },
+                {
+                  "domMs": 18,
+                  "framesMs": 77
+                }
+              ],
+              "selectSmall": [
+                {
+                  "domMs": 245,
+                  "framesMs": 248
+                },
+                {
+                  "domMs": 233,
+                  "framesMs": 235
+                },
+                {
+                  "domMs": 242,
+                  "framesMs": 259
+                },
+                {
+                  "domMs": 235,
+                  "framesMs": 238
+                },
+                {
+                  "domMs": 239,
+                  "framesMs": 241
+                }
+              ]
+            },
+            "medianMs": {
+              "selectLarge": {
+                "dom": 20,
+                "frames": 132
+              },
+              "hideContext": {
+                "dom": 18,
+                "frames": 28
+              },
+              "showContext": {
+                "dom": 15,
+                "frames": 76
+              },
+              "selectSmall": {
+                "dom": 239,
+                "frames": 241
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
