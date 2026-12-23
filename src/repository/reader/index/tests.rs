@@ -12,11 +12,7 @@ fn checksum(mut bytes: Vec<u8>) -> Vec<u8> {
 
 type FixtureEntry<'a> = (u32, ObjectId, &'a [u8], u16, Option<u16>);
 
-pub(in crate::repository::reader) fn index(
-    version: u32,
-    entries: &[FixtureEntry<'_>],
-    extensions: &[u8],
-) -> Vec<u8> {
+pub(crate) fn index(version: u32, entries: &[FixtureEntry<'_>], extensions: &[u8]) -> Vec<u8> {
     let mut data = b"DIRC".to_vec();
     data.extend_from_slice(&version.to_be_bytes());
     data.extend_from_slice(&(entries.len() as u32).to_be_bytes());

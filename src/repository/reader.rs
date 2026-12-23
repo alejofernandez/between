@@ -484,8 +484,15 @@ pub use snapshot::{
     ComparisonSnapshot, SnapshotComparison, SnapshotEndpoint, SnapshotError, SnapshotOwner,
     SnapshotSide,
 };
+pub(crate) use tree::valid_snapshot_path;
 pub use tree::{CapturedEntry, CapturedEntryKind, CommittedSnapshot};
 pub use work::{WorkComparisonEndpoint, WorkComparisonSnapshot};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod session_fixtures {
+    pub(crate) use super::index::tests::index;
+    pub(crate) use super::tests::{Repo, commit, write_ref};
+}

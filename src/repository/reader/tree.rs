@@ -126,16 +126,29 @@ impl TreeBudget {
     }
 
     pub(super) fn index_path(&mut self, path: &[u8]) -> Result<(), ReaderError> {
-        if path.len() > MAX_PATH {
-            return Err(ReaderError::LimitExceeded);
-        }
-        let mut depth = 0;
-        for name in path.split(|&byte| byte == b'/') {
-            validate_component(name, ReaderError::InvalidIndex)?;
-            depth += 1;
-        }
+        let depth = checked_path_depth(path)?;
         self.charge_path(path.len(), depth)
     }
+}
+
+fn checked_path_depth(path: &[u8]) -> Result<usize, ReaderError> {
+    if path.len() > MAX_PATH {
+        return Err(ReaderError::LimitExceeded);
+    }
+    let mut depth = 0;
+    for name in path.split(|&byte| byte == b'/') {
+        validate_component(name, ReaderError::InvalidIndex)?;
+        depth += 1;
+    }
+    if depth > MAX_DEPTH {
+        return Err(ReaderError::LimitExceeded);
+    }
+    Ok(depth)
+}
+
+/// The same raw logical path bounds used for captured repository entries.
+pub(crate) fn valid_snapshot_path(path: &[u8]) -> bool {
+    checked_path_depth(path).is_ok()
 }
 
 fn validate_component(name: &[u8], invalid: ReaderError) -> Result<(), ReaderError> {

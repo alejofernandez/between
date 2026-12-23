@@ -378,6 +378,7 @@ fn rpc_result(result: SessionResponse) -> Value {
                 .map(|scope| match scope {
                     Scope::SessionRead => "session:read",
                     Scope::DiffRead => "diff:read",
+                    Scope::DiffRefresh => "diff:refresh",
                 })
                 .collect::<Vec<_>>();
             json!({"comparison": comparison.as_str(), "scopes": scopes})

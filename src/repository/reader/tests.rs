@@ -5,19 +5,19 @@ use std::{fs, io::Write, os::unix::fs::symlink, path::PathBuf};
 
 const CONFIG: &[u8] = b"[core]\nrepositoryformatversion = 0\nbare = false\n";
 
-pub(super) struct Repo {
+pub(crate) struct Repo {
     root: Fixture,
-    pub(super) git: PathBuf,
+    pub(crate) git: PathBuf,
 }
 impl Repo {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = Fixture::new();
         let git = root.0.join(".git");
         fs::create_dir_all(git.join("objects")).unwrap();
         fs::write(git.join("config"), CONFIG).unwrap();
         Self { root, git }
     }
-    pub(super) fn open(&self) -> Result<RepositoryReader, ReaderError> {
+    pub(crate) fn open(&self) -> Result<RepositoryReader, ReaderError> {
         let layout = RepositoryLayout::authorize(RepositoryGrants {
             worktree: &self.root.0,
             git_dir: None,
@@ -26,7 +26,7 @@ impl Repo {
         .unwrap();
         RepositoryReader::new(layout)
     }
-    pub(super) fn loose_path(&self, id: ObjectId) -> PathBuf {
+    pub(crate) fn loose_path(&self, id: ObjectId) -> PathBuf {
         let id = id.to_string();
         self.git.join("objects").join(&id[..2]).join(&id[2..])
     }
@@ -36,7 +36,7 @@ impl Repo {
         fs::write(&path, compressed).unwrap();
         path
     }
-    pub(super) fn write_object(&self, kind: Kind, body: &[u8]) -> ObjectId {
+    pub(crate) fn write_object(&self, kind: Kind, body: &[u8]) -> ObjectId {
         let id = gix_object::compute_hash(HashKind::Sha1, kind, body).unwrap();
         let mut bytes = gix_object::encode::loose_header(kind, body.len() as u64).to_vec();
         bytes.extend_from_slice(body);
@@ -429,7 +429,7 @@ fn resolves_diverging_commits_with_both_modes() {
     assert_eq!(comparison.target.commit, right);
 }
 
-pub(super) fn commit(
+pub(crate) fn commit(
     repo: &Repo,
     tree: ObjectId,
     parents: &[ObjectId],
@@ -443,7 +443,7 @@ pub(super) fn commit(
     body.push_str(&format!("author Fixture <fixture@example.invalid> {time} +0000\ncommitter Fixture <fixture@example.invalid> {time} +0000\n\n{message}\n"));
     repo.write_object(Kind::Commit, body.as_bytes())
 }
-pub(super) fn write_ref(repo: &Repo, path: &str, body: &[u8]) {
+pub(crate) fn write_ref(repo: &Repo, path: &str, body: &[u8]) {
     let path = repo.git.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, body).unwrap();

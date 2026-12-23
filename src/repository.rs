@@ -83,6 +83,8 @@ mod tests;
 #[cfg(unix)]
 mod reader;
 #[cfg(unix)]
+pub(crate) use reader::valid_snapshot_path;
+#[cfg(unix)]
 pub use reader::{
     CapturedEntry, CapturedEntryKind, CommittedComparison, CommittedEndpoint, CommittedSnapshot,
     ComparisonMode, ComparisonSnapshot, GitObject, IndexComparisonEndpoint,
@@ -90,3 +92,6 @@ pub use reader::{
     SnapshotEndpoint, SnapshotError, SnapshotOwner, SnapshotSide, WorkComparisonEndpoint,
     WorkComparisonSnapshot,
 };
+
+#[cfg(all(test, unix))]
+pub(crate) use reader::session_fixtures;

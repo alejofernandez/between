@@ -1,6 +1,9 @@
 //! One invocation's in-memory authority. Transport code must use the dispatcher.
 use std::fmt;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{
+    Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
@@ -38,6 +41,7 @@ impl TimeLimits {
 pub enum Scope {
     SessionRead,
     DiffRead,
+    DiffRefresh,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,13 +166,7 @@ impl fmt::Debug for Credential {
 
 impl Credential {
     pub fn to_hex(&self) -> String {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut text = String::with_capacity(CREDENTIAL_BYTES * 2);
-        for byte in self.0 {
-            text.push(char::from(HEX[usize::from(byte >> 4)]));
-            text.push(char::from(HEX[usize::from(byte & 15)]));
-        }
-        text
+        encode_hex(&self.0)
     }
 
     fn matches(&self, text: &str) -> bool {
@@ -219,30 +217,36 @@ impl State {
     }
 }
 
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        text.push(char::from(HEX[usize::from(byte >> 4)]));
+        text.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    text
+}
+
 type RandomSource = dyn Fn() -> Result<[u8; CREDENTIAL_BYTES], Error> + Send + Sync;
 
-/// State transitions and protected reads happen while holding the same lock.
-/// A poisoned lock denies subsequent requests.
-pub struct SessionManager {
-    policy: Policy,
+fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| Error::CredentialUnavailable)?;
+    Ok(bytes)
+}
+
+/// The ticket and active-session lifecycle shared by both session managers.
+/// The cancellation flag is monotonic for this invocation.
+struct Lifecycle {
     limits: TimeLimits,
     state: Mutex<State>,
     clock: Box<dyn Fn() -> Instant + Send + Sync>,
     random: Box<RandomSource>,
+    cancelled: AtomicBool,
 }
 
-impl SessionManager {
-    pub fn create(policy: Policy, limits: TimeLimits) -> Result<(Self, Credential), Error> {
-        Self::create_with(policy, limits, Instant::now, || {
-            let mut bytes = [0; CREDENTIAL_BYTES];
-            getrandom::fill(&mut bytes).map_err(|_| Error::CredentialUnavailable)?;
-            Ok(bytes)
-        })
-    }
-
-    // Private seams allow deterministic clock and entropy-failure tests.
+impl Lifecycle {
     fn create_with(
-        policy: Policy,
         limits: TimeLimits,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
         random: impl Fn() -> Result<[u8; CREDENTIAL_BYTES], Error> + Send + Sync + 'static,
@@ -256,7 +260,6 @@ impl SessionManager {
             .ok_or(Error::InvalidDuration)?;
         Ok((
             Self {
-                policy,
                 limits,
                 state: Mutex::new(State::Pending {
                     ticket: Credential(bytes),
@@ -264,18 +267,34 @@ impl SessionManager {
                 }),
                 clock: Box::new(clock),
                 random: Box::new(random),
+                cancelled: AtomicBool::new(false),
             },
             Credential(bytes),
         ))
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>, Error> {
-        self.state.lock().map_err(|_| Error::Unavailable)
+        self.state.lock().map_err(|_| {
+            self.cancelled.store(true, Ordering::Release);
+            Error::Unavailable
+        })
     }
 
-    pub fn redeem(&self, presented: &str) -> Result<Credential, Error> {
+    fn expire(&self, state: &mut State, now: Instant) {
+        state.expire(now);
+        if matches!(state, State::Terminal(_)) {
+            self.cancelled.store(true, Ordering::Release);
+        }
+    }
+
+    fn terminate(&self, state: &mut State, reason: EndReason) {
+        *state = State::Terminal(reason);
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn redeem(&self, presented: &str) -> Result<Credential, Error> {
         let mut state = self.lock()?;
-        state.expire((self.clock)());
+        self.expire(&mut state, (self.clock)());
         let State::Pending { ticket, .. } = &*state else {
             return Err(Error::Denied);
         };
@@ -285,12 +304,12 @@ impl SessionManager {
         let bytes = match (self.random)() {
             Ok(bytes) if !bool::from(ticket.0.ct_eq(&bytes)) => bytes,
             _ => {
-                *state = State::Terminal(EndReason::CredentialFailure);
+                self.terminate(&mut state, EndReason::CredentialFailure);
                 return Err(Error::CredentialUnavailable);
             }
         };
         let now = (self.clock)();
-        state.expire(now);
+        self.expire(&mut state, now);
         if !matches!(*state, State::Pending { .. }) {
             return Err(Error::Denied);
         }
@@ -298,7 +317,7 @@ impl SessionManager {
             now.checked_add(self.limits.absolute),
             now.checked_add(self.limits.idle),
         ) else {
-            *state = State::Terminal(EndReason::InvalidDeadline);
+            self.terminate(&mut state, EndReason::InvalidDeadline);
             return Err(Error::InvalidDuration);
         };
         *state = State::Active {
@@ -309,6 +328,89 @@ impl SessionManager {
         Ok(Credential(bytes))
     }
 
+    fn check_active(&self, state: &mut State, presented: &str, now: Instant) -> Result<(), Error> {
+        self.expire(state, now);
+        match state {
+            State::Active { token, .. } if token.matches(presented) => Ok(()),
+            _ => Err(Error::Denied),
+        }
+    }
+
+    fn authenticate(&self, presented: &str) -> Result<MutexGuard<'_, State>, Error> {
+        let mut state = self.lock()?;
+        self.check_active(&mut state, presented, (self.clock)())?;
+        Ok(state)
+    }
+
+    /// Check the session again, including failed operations, before delivering
+    /// their outcomes. Only a successful operation renews the idle deadline.
+    fn complete<T, E: From<Error>>(
+        &self,
+        state: &mut State,
+        presented: &str,
+        outcome: Result<T, E>,
+    ) -> Result<T, E> {
+        let now = (self.clock)();
+        self.check_active(state, presented, now)?;
+        let response = outcome?;
+        let State::Active { idle, .. } = state else {
+            return Err(Error::Denied.into());
+        };
+        let Some(deadline) = now.checked_add(self.limits.idle) else {
+            self.terminate(state, EndReason::InvalidDeadline);
+            return Err(Error::InvalidDuration.into());
+        };
+        *idle = deadline;
+        Ok(response)
+    }
+
+    fn poll(&self) -> Result<Option<EndReason>, Error> {
+        let mut state = self.lock()?;
+        self.expire(&mut state, (self.clock)());
+        match *state {
+            State::Terminal(reason) => Ok(Some(reason)),
+            _ => Ok(None),
+        }
+    }
+
+    fn revoke(&self) -> Result<EndReason, Error> {
+        let mut state = self.lock()?;
+        self.expire(&mut state, (self.clock)());
+        if let State::Terminal(reason) = *state {
+            return Ok(reason);
+        }
+        self.terminate(&mut state, EndReason::Revoked);
+        Ok(EndReason::Revoked)
+    }
+}
+
+/// The M0 synthetic manager keeps protected reads and lifecycle transitions
+/// under the same lock.
+pub struct SessionManager {
+    policy: Policy,
+    lifecycle: Lifecycle,
+}
+
+impl SessionManager {
+    pub fn create(policy: Policy, limits: TimeLimits) -> Result<(Self, Credential), Error> {
+        Self::create_with(policy, limits, Instant::now, random_bytes)
+    }
+
+    // Private seams allow deterministic clock and entropy-failure tests.
+    fn create_with(
+        policy: Policy,
+        limits: TimeLimits,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+        random: impl Fn() -> Result<[u8; CREDENTIAL_BYTES], Error> + Send + Sync + 'static,
+    ) -> Result<(Self, Credential), Error> {
+        let (lifecycle, ticket) = Lifecycle::create_with(limits, clock, random)?;
+        Ok((Self { policy, lifecycle }, ticket))
+    }
+
+    pub fn redeem(&self, presented: &str) -> Result<Credential, Error> {
+        self.lifecycle.redeem(presented)
+    }
+
     /// Validate the presented credential, operation and resource before returning
     /// synthetic data. Only a successful protected operation renews inactivity.
     pub fn dispatch(
@@ -317,49 +419,28 @@ impl SessionManager {
         operation: &str,
         resource: Option<&str>,
     ) -> Result<Response, Error> {
-        let mut state = self.lock()?;
-        state.expire((self.clock)());
-        let State::Active { token, .. } = &*state else {
-            return Err(Error::Denied);
-        };
-        if !token.matches(presented) {
-            return Err(Error::Denied);
-        }
+        let mut state = self.lifecycle.authenticate(presented)?;
         let response = self.policy.authorize(operation, resource)?;
-        let now = (self.clock)();
-        state.expire(now);
-        let State::Active { idle, .. } = &mut *state else {
-            return Err(Error::Denied);
-        };
-        let Some(deadline) = now.checked_add(self.limits.idle) else {
-            *state = State::Terminal(EndReason::InvalidDeadline);
-            return Err(Error::InvalidDuration);
-        };
-        *idle = deadline;
-        Ok(response)
+        self.lifecycle.complete(&mut state, presented, Ok(response))
     }
 
     /// Observe termination without renewing the idle deadline.
     pub fn poll(&self) -> Result<Option<EndReason>, Error> {
-        let mut state = self.lock()?;
-        state.expire((self.clock)());
-        match *state {
-            State::Terminal(reason) => Ok(Some(reason)),
-            _ => Ok(None),
-        }
+        self.lifecycle.poll()
     }
 
     pub fn revoke(&self) -> Result<EndReason, Error> {
-        let mut state = self.lock()?;
-        state.expire((self.clock)());
-        if let State::Terminal(reason) = *state {
-            return Ok(reason);
-        }
-        *state = State::Terminal(EndReason::Revoked);
-        Ok(EndReason::Revoked)
+        self.lifecycle.revoke()
     }
 }
 
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;
+
+#[cfg(unix)]
+mod repository_session;
+#[cfg(unix)]
+pub use repository_session::{
+    RepositoryRequest, RepositoryResponse, RepositorySessionError, RepositorySessionManager,
+};
