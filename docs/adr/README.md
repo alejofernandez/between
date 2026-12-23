@@ -24,3 +24,4 @@ Individual decision records will be added as the design and technical investigat
 - [0016 — Minimal frontend investigation](0016-frontend-framework-investigation.md)
 - [0017 — Synthetic diff viewer](0017-synthetic-diff-viewer.md)
 - [0018 — Computed synthetic diff contract](0018-computed-synthetic-diff-contract.md)
+- [0019 — Repository session diff dispatch](0019-repository-session-diff-dispatch.md)

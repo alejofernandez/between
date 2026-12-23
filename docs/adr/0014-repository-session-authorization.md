@@ -1,6 +1,6 @@
 # 0014 — Repository session authorization
 
-Status: implemented and locally verified with synthetic repositories. Real repository CLI, transport and viewer integration remain pending.
+Status: implemented and locally verified with synthetic repositories. [ADR 0019](0019-repository-session-diff-dispatch.md) extends the dispatcher with generation-bound manifest and selected-detail reads. Real repository CLI, transport and viewer integration remain pending.
 
 ## Decision
 

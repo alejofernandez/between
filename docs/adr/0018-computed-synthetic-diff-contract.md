@@ -1,6 +1,6 @@
 # 0018 — Computed synthetic diff contract
 
-Status: implemented for `--demo`. The repository-backed manager remains internal. Real-data browser acceptance is open.
+Status: implemented for `--demo`. [ADR 0019](0019-repository-session-diff-dispatch.md) reuses the bounded conversion in the internal repository-backed dispatcher. Real-data browser acceptance is open.
 
 ## Decision
 

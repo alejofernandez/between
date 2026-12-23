@@ -55,9 +55,11 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-017](stories/US-017.md) landed at `eb5d883`. The synthetic demo runs the actual bounded diff computation and serves an authorized manifest and selected detail through RPC v2. Independent worktree and integrated `main` verification passed 167 Rust tests, four Rust stages, ten frontend and eleven host unit tests, exact asset rebuild and 27 ordinary browser check groups. Four inspected local visual states matched across the worktree and integrated build. The Cargo lockfile and 98-package macOS graph remain unchanged. See [ADR 0018](adr/0018-computed-synthetic-diff-contract.md).
 
+[US-018](stories/US-018.md) landed at `a8c8095`. The internal repository-session dispatcher computes generation-bound manifests and selected details with shared bounded RPC v2 conversion and lifecycle checks. Independent worktree and integrated `main` validation passed 177 Rust tests, four Rust stages, ten frontend and eleven host unit checks, exact asset rebuild and 27 ordinary browser check groups. Four repeatable visual states matched US-017 exactly. The Cargo lockfile and 98-package macOS graph remained unchanged. See [ADR 0019](adr/0019-repository-session-diff-dispatch.md).
+
 ## Next steps
 
-1. Implement [US-018](stories/US-018.md), the repository-session dispatcher integration for bounded manifest and selected detail operations, using synthetic repository fixtures.
+1. Define the repository-backed transport adapter using disposable synthetic repository fixtures, including admission, blocking work, generation correlation, response delivery checks and real comparison-ID validation. Keep actual repository launch gated on acceptance. Establish a reproducible versioned visual baseline harness in a focused follow-up.
 2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
 
 ## Open technical decisions
