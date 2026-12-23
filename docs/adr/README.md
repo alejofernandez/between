@@ -17,3 +17,4 @@ Individual decision records will be added as the design and technical investigat
 - [0009 — Committed revision resolution](0009-committed-revision-resolution.md)
 - [0010 — Committed tree capture](0010-committed-tree-capture.md)
 - [0011 — Staged index capture](0011-staged-index-capture.md)
+- [0012 — Working-copy capture](0012-working-copy-capture.md)

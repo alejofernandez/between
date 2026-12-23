@@ -100,11 +100,13 @@ Agreed examples using mode inference:
 
 `WORK` includes untracked files that Git does not ignore by default. Display them as additions where appropriate. Git-ignored untracked files are excluded. Tracked files remain included even if a later ignore rule matches their paths. Apply existing resource boundaries and limits to every eligible file.
 
+The internal working-copy reader supports repository-local ignore sources and direct comparisons with `WORK`. It does not inherit ambient global ignore files. Their explicit authorization and final CLI behavior remain open. See [ADR 0012](adr/0012-working-copy-capture.md).
+
 Index and working-tree comparisons read mutable data. The initial release captures a stable comparison snapshot at launch. The viewer offers an explicit refresh action that creates a new snapshot of the same authorized `INDEX` or `WORK` endpoints. There is no automatic refresh. Resolved Git commits, comparison mode, repository, and worktree remain fixed. A browser page reload is different from the viewer's comparison refresh action.
 
 Each displayed snapshot must provide consistent diff and context data. The Git spike must investigate how to capture bounded snapshots safely when files change during collection. Handling an already unmerged index remains open. Conflict detection between branches is future work. Comparisons must never perform a merge or modify the index or working tree.
 
-The internal staged index reader supports full SHA-1 index v2/v3 and direct comparisons with a committed revision. It reports unmerged entries and unsupported index features as errors until their handling is defined. See [ADR 0011](adr/0011-staged-index-capture.md). Working-copy snapshots, CLI integration and refresh remain pending.
+The internal staged index reader supports full SHA-1 index v2/v3 and direct comparisons with a committed revision. It reports unmerged entries and unsupported index features as errors until their handling is defined. See [ADR 0011](adr/0011-staged-index-capture.md). Internal working-copy captures are also implemented. CLI integration and refresh remain pending.
 
 Proposed behavior: a single positional argument replaces the base revision and retains `HEAD` as the target. An unavailable revision, including a missing `main` branch, produces a clear error before session creation. Repository discovery from a subdirectory, revision syntax (including any Git-style range shorthand), and handling multiple merge bases still need a decision.
 
