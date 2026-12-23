@@ -32,6 +32,10 @@ const HOST_HTML: &str = include_str!("web/host.html");
 const VIEWER_HTML: &str = include_str!("web/viewer.html");
 const HOST_SCRIPT: &str = include_str!("web/host.js");
 const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
+const STYLESHEET: &str = include_str!("web/style.css");
+const DEMO_FILES: &str = include_str!("web/demo-files.json");
+const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+const _: () = assert!(DEMO_FILES.len() <= MAX_RESPONSE_BYTES);
 const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 type Reply = Response<Full<Bytes>>;
@@ -250,7 +254,7 @@ impl Server {
             return error(StatusCode::PAYLOAD_TOO_LARGE);
         }
         match (request.method(), request.uri().path()) {
-            (&Method::GET, path @ ("/" | "/viewer" | "/host.js" | "/viewer.js")) => {
+            (&Method::GET, path @ ("/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css")) => {
                 if !request.body().is_end_stream() {
                     return error(StatusCode::BAD_REQUEST);
                 }
@@ -259,7 +263,13 @@ impl Server {
             (&Method::POST, "/api/session/redeem" | "/api/rpc") => self.post(request).await,
             (
                 _,
-                "/" | "/viewer" | "/host.js" | "/viewer.js" | "/api/session/redeem" | "/api/rpc",
+                "/"
+                | "/viewer"
+                | "/host.js"
+                | "/viewer.js"
+                | "/style.css"
+                | "/api/session/redeem"
+                | "/api/rpc",
             ) => error(StatusCode::METHOD_NOT_ALLOWED),
             _ => error(StatusCode::NOT_FOUND),
         }
@@ -272,18 +282,19 @@ impl Server {
                 HOST_HTML,
                 "text/html; charset=utf-8",
                 Some(format!(
-                    "{CSP_BASE}; script-src {origin}/host.js; connect-src {origin}/api/session/redeem {origin}/api/rpc; frame-src {origin}/viewer; frame-ancestors 'none'"
+                    "{CSP_BASE}; script-src {origin}/host.js; style-src {origin}/style.css; connect-src {origin}/api/session/redeem {origin}/api/rpc; frame-src {origin}/viewer; frame-ancestors 'none'"
                 )),
             ),
             "/viewer" => (
                 VIEWER_HTML,
                 "text/html; charset=utf-8",
                 Some(format!(
-                    "{CSP_BASE}; script-src {origin}/viewer.js; frame-ancestors {origin}"
+                    "{CSP_BASE}; script-src {origin}/viewer.js; style-src {origin}/style.css; frame-ancestors {origin}"
                 )),
             ),
             "/host.js" => (HOST_SCRIPT, "text/javascript; charset=utf-8", None),
             "/viewer.js" => (VIEWER_SCRIPT, "text/javascript; charset=utf-8", None),
+            "/style.css" => (STYLESHEET, "text/css; charset=utf-8", None),
             _ => return error(StatusCode::NOT_FOUND),
         };
         let mut reply = response(
@@ -358,7 +369,10 @@ impl Server {
             .sessions
             .dispatch(&token, &call.op, call.resource.as_deref())
         {
-            Ok(result) => json_reply(&json!({"v": 1, "id": call.id, "result": rpc_result(result)})),
+            Ok(result) => match rpc_result(result) {
+                Ok(result) => json_reply(&json!({"v": 1, "id": call.id, "result": result})),
+                Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR),
+            },
             Err(_) => error(StatusCode::FORBIDDEN),
         }
     }
@@ -370,7 +384,7 @@ fn single_header(headers: &hyper::HeaderMap, name: HeaderName) -> Option<&str> {
     values.next().is_none().then_some(first)
 }
 
-fn rpc_result(result: SessionResponse) -> Value {
+fn rpc_result(result: SessionResponse) -> Result<Value, serde_json::Error> {
     match result {
         SessionResponse::Session { comparison, scopes } => {
             let scopes = scopes
@@ -381,9 +395,16 @@ fn rpc_result(result: SessionResponse) -> Value {
                     Scope::DiffRefresh => "diff:refresh",
                 })
                 .collect::<Vec<_>>();
-            json!({"comparison": comparison.as_str(), "scopes": scopes})
+            Ok(json!({"comparison": comparison.as_str(), "scopes": scopes}))
         }
-        SessionResponse::Comparison { id, text } => json!({"id": id.as_str(), "text": text}),
+        SessionResponse::Comparison { id, text } => {
+            // Fixed demo data is selected only after the dispatcher grants this read.
+            let files: Value = match id {
+                ComparisonId::DemoA => serde_json::from_str(DEMO_FILES)?,
+                ComparisonId::DemoB => json!([]),
+            };
+            Ok(json!({"id": id.as_str(), "text": text, "generation": 1, "files": files}))
+        }
     }
 }
 
@@ -403,8 +424,10 @@ fn response(status: StatusCode, content_type: &'static str, body: Bytes) -> Repl
 
 fn json_reply(value: &impl Serialize) -> Reply {
     match serde_json::to_vec(value) {
-        Ok(body) => response(StatusCode::OK, "application/json", Bytes::from(body)),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR),
+        Ok(body) if body.len() <= MAX_RESPONSE_BYTES => {
+            response(StatusCode::OK, "application/json", Bytes::from(body))
+        }
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 

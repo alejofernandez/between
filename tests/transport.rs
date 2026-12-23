@@ -281,6 +281,20 @@ fn static_viewer_routes_and_policies() {
     let viewer = demo.roundtrip("GET", "/viewer", &headers, "");
     status(&viewer, 200);
     assert!(viewer.contains("<script src=\"/viewer.js\" defer></script>"));
+    assert!(viewer.contains("<link rel=\"stylesheet\" href=\"/style.css\">"));
+    assert!(viewer.contains(&format!("style-src http://{}/style.css", demo.authority)));
+    assert!(host.contains(&format!("style-src http://{}/style.css", demo.authority)));
+    let css = demo.roundtrip("GET", "/style.css", &headers, "");
+    status(&css, 200);
+    assert!(
+        css.to_ascii_lowercase()
+            .contains("content-type: text/css; charset=utf-8")
+    );
+    status(&demo.roundtrip("POST", "/style.css", &headers, ""), 405);
+    status(
+        &demo.roundtrip("GET", "/style.css?unexpected", &headers, ""),
+        400,
+    );
     assert!(viewer.contains(&format!("script-src http://{}/viewer.js", demo.authority)));
     assert!(viewer.contains(&format!("frame-ancestors http://{}", demo.authority)));
     assert!(!viewer.contains("connect-src"));
@@ -343,6 +357,15 @@ fn synthetic_session_and_rpc() {
     );
     status(&reply, 200);
     assert!(reply.contains("Synthetic comparison A"));
+    let (_, body) = reply.split_once("\r\n\r\n").unwrap();
+    let response: serde_json::Value = serde_json::from_str(body).unwrap();
+    let result = &response["result"];
+    assert_eq!(result["generation"], 1);
+    assert!(
+        result["files"]
+            .as_array()
+            .is_some_and(|files| files.len() >= 8)
+    );
     assert!(!reply.contains(&token));
     let metadata = demo.roundtrip(
         "POST",

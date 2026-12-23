@@ -2,9 +2,28 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { mkdir, writeFile } from "node:fs/promises";
 import { chromium, firefox, webkit } from "playwright";
 
 const executable = fileURLToPath(new URL("../../target/debug/between", import.meta.url));
+const visual = process.argv.includes("--visual");
+const visualDirectory = new URL("../../test-results/us-016/", import.meta.url);
+
+async function capture(page, name) {
+  await page.evaluate(() => document.fonts.ready);
+  const child = page.frames().find(frame => frame !== page.mainFrame());
+  if (child) await child.evaluate(() => document.fonts.ready);
+  const options = { animations: "disabled", caret: "hide" };
+  const first = await page.screenshot(options);
+  const second = await page.screenshot(options);
+  await mkdir(visualDirectory, { recursive: true });
+  await writeFile(new URL(`${name}.png`, visualDirectory), first);
+  if (!first.equals(second)) {
+    await writeFile(new URL(`${name}-repeat.png`, visualDirectory), second);
+    throw new Error("visual capture differs on immediate repeat");
+  }
+  console.log(`  PASS repeatable visual capture ${name}`);
+}
 
 function check(condition, name) {
   if (!condition) throw new Error(name);
@@ -59,7 +78,7 @@ async function startDemo(options = []) {
 }
 
 async function context(browser, callback) {
-  const isolated = await browser.newContext();
+  const isolated = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
   try {
     const page = await isolated.newPage();
     page.setDefaultTimeout(8000);
@@ -84,7 +103,45 @@ async function ready(page, launch) {
   check(await frame.locator("#diff").textContent() === "Synthetic comparison A: added greeting", "synthetic text");
   const child = page.frames().find(candidate => candidate !== page.mainFrame());
   check(child && await child.evaluate(() => self.origin === "null"), "opaque origin");
+  check(await frame.locator(".workspace").evaluate(node => getComputedStyle(node).display === "grid"), "embedded viewer stylesheet applied");
   return frame;
+}
+
+async function inspectDetails(frame, captureLink) {
+  check(await frame.locator(".file-button").count() === 10, "changed files visible");
+  check(await frame.locator("#selected-path").textContent() === "src/greeting.ts", "first file selected");
+  check(await frame.locator(".hunk").count() === 2, "multiple hunks visible");
+  check(await frame.locator(".diff-row.deletion .old-number").first().textContent() === "3", "old line number");
+  check(await frame.locator(".diff-row.addition .new-number").first().textContent() === "3", "new line number");
+  check((await frame.locator(".diff-row.addition .line-text").first().textContent()).includes('<em>literal markup</em> & "quotes"'), "literal markup row");
+  check(await frame.locator(".line-text em").count() === 0, "no parsed markup");
+  check(await frame.locator(".line-ending").filter({ hasText: "CRLF" }).count() === 2, "CRLF distinction");
+  check(await frame.locator(".line-ending").filter({ hasText: "No newline" }).count() === 2, "missing newline distinction");
+  const added = frame.locator('[data-file-id="f2"]');
+  await added.press("Enter");
+  check(await added.getAttribute("aria-pressed") === "true", "keyboard selection");
+  check((await frame.locator("#selected-path").textContent()).includes('<b>literal</b>'), "literal file path");
+  check((await frame.locator("#selected-path").textContent()).includes("\\xff"), "invalid path byte escaped");
+  check(await frame.locator("#selected-path b").count() === 0, "path remains text");
+  check((await frame.locator(".line-text").first().textContent()).includes("\\u{202e}"), "bidi control escaped");
+  await frame.locator('[data-file-id="f3"]').click();
+  check(await frame.locator(".diff-row.deletion").count() === 1, "deleted file detail");
+  await frame.locator('[data-file-id="f4"]').click();
+  check((await frame.locator(".metadata").textContent()).includes("docs/intro.md"), "rename old path");
+  check((await frame.locator(".metadata").textContent()).includes("docs/overview.md"), "rename new path");
+  await frame.locator('[data-file-id="f6"]').click();
+  check((await frame.locator(".metadata").textContent()).includes("100755"), "mode change");
+  await frame.locator('[data-file-id="f7"]').click();
+  check((await frame.locator(".reference-values").textContent()).includes("fixtures/new\\xff"), "link target bytes as text");
+  await captureLink?.();
+  await frame.locator('[data-file-id="f8"]').click();
+  check((await frame.locator(".reference-values").textContent()).includes("2".repeat(40)), "gitlink ID");
+  await frame.locator('[data-file-id="f9"]').click();
+  check((await frame.locator(".metadata").textContent()).includes("120000"), "type change mode");
+  await frame.locator('[data-file-id="f10"]').click();
+  check(await frame.locator(".notice h3").textContent() === "Diff unavailable", "unavailable file state");
+  await frame.locator('[data-file-id="f5"]').click();
+  check(await frame.locator(".notice h3").textContent() === "Binary file", "binary file state");
 }
 
 async function main() {
@@ -117,7 +174,14 @@ async function main() {
             operations.push({ path, fromHost: request.frame() === page.mainFrame() });
           }
         });
-        await ready(page, demo.launch);
+        const diagnostics = [];
+        page.on("pageerror", () => diagnostics.push("pageerror"));
+        page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) diagnostics.push("CSP"); });
+        const frame = await ready(page, demo.launch);
+        if (visual && name === "chromium") await capture(page, "text-diff");
+        await inspectDetails(frame, visual && name === "chromium" ? () => capture(page, "link-detail") : undefined);
+        if (visual && name === "chromium") await capture(page, "binary-detail");
+        check(diagnostics.length === 0, "no page errors or CSP diagnostics");
         check(operations.length === 3 && operations.every(item => item.fromHost), "host-only requests");
         check(operations[0].path === "/api/session/redeem" &&
           operations.slice(1).every(item => item.path === "/api/rpc"), "operation order");
@@ -176,10 +240,13 @@ async function main() {
 
         stage = "repeated authorized read";
         check(operations.length === 2 && operations.every(Boolean), "initial RPCs from host");
+        await frame.locator('[data-file-id="f5"]').click();
         await frame.locator("#read").click();
         await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
         check(operations.length === 4 && operations.every(Boolean), "repeated RPCs from host");
         check(await frame.locator("#diff").textContent() === "Synthetic comparison A: added greeting", "repeated synthetic text");
+        check(await frame.locator('[data-file-id="f5"]').getAttribute("aria-pressed") === "true", "same-generation selection preserved");
+        check(await frame.locator(".notice h3").textContent() === "Binary file", "same-generation detail preserved");
         console.log("  PASS " + stage);
 
         stage = "ordinary iframe reload revokes viewer";
@@ -215,6 +282,8 @@ async function main() {
         await frame.locator("#read").click({ noWaitAfter: true });
         await page.locator("#status").filter({ hasText: "Backend unavailable" }).waitFor();
         check(await page.locator("iframe").count() === 0, "backend loss revokes viewer");
+        check(!(await page.locator("body").textContent()).includes("src/greeting.ts"), "obsolete data cleared");
+        if (visual && name === "chromium") await capture(page, "backend-unavailable");
       });
       console.log("  PASS " + stage);
     } catch {

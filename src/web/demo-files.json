@@ -1,0 +1,245 @@
+[
+  {
+    "id": "f1",
+    "change": "modified",
+    "oldPath": "7372632f6772656574696e672e7473",
+    "newPath": "7372632f6772656574696e672e7473",
+    "oldMode": "100644",
+    "newMode": "100644",
+    "detail": {
+      "kind": "text",
+      "hunks": [
+        {
+          "oldStart": 1,
+          "oldCount": 5,
+          "newStart": 1,
+          "newCount": 6,
+          "rows": [
+            {
+              "kind": "context",
+              "old": 1,
+              "new": 1,
+              "text": "export function greet(name: string) {",
+              "ending": "lf"
+            },
+            {
+              "kind": "context",
+              "old": 2,
+              "new": 2,
+              "text": "  const prefix = \"Hello\";",
+              "ending": "lf"
+            },
+            {
+              "kind": "deletion",
+              "old": 3,
+              "new": null,
+              "text": "  return prefix + name;",
+              "ending": "crlf"
+            },
+            {
+              "kind": "addition",
+              "old": null,
+              "new": 3,
+              "text": "  const message = `<em>literal markup</em> & \"quotes\"`;",
+              "ending": "crlf"
+            },
+            {
+              "kind": "addition",
+              "old": null,
+              "new": 4,
+              "text": "  return `${prefix}, ${name}!`;",
+              "ending": "lf"
+            },
+            {
+              "kind": "context",
+              "old": 4,
+              "new": 5,
+              "text": "}",
+              "ending": "lf"
+            },
+            {
+              "kind": "context",
+              "old": 5,
+              "new": 6,
+              "text": "",
+              "ending": "lf"
+            }
+          ]
+        },
+        {
+          "oldStart": 12,
+          "oldCount": 2,
+          "newStart": 13,
+          "newCount": 2,
+          "rows": [
+            {
+              "kind": "context",
+              "old": 12,
+              "new": 13,
+              "text": "// Display example",
+              "ending": "lf"
+            },
+            {
+              "kind": "deletion",
+              "old": 13,
+              "new": null,
+              "text": "console.log(greet(\"world\"));",
+              "ending": "none"
+            },
+            {
+              "kind": "addition",
+              "old": null,
+              "new": 14,
+              "text": "console.log(greet(\"Between\"));",
+              "ending": "none"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "f2",
+    "change": "added",
+    "oldPath": null,
+    "newPath": "7372632f3c623e6c69746572616c3c2f623e262271756f746573222dff2e7473",
+    "oldMode": null,
+    "newMode": "100644",
+    "detail": {
+      "kind": "text",
+      "hunks": [
+        {
+          "oldStart": 0,
+          "oldCount": 0,
+          "newStart": 1,
+          "newCount": 2,
+          "rows": [
+            {
+              "kind": "addition",
+              "old": null,
+              "new": 1,
+              "text": "// tab\t and bidi \u202e control",
+              "ending": "lf"
+            },
+            {
+              "kind": "addition",
+              "old": null,
+              "new": 2,
+              "text": "export const example = \"new\";",
+              "ending": "none"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "f3",
+    "change": "deleted",
+    "oldPath": "7372632f6c65676163792e7473",
+    "newPath": null,
+    "oldMode": "100644",
+    "newMode": null,
+    "detail": {
+      "kind": "text",
+      "hunks": [
+        {
+          "oldStart": 1,
+          "oldCount": 1,
+          "newStart": 0,
+          "newCount": 0,
+          "rows": [
+            {
+              "kind": "deletion",
+              "old": 1,
+              "new": null,
+              "text": "export const legacy = true;",
+              "ending": "lf"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "f4",
+    "change": "renamed",
+    "oldPath": "646f63732f696e74726f2e6d64",
+    "newPath": "646f63732f6f766572766965772e6d64",
+    "oldMode": "100644",
+    "newMode": "100644",
+    "detail": {
+      "kind": "metadata"
+    }
+  },
+  {
+    "id": "f5",
+    "change": "modified",
+    "oldPath": "6173736574732f69636f6e2e62696e",
+    "newPath": "6173736574732f69636f6e2e62696e",
+    "oldMode": "100644",
+    "newMode": "100644",
+    "detail": {
+      "kind": "binary"
+    }
+  },
+  {
+    "id": "f6",
+    "change": "mode-changed",
+    "oldPath": "736372697074732f636865636b2e7368",
+    "newPath": "736372697074732f636865636b2e7368",
+    "oldMode": "100644",
+    "newMode": "100755",
+    "detail": {
+      "kind": "metadata"
+    }
+  },
+  {
+    "id": "f7",
+    "change": "modified",
+    "oldPath": "63757272656e74",
+    "newPath": "63757272656e74",
+    "oldMode": "120000",
+    "newMode": "120000",
+    "detail": {
+      "kind": "symlink",
+      "old": "66697874757265732f6f6c64",
+      "new": "66697874757265732f6e6577ff"
+    }
+  },
+  {
+    "id": "f8",
+    "change": "modified",
+    "oldPath": "76656e646f722f6578616d706c65",
+    "newPath": "76656e646f722f6578616d706c65",
+    "oldMode": "160000",
+    "newMode": "160000",
+    "detail": {
+      "kind": "gitlink",
+      "old": "1111111111111111111111111111111111111111",
+      "new": "2222222222222222222222222222222222222222"
+    }
+  },
+  {
+    "id": "f9",
+    "change": "type-changed",
+    "oldPath": "636f6e666967",
+    "newPath": "636f6e666967",
+    "oldMode": "100644",
+    "newMode": "120000",
+    "detail": {
+      "kind": "metadata"
+    }
+  },
+  {
+    "id": "f10",
+    "change": "modified",
+    "oldPath": "67656e6572617465642f6c617267652e747874",
+    "newPath": "67656e6572617465642f6c617267652e747874",
+    "oldMode": "100644",
+    "newMode": "100644",
+    "detail": {
+      "kind": "unavailable"
+    }
+  }
+]
