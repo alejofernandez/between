@@ -33,7 +33,7 @@ M0 starts with unit, integration, and real-browser security tests. Run the agree
 
 ## Visual regression testing
 
-Establish a small visual regression harness with the first stable viewer UI. Framework and tooling selection remain part of the frontend investigation. Authprint's approach informs this design, without making its framework or component environment a requirement for Between.
+Establish a small visual regression harness with the first stable viewer UI. Preact is selected. Establish the initial visual harness as the synthetic viewer stabilizes. Authprint's approach informs this design, without making its framework or component environment a requirement for Between.
 
 The harness should:
 

@@ -1,6 +1,6 @@
 # 0016 — Minimal frontend investigation
 
-Status: investigation complete. Lead recommendation is vanilla TypeScript for the initial M2 viewer, pending maintainer confirmation before production adoption.
+Status: agreed. The maintainer selected Preact with TypeScript and esbuild for M2.
 
 ## Context
 
@@ -28,13 +28,15 @@ Median time in milliseconds to observe the expected DOM after selecting the 4,09
 
 Vanilla had the shortest observed DOM update in these actions. Preact and Lit often reached two animation frames sooner when toggling context, particularly in WebKit. Lit also showed a 239 ms median DOM update when returning to the small file in WebKit. The timings are synthetic observations from five trials per action. [Full measurements and samples](../../experiments/frontend/evidence.json).
 
-## Recommendation
+## Decision
 
-Use vanilla TypeScript with esbuild for M2. It has zero runtime package dependencies, the smallest emitted bundle, and direct control over how text enters the DOM. The fixture uses `createElement` and `textContent` and limits event handling to ordinary DOM events. The bundle is about one seventh of Preact's size. TypeScript and esbuild remain development dependencies.
+Use Preact with TypeScript and esbuild for M2. After reviewing the initial vanilla TypeScript recommendation, the maintainer highlighted the future cost of implementing interactive features such as line comments. Preact provides component composition, hooks, and keyed rendering for stateful interactions, including file navigation, expanded sections and future inline discussion. The additional 5,320 gzip bytes in the fixture are acceptable for this benefit. Inline comments remain a future feature.
 
-Preact (MIT) offers concise component composition, hooks and keyed rendering with a single emitted runtime package. Lit (BSD-3-Clause) offers reactive custom elements and declarative templates with three emitted packages. Both successfully rendered the fixture with the tested CSP. Their internal markup APIs increase the code to review. Preact contains support for `dangerouslySetInnerHTML`; Lit parses static template markup internally. The prototypes use text expressions and avoid dynamic markup APIs. The bundle review found no direct `eval` or `new Function` calls. This limited review is insufficient for a general dependency security assessment. [Preact documentation](https://preactjs.com/guide/), [Lit template expressions](https://lit.dev/docs/templates/expressions/).
+Vanilla TypeScript had zero runtime packages and the smallest bundle. Its prototype rebuilt detail rows on each selection or context change. Maintaining selection, focus and UI state as interactions grow would require more application-owned DOM update logic. Lit also supports reactive components, with a larger measured bundle and three emitted runtime packages.
 
-Vanilla requires explicit state updates and DOM ownership. The prototype rebuilds the detail rows on each selection or context change. Keep rendering and state transitions small and review their performance as navigation, highlighting and larger diffs arrive. Revisit Preact if measured complexity or update cost justifies it.
+Preact (MIT) has one emitted runtime package. Lit (BSD-3-Clause) uses static template markup internally, and Preact contains support for `dangerouslySetInnerHTML`. Use only text expressions for untrusted values and fixed styles and attributes. The bundle review found no direct `eval` or `new Function` calls. This limited review is insufficient for a general dependency security assessment. [Preact documentation](https://preactjs.com/guide/), [Lit template expressions](https://lit.dev/docs/templates/expressions/).
+
+Keep the typed diff model, validation and host-mediated protocol independent of Preact. Measure rendering costs as the viewer grows, and keep the runtime dependency footprint small.
 
 ## Production adoption conditions
 

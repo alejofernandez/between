@@ -1,6 +1,6 @@
 # Minimal frontend experiment
 
-[SPIKE-003](../../docs/stories/SPIKE-003.md) compares vanilla TypeScript, Preact 11.3.0 and Lit 3.3.3 for the standalone Between viewer. The fixture is independent of the Rust application and contains only synthetic data. See [ADR 0016](../../docs/adr/0016-frontend-framework-investigation.md) for the recommendation.
+[SPIKE-003](../../docs/stories/SPIKE-003.md) compares vanilla TypeScript, Preact 11.3.0 and Lit 3.3.3 for the standalone Between viewer. The fixture is independent of the Rust application and contains only synthetic data. See [ADR 0016](../../docs/adr/0016-frontend-framework-investigation.md) for the decision and rationale.
 
 ## Reproduce
 

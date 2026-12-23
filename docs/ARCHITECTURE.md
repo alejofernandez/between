@@ -19,7 +19,7 @@
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
 | Host-viewer channel | Implemented M0 candidate | Dedicated viewer-created `MessageChannel`; application smoke tests passed. Transferable authority and navigation limitations remain open |
 | Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata, loose and packed SHA-1 object access, committed revision resolution, and committed, index and working-copy captures. See [ADR 0005](adr/0005-git-library-investigation.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md), [ADR 0009](adr/0009-committed-revision-resolution.md), [ADR 0010](adr/0010-committed-tree-capture.md), [ADR 0011](adr/0011-staged-index-capture.md) and [ADR 0012](adr/0012-working-copy-capture.md) |
-| Frontend | Investigation complete, selection pending | Vanilla TypeScript and esbuild recommended for M2. See [ADR 0016](adr/0016-frontend-framework-investigation.md) |
+| Frontend | Selected | Preact, TypeScript and esbuild. See [ADR 0016](adr/0016-frontend-framework-investigation.md) |
 | OS sandbox | Future | Deferred until after the initial release |
 | MCP and tunnel access | Future | Separate threat models required |
 
@@ -153,7 +153,7 @@ Selection criteria, in order, are:
 
 The fixture uses a shared typed model independent of framework-specific state. Production adoption requires a host-independent data contract and the existing isolation boundary. MCP hosting remains future work.
 
-Vanilla TypeScript is the Lead recommendation. The maintainer has yet to confirm production selection. AngularJS was excluded because support ended.
+The maintainer selected Preact with TypeScript and esbuild for its component and state model. The increased measured bundle size is acceptable given future interactions. AngularJS was excluded because support ended.
 
 ## Future interfaces
 
