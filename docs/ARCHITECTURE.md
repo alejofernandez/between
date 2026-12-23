@@ -14,7 +14,7 @@
 | Authorization | Agreed | Immutable operation scopes and resource constraints |
 | Comparison modes | Agreed | Merge-base for two Git revisions, direct for index or working-copy endpoints, explicit override |
 | Comparison targets | Agreed | Committed revisions, index, and working tree |
-| Mutable comparisons | Agreed | Stable snapshot with manual refresh within the session's immutable resource scope |
+| Mutable comparisons | Agreed, internal owner implemented | Stable snapshot with manual refresh and generation-scoped reads. Session integration remains pending. See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md) |
 | UI boundary | Agreed | Sandboxed opaque-origin iframe with strict CSP |
 | Viewer integration | Agreed direction | Shared viewer and host-mediated communication protocol |
 | Host-viewer channel | Implemented M0 candidate | Dedicated viewer-created `MessageChannel`; application smoke tests passed. Transferable authority and navigation limitations remain open |
@@ -114,7 +114,9 @@ US-010 traverses the pinned effective base and target trees and captures ordered
 
 US-011 captures the selected worktree's full index v2/v3 and its staged object bytes. It verifies the captured index checksum and entry structure, with explicit errors for unsupported features. The index capture shares the same leaf representation and comparison limits as committed trees, and supports direct comparison with a committed revision in either direction. See [ADR 0011](adr/0011-staged-index-capture.md).
 
-US-012 captures the working copy from the authorized directory descriptor. It uses a single validated index for tracked-path classification and optional staged capture, and verifies filesystem identities and stamps around reads. It uses conservative nested-repository checks, local ignore matching, aggregate limits and an operation deadline. Direct comparisons with `INDEX` or a committed revision are available internally. Refresh and session integration remain pending. See [ADR 0012](adr/0012-working-copy-capture.md) for limitations.
+US-012 captures the working copy from the authorized directory descriptor. It uses a single validated index for tracked-path classification and optional staged capture, and verifies filesystem identities and stamps around reads. It uses conservative nested-repository checks, local ignore matching, aggregate limits and an operation deadline. Direct comparisons with `INDEX` or a committed revision are available internally. See [ADR 0012](adr/0012-working-copy-capture.md) for limitations.
+
+US-013 introduces an internal snapshot owner that retains the authorized reader and original resolved endpoints. Manual recapture replaces only mutable sides after the complete candidate succeeds. An owner-local generation identifies the current captured bytes for consistent reads. Backend authentication, scope and resource constraints must still be enforced by the session dispatcher. See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md).
 
 Display submodules as commit references and repository-content symlinks as link target text. Do not dereference these symlinks, including links inside the authorized worktree. Recursive submodule access remains a future capability.
 
@@ -128,7 +130,7 @@ Compare:
 - **`gix`**: a Rust-native implementation with a different feature and security profile; and
 - **Git CLI**: high compatibility, but process execution and inherited configuration create a larger control problem.
 
-The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. The maintainer selected `gix` for M1. The initial Gitoxide component reader supports bounded loose and packed SHA-1 objects with same-pack delta reconstruction, committed revision resolution, committed tree and staged index capture, and working-copy capture, tested on synthetic data. Mutable snapshot refresh and integration with session resource constraints remain pending.
+The [Git library investigation](adr/0005-git-library-investigation.md) compared these candidates using synthetic fixtures and source review. The maintainer selected `gix` for M1. The initial Gitoxide component reader supports bounded loose and packed SHA-1 objects with same-pack delta reconstruction, committed revision resolution, committed tree and staged index capture, and working-copy capture, tested on synthetic data. The internal snapshot owner supports bounded mutable refresh. Integration with session resource constraints remains pending.
 
 ## Frontend spike
 

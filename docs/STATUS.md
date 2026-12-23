@@ -40,10 +40,12 @@ M1 — Safe repository access, starting with synthetic repository tests. [M0 sec
 
 [US-012](stories/US-012.md) landed at `ab5df81`. Independent worktree and integrated `main` verification passed 120 Rust tests (12 new WORK tests) and four Rust check stages. The internal reader captures tracked entries and untracked entries permitted by repository-local ignore rules, supports direct comparisons with `WORK`, and checks a shared operation deadline. Global ignore handling, full platform containment and performance remain open. No real data is exposed to the viewer.
 
+[US-013](stories/US-013.md) landed at `14e6c89`. Independent worktree and integrated `main` verification passed 132 Rust tests (12 new snapshot tests) and four Rust check stages. An internal snapshot owner retains the original reader and pinned endpoints, provides generation-scoped reads, and replaces mutable sides only after complete successful recapture. Session integration remains open.
+
 ## Next steps
 
 1. Review the remaining browser navigation and transferable-port risks with the maintainer. Record the mitigation or accepted residual limitation before exposing real repository data in the viewer. The actual system browser opener remains a manual verification item.
-2. Define immutable comparison snapshot ownership and bounded manual recapture for `INDEX` and `WORK`, including failure preservation and pinned committed endpoints. Session integration follows.
+2. Define integration of the snapshot owner with the session core and immutable resource policy. Verify authentication, scope and generation checks with synthetic data before exposing real repository data through the viewer.
 
 ## Open technical decisions
 

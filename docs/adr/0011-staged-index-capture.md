@@ -16,7 +16,7 @@ Reuse the committed snapshot leaf representation. Read verified file and symboli
 
 Limit the index to 8 MiB, 32768 declared entries and 1024 extension records. Reuse the comparison budgets and component limits in [ADR 0010](0010-committed-tree-capture.md) across the index and committed tree. Check cancellation between capture, hashing chunks, parsing, object reads and completion. Validate the full index structure before reading its entries' objects. Return complete owned data or an error.
 
-The captured index checksum detects inconsistent bytes. US-012 strengthens the shared metadata reader with post-read stamp, length and name-binding checks. A detected index replacement during capture now fails explicitly and requires a retry. Atomicity during arbitrary in-place writes and atomic capture across the index and refs remain unverified. Returned staged entry bytes remain stable after capture. Refresh is a subsequent story. See [ADR 0012](0012-working-copy-capture.md).
+The captured index checksum detects inconsistent bytes. US-012 strengthens the shared metadata reader with post-read stamp, length and name-binding checks. A detected index replacement during capture now fails explicitly and requires a retry. Atomicity during arbitrary in-place writes and atomic capture across the index and refs remain unverified. Returned staged entry bytes remain stable after capture. The internal snapshot owner in US-013 supports manual recapture. See [ADR 0012](0012-working-copy-capture.md) and [ADR 0013](0013-comparison-snapshot-lifecycle.md).
 
 ## Verification and limitations
 

@@ -54,6 +54,8 @@ In M0, the backend authorizes only the selected synthetic comparison. In M1, it 
 
 For `INDEX` and `WORK` endpoints, the authorization policy fixes the endpoint type and repository or worktree scope. `WORK` includes tracked and non-ignored untracked files within that scope. Ignored untracked files are excluded. The initial comparison is captured as a stable snapshot. A manual viewer refresh requests a new snapshot within the same policy. Eligible files that have changed or appeared within the authorized `WORK` scope may be included after normal validation. A refresh cannot widen permissions or re-resolve pinned Git revisions. Selecting a working tree as a comparison target does not authorize sibling worktrees or other metadata locations.
 
+US-013 implements the internal snapshot owner and generation checks. The dispatcher must authorize both the session operation and comparison before accessing that owner. Generation values identify the captured bytes within an owner and are insufficient for authorization. Future diff and context operations must use the requested current generation. See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md).
+
 ## M0 authorization examples
 
 | Request | Result |

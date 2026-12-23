@@ -21,4 +21,4 @@ Use the retained object directory to open its `pack` subdirectory and enumerate 
 
 This implementation has per-lookup limits. US-009 adds aggregate limits for committed revision resolution in [ADR 0009](0009-committed-revision-resolution.md), extended to committed snapshots in [ADR 0010](0010-committed-tree-capture.md). Mutable snapshot budgets and large-repository performance remain open. The reader does not support cross-pack/thin-pack bases, version 1 indices, noncanonical entry headers, SHA-256, or packs beyond the current limits. Multi-pack index and auxiliary files are ignored. Direct mount tests and other platforms remain unverified. No real repository contents are exposed to the CLI or viewer.
 
-Committed revision resolution is implemented in US-009, bounded committed tree capture in US-010, staged index capture in US-011 and working-copy capture in US-012. Manual snapshot refresh and session integration follow.
+Committed revision resolution is implemented in US-009, bounded committed tree capture in US-010, staged index capture in US-011, working-copy capture in US-012 and internal snapshot refresh in US-013. Session integration follows.

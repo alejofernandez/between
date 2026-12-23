@@ -18,3 +18,4 @@ Individual decision records will be added as the design and technical investigat
 - [0010 — Committed tree capture](0010-committed-tree-capture.md)
 - [0011 — Staged index capture](0011-staged-index-capture.md)
 - [0012 — Working-copy capture](0012-working-copy-capture.md)
+- [0013 — Comparison snapshot lifecycle](0013-comparison-snapshot-lifecycle.md)
