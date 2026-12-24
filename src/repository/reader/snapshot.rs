@@ -143,15 +143,20 @@ impl SnapshotOwner {
         mode: Option<ComparisonMode>,
         cancelled: &AtomicBool,
     ) -> Result<Self, ReaderError> {
+        let budget = ReadBudget::comparison();
+        let deadline = budget.deadline;
+        let entries = tree::TreeBudget::new();
         let (comparison, base, target) = if base == b"WORK" || target == b"WORK" {
-            let capture = reader.capture_work_comparison(base, target, mode, cancelled)?;
+            let capture =
+                reader.capture_work_budgeted(base, target, mode, cancelled, budget, entries)?;
             (
                 SnapshotComparison::direct(capture.base_endpoint(), capture.target_endpoint()),
                 capture.base,
                 capture.target,
             )
         } else if base == b"INDEX" || target == b"INDEX" {
-            let capture = reader.capture_index_comparison(base, target, mode, cancelled)?;
+            let capture =
+                reader.capture_index_budgeted(base, target, mode, cancelled, budget, entries)?;
             (
                 SnapshotComparison::direct(
                     capture.base_endpoint().into(),
@@ -161,7 +166,8 @@ impl SnapshotOwner {
                 capture.target,
             )
         } else {
-            let capture = reader.capture_committed_comparison(base, target, mode, cancelled)?;
+            let capture =
+                reader.capture_budgeted(base, target, mode, cancelled, budget, entries)?;
             let comparison = capture.comparison();
             (
                 SnapshotComparison {
@@ -174,7 +180,7 @@ impl SnapshotOwner {
                 capture.target,
             )
         };
-        check_cancellation(cancelled)?;
+        check_capture(deadline, cancelled)?;
         Ok(Self {
             reader,
             snapshot: ComparisonSnapshot {
@@ -213,15 +219,10 @@ impl SnapshotOwner {
         expected_generation: u64,
         cancelled: &AtomicBool,
     ) -> Result<u64, SnapshotError> {
-        let budget = if self.snapshot.comparison.includes(SnapshotEndpoint::Work) {
-            ReadBudget::working()
-        } else {
-            ReadBudget::comparison()
-        };
         self.refresh_budgeted(
             expected_generation,
             cancelled,
-            budget,
+            ReadBudget::comparison(),
             tree::TreeBudget::new(),
         )
     }
@@ -265,7 +266,7 @@ impl SnapshotOwner {
         }
         self.reader.validate_metadata(&mut budget, cancelled)?;
         let index_bytes = index::read_index(&self.reader, cancelled, &mut budget)?;
-        let plan = index::plan(index_bytes.as_deref(), cancelled, &mut entries)?;
+        let plan = index::plan(index_bytes.as_deref(), cancelled, &budget, &mut entries)?;
         budget.check(cancelled)?;
         let work = if includes_work {
             Some(work::capture(

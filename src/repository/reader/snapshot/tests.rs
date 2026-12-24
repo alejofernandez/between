@@ -538,13 +538,13 @@ fn refresh_shares_mutable_limits_and_deadline() {
         budget.path_bytes = path_bytes;
         budget.content_bytes = content_bytes;
         assert_eq!(
-            owner.refresh_budgeted(1, &cancel, ReadBudget::working(), budget),
+            owner.refresh_budgeted(1, &cancel, ReadBudget::comparison(), budget),
             Err(SnapshotError::Read(ReaderError::LimitExceeded))
         );
         assert_eq!(content(&owner, 1, SnapshotSide::Base, b"file"), b"work");
         assert_eq!(content(&owner, 1, SnapshotSide::Target, b"file"), b"old");
     }
-    let mut expired = ReadBudget::working();
+    let mut expired = ReadBudget::comparison();
     expired.deadline = Some(Instant::now());
     assert_eq!(
         owner.refresh_budgeted(1, &cancel, expired, tree::TreeBudget::new()),
@@ -555,7 +555,7 @@ fn refresh_shares_mutable_limits_and_deadline() {
     budget.path_bytes = 12;
     budget.content_bytes = 7;
     assert_eq!(
-        owner.refresh_budgeted(1, &cancel, ReadBudget::working(), budget),
+        owner.refresh_budgeted(1, &cancel, ReadBudget::comparison(), budget),
         Ok(2)
     );
     assert_eq!(content(&owner, 2, SnapshotSide::Base, b"file"), b"data");
@@ -645,4 +645,49 @@ fn linked_refresh_uses_its_own_index_and_worktree() {
             .unwrap_err(),
         SnapshotError::MissingEntry
     );
+}
+
+// SR-32, SR-40, T-14: even expiry at the last checkpoint must leave the
+// original captured bytes available for an authorized retry.
+#[test]
+fn staged_refresh_expiry_preserves_both_sides_and_allows_retry() {
+    use super::super::tests::with_capture_clock;
+
+    let repo = Repo::new();
+    let (committed, _) = file_commit(&repo, b"file", b"original", &[], "base");
+    write_ref(&repo, "HEAD", committed.commit.to_string().as_bytes());
+    let old = repo.write_object(Kind::Blob, b"staged");
+    let new = repo.write_object(Kind::Blob, b"updated");
+    let cancelled = AtomicBool::new(false);
+    for (base, target, staged, pinned) in [
+        (
+            b"HEAD".as_slice(),
+            b"INDEX".as_slice(),
+            SnapshotSide::Target,
+            SnapshotSide::Base,
+        ),
+        (b"INDEX", b"HEAD", SnapshotSide::Base, SnapshotSide::Target),
+    ] {
+        write_index(&repo.git, b"file", old);
+        let prepare =
+            || SnapshotOwner::new(repo.open().unwrap(), base, target, None, &cancelled).unwrap();
+        let mut owner = prepare();
+        let mut reference = prepare();
+        write_index(&repo.git, b"file", new);
+        let (result, checks) = with_capture_clock(usize::MAX, || reference.refresh(1, &cancelled));
+        assert_eq!(result, Ok(2));
+        for expires_at in [checks / 2, checks - 1] {
+            let (result, _) = with_capture_clock(expires_at, || owner.refresh(1, &cancelled));
+            assert_eq!(
+                result,
+                Err(SnapshotError::Read(ReaderError::DeadlineExceeded))
+            );
+            assert_eq!(owner.current().generation(), 1);
+            assert_eq!(content(&owner, 1, pinned, b"file"), b"original");
+            assert_eq!(content(&owner, 1, staged, b"file"), b"staged");
+        }
+        assert_eq!(owner.refresh(1, &cancelled), Ok(2));
+        assert_eq!(content(&owner, 2, pinned, b"file"), b"original");
+        assert_eq!(content(&owner, 2, staged, b"file"), b"updated");
+    }
 }

@@ -6,6 +6,7 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 
 const CONFIG_LIMIT: usize = 64 * 1024;
@@ -81,7 +82,7 @@ impl std::fmt::Display for ReaderError {
             Self::NestedRepository => {
                 f.write_str("nested repository requires separate authorization")
             }
-            Self::DeadlineExceeded => f.write_str("working-copy capture deadline exceeded"),
+            Self::DeadlineExceeded => f.write_str("repository capture deadline exceeded"),
             Self::UnsupportedComparison => f.write_str("unsupported comparison endpoints or mode"),
             Self::UnsupportedHistory => f.write_str("unsupported shallow or grafted history"),
         }
@@ -137,21 +138,22 @@ impl RepositoryReader {
         let config = budget
             .read(common, Path::new("config"), CONFIG_LIMIT, cancelled)?
             .ok_or(LayoutError::Unavailable)?;
-        let version = validate_config(&config, None)?;
+        let version = validate_config(&config, None, budget, cancelled)?;
         if let Some(config) = budget.read(
             self.layout.git_dir(),
             Path::new("config.worktree"),
             CONFIG_LIMIT,
             cancelled,
         )? {
-            validate_config(&config, Some(version))?;
+            validate_config(&config, Some(version), budget, cancelled)?;
         }
         for path in ["info/alternates", "info/http-alternates"] {
-            check_cancellation(cancelled)?;
+            budget.check(cancelled)?;
             if self.objects.entry_exists(Path::new(path))? {
                 return Err(ReaderError::UnsupportedMetadata);
             }
         }
+        budget.check(cancelled)?;
         if common.entry_exists(Path::new("refs/replace"))? {
             return Err(ReaderError::UnsupportedMetadata);
         }
@@ -165,7 +167,7 @@ impl RepositoryReader {
             for reference in gix_ref::packed::Iter::new(&bytes, HashKind::Sha1)
                 .map_err(|_| ReaderError::InvalidPackedRefs)?
             {
-                check_cancellation(cancelled)?;
+                budget.check(cancelled)?;
                 let reference = reference.map_err(|_| ReaderError::InvalidPackedRefs)?;
                 let name = reference.name.as_bstr();
                 if name.starts_with(b"refs/replace/") || name == b"refs/replace" {
@@ -179,6 +181,7 @@ impl RepositoryReader {
                 }
             }
         }
+        budget.check(cancelled)?;
         Ok(packed)
     }
 
@@ -196,7 +199,8 @@ impl RepositoryReader {
         cancelled: &AtomicBool,
         budget: &mut ReadBudget,
     ) -> Result<GitObject, ReaderError> {
-        budget.lookup()?;
+        budget.check(cancelled)?;
+        ReadBudget::charge(&mut budget.lookups, 1)?;
         match self.read_loose_budgeted(id, cancelled, budget) {
             Err(ReaderError::MissingOrPackedObject) => {
                 pack::read(&self.objects, id, cancelled, budget)
@@ -220,21 +224,21 @@ impl RepositoryReader {
         cancelled: &AtomicBool,
         budget: &mut ReadBudget,
     ) -> Result<LooseObject, ReaderError> {
-        check_cancellation(cancelled)?;
+        budget.check(cancelled)?;
         if id.kind() != HashKind::Sha1 {
             return Err(ReaderError::UnsupportedMetadata);
         }
         // Recheck descriptors on each access. Changes after this check cannot redirect
         // the reader because config, refs and alternates are never used to open paths.
         self.validate_metadata(budget, cancelled)?;
-        check_cancellation(cancelled)?;
+        budget.check(cancelled)?;
         let hex = id.to_string();
         let path = Path::new(&hex[..2]).join(&hex[2..]);
         let compressed = budget
             .read(&self.objects, &path, OBJECT_LIMIT, cancelled)?
             .ok_or(ReaderError::MissingOrPackedObject)?;
         let decoded = inflate_budgeted(&compressed, cancelled, budget)?;
-        check_cancellation(cancelled)?;
+        budget.check(cancelled)?;
         let (kind, size, offset) =
             gix_object::decode::loose_header(&decoded[..decoded.len().min(HEADER_LIMIT)])
                 .map_err(|_| ReaderError::InvalidObject)?;
@@ -247,24 +251,34 @@ impl RepositoryReader {
         {
             return Err(ReaderError::InvalidObject);
         }
+        budget.check(cancelled)?;
         if gix_object::compute_hash(HashKind::Sha1, kind, data)
             .map_err(|_| ReaderError::InvalidObject)?
             != id
         {
             return Err(ReaderError::InvalidObject);
         }
+        budget.check(cancelled)?;
         ObjectRef::from_bytes(data, kind, HashKind::Sha1)
             .map_err(|_| ReaderError::InvalidObject)?;
-        check_cancellation(cancelled)?;
-        Ok(LooseObject {
+        budget.check(cancelled)?;
+        let object = LooseObject {
             id,
             kind,
             data: data.to_vec(),
-        })
+        };
+        budget.check(cancelled)?;
+        Ok(object)
     }
 }
 
-fn validate_config(input: &[u8], common_version: Option<u8>) -> Result<u8, ReaderError> {
+fn validate_config(
+    input: &[u8],
+    common_version: Option<u8>,
+    budget: &ReadBudget,
+    cancelled: &AtomicBool,
+) -> Result<u8, ReaderError> {
+    budget.check(cancelled)?;
     let config = gix_config::File::from_bytes_no_includes(
         input,
         gix_config::file::Metadata::api(),
@@ -274,6 +288,7 @@ fn validate_config(input: &[u8], common_version: Option<u8>) -> Result<u8, Reade
     let mut version = None;
     let mut seen = std::collections::BTreeSet::new();
     for section in config.sections() {
+        budget.check(cancelled)?;
         let header = section.header();
         let name = header.name();
         if name.eq_ignore_ascii_case(b"include") || name.eq_ignore_ascii_case(b"includeif") {
@@ -288,6 +303,7 @@ fn validate_config(input: &[u8], common_version: Option<u8>) -> Result<u8, Reade
             return Err(ReaderError::InvalidConfig);
         }
         for key in section.body().value_names() {
+            budget.check(cancelled)?;
             let normalized = key.to_ascii_lowercase();
             if is_core && normalized == "worktree" {
                 return Err(ReaderError::UnsupportedMetadata);
@@ -331,6 +347,7 @@ fn validate_config(input: &[u8], common_version: Option<u8>) -> Result<u8, Reade
     if common_version.is_some_and(|common| common != version) {
         return Err(ReaderError::UnsupportedMetadata);
     }
+    budget.check(cancelled)?;
     Ok(version)
 }
 fn parse_bool(value: Option<gix_object::bstr::BString>) -> Result<bool, ReaderError> {
@@ -342,12 +359,14 @@ fn parse_bool(value: Option<gix_object::bstr::BString>) -> Result<bool, ReaderEr
     }
 }
 
-fn check_cancellation(cancelled: &AtomicBool) -> Result<(), ReaderError> {
+fn check_capture(deadline: Option<Instant>, cancelled: &AtomicBool) -> Result<(), ReaderError> {
     if cancelled.load(Ordering::Relaxed) {
-        Err(ReaderError::Cancelled)
-    } else {
-        Ok(())
+        return Err(ReaderError::Cancelled);
     }
+    if deadline.is_some_and(|deadline| capture_time() >= deadline) {
+        return Err(ReaderError::DeadlineExceeded);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -364,7 +383,7 @@ fn inflate_budgeted(
     let mut result = Vec::new();
     let mut output = [0; 16 * 1024];
     loop {
-        check_cancellation(cancelled)?;
+        budget.check(cancelled)?;
         let before_in = decoder.total_in() as usize;
         let before_out = decoder.total_out() as usize;
         // The extra byte permits detection of an exhausted stream boundary.
@@ -381,7 +400,7 @@ fn inflate_budgeted(
         if result.len() + written > OBJECT_LIMIT + HEADER_LIMIT {
             return Err(ReaderError::LimitExceeded);
         }
-        budget.work(written)?;
+        budget.work(written, cancelled)?;
         result.extend_from_slice(&output[..written]);
         if result.len() >= HEADER_LIMIT && !result[..HEADER_LIMIT].contains(&0) {
             return Err(ReaderError::InvalidObject);
@@ -390,6 +409,7 @@ fn inflate_budgeted(
             if decoder.total_in() as usize != input.len() {
                 return Err(ReaderError::InvalidObject);
             }
+            budget.check(cancelled)?;
             return Ok(result);
         }
         if decoder.total_in() as usize == before_in && written == 0 {
@@ -398,13 +418,23 @@ fn inflate_budgeted(
     }
 }
 
-// Comparison reads share this budget across all object and metadata captures.
+fn capture_time() -> Instant {
+    #[cfg(test)]
+    if let Some(now) = tests::clock_time() {
+        return now;
+    }
+    Instant::now()
+}
+
+// One deadline covers both endpoints and all nested reads after reader preparation.
+// Checks are cooperative. A bounded filesystem or library call may finish after
+// the deadline, so check again before returning or publishing captured data.
 // Standalone object lookups retain their original per-lookup limits.
 struct ReadBudget {
     files: usize,
     work: usize,
     lookups: usize,
-    deadline: Option<std::time::Instant>,
+    deadline: Option<Instant>,
 }
 impl ReadBudget {
     fn comparison() -> Self {
@@ -412,26 +442,11 @@ impl ReadBudget {
             files: 512 * 1024 * 1024,
             work: 512 * 1024 * 1024,
             lookups: 4096,
-            deadline: None,
+            deadline: Some(capture_time() + Duration::from_secs(30)),
         }
-    }
-    fn working() -> Self {
-        let mut budget = Self::comparison();
-        budget.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
-        budget
     }
     fn check(&self, cancelled: &AtomicBool) -> Result<(), ReaderError> {
-        check_cancellation(cancelled)?;
-        self.check_deadline()
-    }
-    fn check_deadline(&self) -> Result<(), ReaderError> {
-        if self
-            .deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
-        {
-            return Err(ReaderError::DeadlineExceeded);
-        }
-        Ok(())
+        check_capture(self.deadline, cancelled)
     }
     fn unlimited() -> Self {
         Self {
@@ -447,12 +462,8 @@ impl ReadBudget {
             .ok_or(ReaderError::LimitExceeded)?;
         Ok(())
     }
-    fn lookup(&mut self) -> Result<(), ReaderError> {
-        self.check_deadline()?;
-        Self::charge(&mut self.lookups, 1)
-    }
-    fn work(&mut self, amount: usize) -> Result<(), ReaderError> {
-        self.check_deadline()?;
+    fn work(&mut self, amount: usize, cancelled: &AtomicBool) -> Result<(), ReaderError> {
+        self.check(cancelled)?;
         Self::charge(&mut self.work, amount)
     }
     fn read(
@@ -494,5 +505,5 @@ mod tests;
 #[cfg(test)]
 pub(crate) mod session_fixtures {
     pub(crate) use super::index::tests::index;
-    pub(crate) use super::tests::{Repo, commit, write_ref};
+    pub(crate) use super::tests::{Repo, commit, with_capture_clock, write_ref};
 }

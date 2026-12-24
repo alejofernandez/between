@@ -469,3 +469,120 @@ fn captures_committed_comparison() {
     assert_eq!(captured.base()[0].path(), b"file");
     assert_eq!(captured.target()[0].content(), Some(b"fixture".as_slice()));
 }
+
+// SR-31, SR-32, T-11: the shared comparison budget has one 30-second
+// monotonic deadline. Cancellation takes precedence at the boundary.
+#[test]
+fn comparison_budget_has_shared_deadline_and_cancellation_precedence() {
+    let start = Instant::now();
+    let mut budget = ReadBudget::comparison();
+    let deadline = budget.deadline.expect("comparison must have a deadline");
+    assert!(deadline >= start + Duration::from_secs(30));
+    assert!(deadline <= Instant::now() + Duration::from_secs(30));
+    assert!(ReadBudget::unlimited().deadline.is_none());
+
+    let cancelled = AtomicBool::new(false);
+    budget.deadline = Some(Instant::now());
+    assert_eq!(budget.check(&cancelled), Err(ReaderError::DeadlineExceeded));
+    cancelled.store(true, Ordering::Relaxed);
+    assert_eq!(budget.check(&cancelled), Err(ReaderError::Cancelled));
+}
+
+// The first reading starts the operation. Later readings can reach the exact
+// deadline at a chosen checkpoint, independently of other test threads.
+thread_local! {
+    static CLOCK: std::cell::Cell<Option<(Instant, usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn clock_time() -> Option<Instant> {
+    let (start, reads, expires_at) = CLOCK.get()?;
+    CLOCK.set(Some((start, reads + 1, expires_at)));
+    Some(if reads < expires_at {
+        start
+    } else {
+        start + Duration::from_secs(30)
+    })
+}
+
+pub(crate) fn with_capture_clock<T>(expires_at: usize, run: impl FnOnce() -> T) -> (T, usize) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CLOCK.set(None);
+        }
+    }
+    assert!(CLOCK.get().is_none());
+    CLOCK.set(Some((Instant::now(), 0, expires_at)));
+    let _reset = Reset;
+    let result = run();
+    (result, CLOCK.get().unwrap().1)
+}
+
+// SR-31, SR-32, T-11: expiration must apply both during individual
+// operations and at their final checkpoint. Count checks on the same fixture
+// instead of depending on a particular implementation's number of reads.
+fn assert_deadline<T>(mut read: impl FnMut() -> Result<T, ReaderError>) -> usize {
+    let (result, checks) = with_capture_clock(usize::MAX, &mut read);
+    assert!(result.is_ok());
+    assert!(checks > 2);
+    for expires_at in [1, checks / 2, checks - 1] {
+        let (result, reads) = with_capture_clock(expires_at, &mut read);
+        assert!(matches!(result, Err(ReaderError::DeadlineExceeded)));
+        assert_eq!(reads, expires_at + 1);
+    }
+    checks
+}
+
+#[test]
+fn deadlines_cover_resolution_capture_and_snapshot_creation() {
+    let repo = Repo::new();
+    let empty = repo.write_object(Kind::Tree, b"");
+    let base = commit(&repo, empty, &[], "base", 1);
+    let blob = repo.write_object(Kind::Blob, b"committed");
+    let mut tree = b"100644 file\0".to_vec();
+    tree.extend_from_slice(blob.as_slice());
+    let tip = commit(
+        &repo,
+        repo.write_object(Kind::Tree, &tree),
+        &[base],
+        "tip",
+        2,
+    );
+    write_ref(&repo, "refs/heads/main", base.to_string().as_bytes());
+    write_ref(&repo, "HEAD", tip.to_string().as_bytes());
+    let index = super::index::tests::index(2, &[(0o100644, blob, b"file", 0, None)], b"");
+    fs::write(repo.git.join("index"), index).unwrap();
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let assert_publication = |checks, base: &[u8], target: &[u8], mode| {
+        // Expire only after the underlying capture has returned. This check
+        // must be made by the snapshot owner before publishing generation 1.
+        let (result, reads) = with_capture_clock(checks, || {
+            SnapshotOwner::new(repo.open().unwrap(), base, target, mode, &cancelled)
+        });
+        assert!(matches!(result, Err(ReaderError::DeadlineExceeded)));
+        assert_eq!(reads, checks + 1);
+    };
+    for mode in [ComparisonMode::Direct, ComparisonMode::MergeBase] {
+        assert_deadline(|| reader.resolve_comparison(b"main", b"HEAD", Some(mode), &cancelled));
+        let checks = assert_deadline(|| {
+            reader.capture_committed_comparison(b"main", b"HEAD", Some(mode), &cancelled)
+        });
+        assert_publication(checks, b"main", b"HEAD", Some(mode));
+    }
+    assert_deadline(|| reader.capture_index(&cancelled));
+    for (base, target) in [
+        (b"HEAD".as_slice(), b"INDEX".as_slice()),
+        (b"INDEX", b"HEAD"),
+    ] {
+        let checks =
+            assert_deadline(|| reader.capture_index_comparison(base, target, None, &cancelled));
+        assert_publication(checks, base, target, None);
+    }
+
+    // Reader preparation and standalone object lookups use per-lookup limits.
+    let (object, reads) =
+        with_capture_clock(0, || repo.open().unwrap().read_object(blob, &cancelled));
+    assert_eq!(object.unwrap().data(), b"committed");
+    assert_eq!(reads, 0);
+}

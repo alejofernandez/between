@@ -85,7 +85,7 @@ impl RepositoryReader {
         )
     }
 
-    fn capture_index_budgeted(
+    pub(super) fn capture_index_budgeted(
         &self,
         base: &[u8],
         target: &[u8],
@@ -111,7 +111,7 @@ impl RepositoryReader {
             &mut budget,
             &mut entry_budget,
         )?;
-        check_cancellation(cancelled)?;
+        budget.check(cancelled)?;
         let index = (IndexComparisonEndpoint::Index, index);
         let committed = (IndexComparisonEndpoint::Committed(endpoint), committed);
         let ((base_endpoint, base), (target_endpoint, target)) = if index_is_base {
@@ -142,7 +142,7 @@ fn capture(
     entry_budget: &mut tree::TreeBudget,
 ) -> Result<Vec<CapturedEntry>, ReaderError> {
     let bytes = read_index(reader, cancelled, budget)?;
-    let entries = plan(bytes.as_deref(), cancelled, entry_budget)?;
+    let entries = plan(bytes.as_deref(), cancelled, budget, entry_budget)?;
     materialize(reader, &entries, cancelled, budget, entry_budget)
 }
 
@@ -162,10 +162,12 @@ pub(super) fn read_index(
 pub(super) fn plan<'a>(
     bytes: Option<&'a [u8]>,
     cancelled: &AtomicBool,
+    budget: &ReadBudget,
     entry_budget: &mut tree::TreeBudget,
 ) -> Result<Vec<Entry<'a>>, ReaderError> {
+    budget.check(cancelled)?;
     match bytes {
-        Some(bytes) => decode(bytes, cancelled, entry_budget),
+        Some(bytes) => decode(bytes, cancelled, budget, entry_budget),
         None => Ok(Vec::new()),
     }
 }
@@ -179,6 +181,7 @@ pub(super) fn materialize(
 ) -> Result<Vec<CapturedEntry>, ReaderError> {
     let mut captured = Vec::new();
     for entry in entries {
+        budget.check(cancelled)?;
         captured.push(tree::capture_leaf(
             reader,
             entry.path.to_vec(),
@@ -189,7 +192,7 @@ pub(super) fn materialize(
             entry_budget,
         )?);
     }
-    check_cancellation(cancelled)?;
+    budget.check(cancelled)?;
     Ok(captured)
 }
 
@@ -212,7 +215,8 @@ fn u32_at(data: &[u8], offset: usize) -> u32 {
 fn decode<'a>(
     bytes: &'a [u8],
     cancelled: &AtomicBool,
-    budget: &mut tree::TreeBudget,
+    budget: &ReadBudget,
+    entry_budget: &mut tree::TreeBudget,
 ) -> Result<Vec<Entry<'a>>, ReaderError> {
     let end = bytes
         .len()
@@ -221,7 +225,7 @@ fn decode<'a>(
     let (mut body, trailer) = bytes.split_at(end);
     let mut hash = gix_hash::hasher(HashKind::Sha1);
     for chunk in body.chunks(64 * 1024) {
-        check_cancellation(cancelled)?;
+        budget.check(cancelled)?;
         hash.update(chunk);
     }
     let digest = hash.try_finalize().map_err(|_| ReaderError::InvalidIndex)?;
@@ -247,9 +251,9 @@ fn decode<'a>(
     let mut seen = BTreeSet::new();
     let mut previous: Option<&[u8]> = None;
     for _ in 0..count {
-        check_cancellation(cancelled)?;
+        budget.check(cancelled)?;
         let entry = decode_entry(&mut body, version)?;
-        budget.index_path(entry.path)?;
+        entry_budget.index_path(entry.path)?;
         if previous.is_some_and(|path| path >= entry.path) {
             return Err(ReaderError::InvalidIndex);
         }
@@ -269,7 +273,7 @@ fn decode<'a>(
     }
     let mut extensions = 0;
     while !body.is_empty() {
-        check_cancellation(cancelled)?;
+        budget.check(cancelled)?;
         extensions += 1;
         if extensions > EXTENSION_LIMIT {
             return Err(ReaderError::LimitExceeded);
@@ -280,7 +284,7 @@ fn decode<'a>(
         }
         take(&mut body, u32_at(header, 4) as usize)?;
     }
-    check_cancellation(cancelled)?;
+    budget.check(cancelled)?;
     Ok(entries)
 }
 

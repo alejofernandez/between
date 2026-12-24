@@ -786,3 +786,27 @@ fn captures_packed_index_blob() {
     assert_eq!(snapshot[0].content(), Some(body.as_slice()));
     assert_eq!(snapshot[0].id(), entry.0);
 }
+
+// SR-31, SR-32: packed entries, including delta instructions, share the
+// original capture deadline. A standalone lookup keeps its per-object policy.
+#[test]
+fn packed_delta_reads_share_capture_deadline() {
+    let repo = Repo::new();
+    let mut pack = start_pack(2);
+    let base = append_blob(&mut pack, b"hello");
+    let child = append_entry(
+        &mut pack,
+        blob_id(b"hello!"),
+        Header::RefDelta { base_id: base.0 },
+        &[5, 6, 0x90, 5, 1, b'!'],
+    );
+    write_pack(&repo, pack, &[base, child]);
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    assert_deadline(|| {
+        reader.read_object_budgeted(child.0, &cancelled, &mut ReadBudget::comparison())
+    });
+    let (result, reads) = with_capture_clock(0, || reader.read_object(child.0, &cancelled));
+    assert_eq!(result.unwrap().data(), b"hello!");
+    assert_eq!(reads, 0);
+}

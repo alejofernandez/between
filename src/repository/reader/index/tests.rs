@@ -521,3 +521,40 @@ fn comparison_shares_reduced_read_and_leaf_limits() {
         ReaderError::Cancelled
     );
 }
+
+// SR-31, SR-32: cancellation and deadline checks must run inside the index
+// parser, including when a single read supplies the entire index.
+#[test]
+fn index_parser_checks_deadline_during_checksum_and_entries() {
+    use super::super::tests::with_capture_clock;
+
+    let id = ObjectId::from_bytes_or_panic(&[1; 20]);
+    let entries: Vec<_> = (0..1024).map(|i| format!("file-{i:04}")).collect();
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|name| (0o100644, id, name.as_bytes(), 0, None))
+        .collect();
+    let bytes = index(2, &entries, b"");
+    let cancelled = AtomicBool::new(false);
+    // The test fixture spans two checksum chunks. Tick zero creates the
+    // budget, then the parser checks each chunk and each entry in turn.
+    assert!(bytes.len() > 64 * 1024 && bytes.len() < 128 * 1024);
+    for expires_at in [2, 5] {
+        let mut tree_budget = tree::TreeBudget::new();
+        let initial = tree_budget.entries;
+        let (result, _) = with_capture_clock(expires_at, || {
+            decode(
+                &bytes,
+                &cancelled,
+                &ReadBudget::comparison(),
+                &mut tree_budget,
+            )
+        });
+        assert!(matches!(result, Err(ReaderError::DeadlineExceeded)));
+        if expires_at == 2 {
+            assert_eq!(tree_budget.entries, initial);
+        } else {
+            assert!(tree_budget.entries < initial && tree_budget.entries > initial - entries.len());
+        }
+    }
+}

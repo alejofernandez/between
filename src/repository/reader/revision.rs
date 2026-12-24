@@ -93,6 +93,7 @@ pub(super) fn resolve_one(
 ) -> Result<(CommittedEndpoint, ReadBudget), ReaderError> {
     let mut resolution = Resolution::new(reader, cancelled, budget, PARENT_LIMIT)?;
     let endpoint = resolution.resolve(revision)?;
+    resolution.budget.check(cancelled)?;
     Ok((endpoint, resolution.budget))
 }
 
@@ -148,7 +149,7 @@ impl<'a> Resolution<'a> {
                 self.reader.layout.git_dir(),
             ] {
                 for name in ["shallow", "info/grafts"] {
-                    check_cancellation(self.cancelled)?;
+                    self.budget.check(self.cancelled)?;
                     if directory.entry_exists(Path::new(name))? {
                         return Err(ReaderError::UnsupportedHistory);
                     }
@@ -161,7 +162,7 @@ impl<'a> Resolution<'a> {
             ComparisonMode::Direct => requested_base,
             ComparisonMode::MergeBase => self.merge_base(requested_base.commit, target.commit)?,
         };
-        check_cancellation(self.cancelled)?;
+        self.budget.check(self.cancelled)?;
         Ok(CommittedComparison {
             mode,
             requested_base,
@@ -171,7 +172,7 @@ impl<'a> Resolution<'a> {
     }
 
     fn read_ref(&mut self, name: &[u8]) -> Result<Option<RefValue>, ReaderError> {
-        check_cancellation(self.cancelled)?;
+        self.budget.check(self.cancelled)?;
         if let Some(value) = self.refs.get(name) {
             return Ok(value.clone());
         }
@@ -228,7 +229,7 @@ impl<'a> Resolution<'a> {
         };
         let mut visited = BTreeSet::new();
         for depth in 0..=CHAIN_LIMIT {
-            check_cancellation(self.cancelled)?;
+            self.budget.check(self.cancelled)?;
             if !visited.insert(name.clone()) {
                 return Err(ReaderError::InvalidRevision);
             }
@@ -246,7 +247,7 @@ impl<'a> Resolution<'a> {
         let mut expected = None;
         let mut visited = BTreeSet::new();
         for depth in 0..=CHAIN_LIMIT {
-            check_cancellation(self.cancelled)?;
+            self.budget.check(self.cancelled)?;
             if !visited.insert(id) {
                 return Err(ReaderError::InvalidObject);
             }
@@ -295,9 +296,11 @@ impl<'a> Resolution<'a> {
             commit: object.id(),
             tree: commit.tree(),
         };
+        self.budget.check(self.cancelled)?;
         let parents = commit.parents().collect();
         self.commits
             .insert(endpoint.commit, CommitNode { endpoint, parents });
+        self.budget.check(self.cancelled)?;
         Ok(endpoint)
     }
 
@@ -318,7 +321,7 @@ impl<'a> Resolution<'a> {
         let mut active = BTreeSet::new();
         let mut pending = vec![(start, false)];
         while let Some((id, exit)) = pending.pop() {
-            check_cancellation(self.cancelled)?;
+            self.budget.check(self.cancelled)?;
             if exit {
                 active.remove(&id);
                 complete.insert(id);
@@ -341,17 +344,20 @@ impl<'a> Resolution<'a> {
     ) -> Result<CommittedEndpoint, ReaderError> {
         let left = self.ancestors(left)?;
         let right = self.ancestors(right)?;
+        self.budget.check(self.cancelled)?;
         let mut best: BTreeSet<ObjectId> = left.intersection(&right).copied().collect();
+        self.budget.check(self.cancelled)?;
         // Every parent of a common ancestor is common as well. Removing parents
         // of all common nodes leaves exactly the maximal common ancestors.
         for id in left.intersection(&right) {
-            check_cancellation(self.cancelled)?;
+            self.budget.check(self.cancelled)?;
             for parent in &self
                 .commits
                 .get(id)
                 .ok_or(ReaderError::InvalidObject)?
                 .parents
             {
+                self.budget.check(self.cancelled)?;
                 best.remove(parent);
             }
         }

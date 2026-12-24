@@ -66,11 +66,11 @@ impl WorkComparisonSnapshot {
 impl RepositoryReader {
     /// Capture working bytes classified using authorized repository-local ignore inputs.
     pub fn capture_work(&self, cancelled: &AtomicBool) -> Result<Vec<CapturedEntry>, ReaderError> {
-        let mut budget = ReadBudget::working();
+        let mut budget = ReadBudget::comparison();
         self.validate_metadata(&mut budget, cancelled)?;
         let mut entries = tree::TreeBudget::new();
         let bytes = index::read_index(self, cancelled, &mut budget)?;
-        let plan = index::plan(bytes.as_deref(), cancelled, &mut entries)?;
+        let plan = index::plan(bytes.as_deref(), cancelled, &budget, &mut entries)?;
         capture(self, &plan, cancelled, &mut budget, &mut entries)
     }
 
@@ -86,12 +86,12 @@ impl RepositoryReader {
             target,
             mode,
             cancelled,
-            ReadBudget::working(),
+            ReadBudget::comparison(),
             tree::TreeBudget::new(),
         )
     }
 
-    fn capture_work_budgeted(
+    pub(super) fn capture_work_budgeted(
         &self,
         base: &[u8],
         target: &[u8],
@@ -117,7 +117,7 @@ impl RepositoryReader {
             WorkComparisonEndpoint::Committed(endpoint)
         };
         let bytes = index::read_index(self, cancelled, &mut budget)?;
-        let plan = index::plan(bytes.as_deref(), cancelled, &mut entries)?;
+        let plan = index::plan(bytes.as_deref(), cancelled, &budget, &mut entries)?;
         let work = capture(self, &plan, cancelled, &mut budget, &mut entries)?;
         let other = match endpoint {
             WorkComparisonEndpoint::Index => {
@@ -173,7 +173,7 @@ fn settings(
         if path == "config.worktree" && !worktree_config {
             return Err(ReaderError::UnsupportedWorktree);
         }
-        version = Some(validate_config(&bytes, version)?);
+        version = Some(validate_config(&bytes, version, budget, cancelled)?);
         let config = gix_config::File::from_bytes_no_includes(
             &bytes,
             gix_config::file::Metadata::api(),
@@ -182,6 +182,7 @@ fn settings(
         .map_err(|_| ReaderError::InvalidConfig)?;
         let mut seen = BTreeSet::new();
         for section in config.sections() {
+            budget.check(cancelled)?;
             if path == "config" && section.header().name().eq_ignore_ascii_case(b"extensions") {
                 if let Some(value) = section.body().value_implicit("worktreeconfig") {
                     worktree_config = parse_bool(value)?;
@@ -191,6 +192,7 @@ fn settings(
                 continue;
             }
             for key in section.body().value_names() {
+                budget.check(cancelled)?;
                 let key = key.to_ascii_lowercase();
                 if key == "excludesfile" {
                     return Err(ReaderError::UnsupportedIgnore);

@@ -183,7 +183,7 @@ pub(super) fn capture(
     };
     let base = walk.tree(comparison.effective_base.tree)?;
     let target = walk.tree(comparison.target.tree)?;
-    check_cancellation(cancelled)?;
+    read_budget.check(cancelled)?;
     Ok(CommittedSnapshot {
         comparison,
         base,

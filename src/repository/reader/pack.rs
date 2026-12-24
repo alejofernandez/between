@@ -1,7 +1,6 @@
 //! Bounded, descriptor-backed pack captures. Gitoxide only consumes in-memory bytes.
 use super::{
     AuthorizedDirectory, GitObject, HashKind, OBJECT_LIMIT, ObjectId, ReadBudget, ReaderError,
-    check_cancellation,
 };
 use gix_pack::data::entry::Header;
 use gix_pack::{data, index};
@@ -31,7 +30,11 @@ fn budget(total: &mut usize, amount: usize, limit: usize) -> Result<(), ReaderEr
     Ok(())
 }
 
-fn verify_checksum(bytes: &[u8], cancelled: &AtomicBool) -> Result<ObjectId, ReaderError> {
+fn verify_checksum(
+    bytes: &[u8],
+    cancelled: &AtomicBool,
+    capture: &ReadBudget,
+) -> Result<ObjectId, ReaderError> {
     let end = bytes
         .len()
         .checked_sub(HASH_LEN)
@@ -39,23 +42,26 @@ fn verify_checksum(bytes: &[u8], cancelled: &AtomicBool) -> Result<ObjectId, Rea
     let (body, trailer) = bytes.split_at(end);
     let mut hash = gix_hash::hasher(HashKind::Sha1);
     for chunk in body.chunks(64 * 1024) {
-        check_cancellation(cancelled)?;
+        capture.check(cancelled)?;
         hash.update(chunk);
     }
     let actual = hash.try_finalize().map_err(|_| ReaderError::InvalidPack)?;
     if actual.as_slice() != trailer {
         return Err(ReaderError::InvalidPack);
     }
+    capture.check(cancelled)?;
     Ok(actual)
 }
 
 fn names(
     directory: &AuthorizedDirectory,
     cancelled: &AtomicBool,
+    capture: &ReadBudget,
 ) -> Result<Vec<(ObjectId, u64)>, ReaderError> {
+    capture.check(cancelled)?;
     let mut pairs = BTreeMap::<ObjectId, (bool, Option<u64>)>::new();
     for (number, entry) in directory.entries()?.enumerate() {
-        check_cancellation(cancelled)?;
+        capture.check(cancelled)?;
         if number >= DIRECTORY_LIMIT {
             return Err(ReaderError::LimitExceeded);
         }
@@ -93,6 +99,7 @@ fn names(
             return Err(ReaderError::LimitExceeded);
         }
     }
+    capture.check(cancelled)?;
     pairs
         .into_iter()
         .map(|(id, (index, size))| {
@@ -114,7 +121,7 @@ fn captured_file(
     let bytes = capture
         .read(directory, Path::new(name), limit, cancelled)?
         .ok_or(ReaderError::PackUnavailable)?;
-    check_cancellation(cancelled)?;
+    capture.check(cancelled)?;
     Ok(bytes)
 }
 
@@ -128,8 +135,9 @@ fn parse_index(
     pack_id: ObjectId,
     pack_size: u64,
     cancelled: &AtomicBool,
+    capture: &ReadBudget,
 ) -> Result<PackIndex, ReaderError> {
-    verify_checksum(bytes, cancelled)?;
+    verify_checksum(bytes, cancelled, capture)?;
     if bytes.len() < 1072 || pack_size < 32 || !bytes.starts_with(b"\xfftOc\0\0\0\x02") {
         return Err(ReaderError::InvalidPack);
     }
@@ -146,7 +154,7 @@ fn parse_index(
     let mut counts = [0u32; 256];
     let mut previous = None;
     for entry in file.iter() {
-        check_cancellation(cancelled)?;
+        capture.check(cancelled)?;
         if previous.is_some_and(|id| id >= entry.oid)
             || entry.pack_offset < 12
             || entry.pack_offset >= pack_size - HASH_LEN as u64
@@ -178,6 +186,7 @@ fn parse_index(
     {
         return Err(ReaderError::InvalidPack);
     }
+    capture.check(cancelled)?;
     Ok(PackIndex { by_id, by_offset })
 }
 
@@ -187,7 +196,7 @@ pub(super) fn read(
     cancelled: &AtomicBool,
     capture: &mut ReadBudget,
 ) -> Result<GitObject, ReaderError> {
-    check_cancellation(cancelled)?;
+    capture.check(cancelled)?;
     let directory = objects
         .optional_pack_directory()?
         .ok_or(ReaderError::MissingObject)?;
@@ -211,7 +220,7 @@ fn read_from_directory_budgeted(
 ) -> Result<GitObject, ReaderError> {
     let mut selected = None;
     let mut total = 0;
-    for (pack_id, pack_size) in names(directory, cancelled)? {
+    for (pack_id, pack_size) in names(directory, cancelled, capture)? {
         let bytes = captured_file(
             directory,
             &format!("pack-{pack_id}.idx"),
@@ -220,7 +229,7 @@ fn read_from_directory_budgeted(
             capture,
         )?;
         budget(&mut total, bytes.len(), INDEX_TOTAL_LIMIT)?;
-        let index = parse_index(&bytes, pack_id, pack_size, cancelled)?;
+        let index = parse_index(&bytes, pack_id, pack_size, cancelled, capture)?;
         if selected.is_none() {
             if let Some(&offset) = index.by_id.get(&id) {
                 selected = Some((pack_id, pack_size, offset, index));
@@ -238,7 +247,7 @@ fn read_from_directory_budgeted(
     if bytes.len() as u64 != pack_size {
         return Err(ReaderError::PackUnavailable);
     }
-    if verify_checksum(&bytes, cancelled)? != pack_id {
+    if verify_checksum(&bytes, cancelled, capture)? != pack_id {
         return Err(ReaderError::InvalidPack);
     }
     let pack = data::File::from_data(bytes, PathBuf::new(), HashKind::Sha1)
@@ -276,7 +285,7 @@ fn reconstruct(
     let mut work = 0;
     let mut inflater = gix_zlib::Inflate::default();
     loop {
-        check_cancellation(cancelled)?;
+        capture.check(cancelled)?;
         if !visited.insert(offset) {
             return Err(ReaderError::InvalidPack);
         }
@@ -298,6 +307,7 @@ fn reconstruct(
         if pack.entry_crc32(offset, bytes.len()) != crc {
             return Err(ReaderError::InvalidPack);
         }
+        capture.check(cancelled)?;
         let entry = data::Entry::from_bytes(bytes, offset, HashKind::Sha1)
             .map_err(|_| ReaderError::InvalidPack)?;
         let mut canonical = Vec::new();
@@ -316,7 +326,7 @@ fn reconstruct(
             return Err(ReaderError::LimitExceeded);
         }
         budget(&mut work, size, WORK_LIMIT)?;
-        capture.work(size)?;
+        capture.work(size, cancelled)?;
         let mut payload = vec![0; size];
         let consumed = pack
             .decompress_entry(&entry, &mut inflater, &mut payload)
@@ -324,6 +334,7 @@ fn reconstruct(
         if entry.data_offset.checked_add(consumed as u64) != Some(end) {
             return Err(ReaderError::InvalidPack);
         }
+        capture.check(cancelled)?;
         let base = match entry.header {
             Header::OfsDelta { base_distance } => Some(
                 entry
@@ -341,7 +352,7 @@ fn reconstruct(
                 return Err(ReaderError::LimitExceeded);
             }
             budget(&mut instruction_bytes, size, INSTRUCTION_LIMIT)?;
-            let (base_size, result_size) = validate_delta(&payload, cancelled)?;
+            let (base_size, result_size) = validate_delta(&payload, cancelled, capture)?;
             (Some(base_size), result_size)
         } else {
             (None, size)
@@ -384,7 +395,7 @@ fn reconstruct(
             .map(|entry| data::decode::entry::ResolvedBase::InPack(entry.entry.clone()))
     };
     for item in chain.iter().rev() {
-        check_cancellation(cancelled)?;
+        capture.check(cancelled)?;
         if item.base_size != previous_size {
             return Err(ReaderError::InvalidPack);
         }
@@ -399,14 +410,14 @@ fn reconstruct(
             budget(&mut cumulative, item.result_size, WORK_LIMIT)?;
         }
         budget(&mut work, cumulative, WORK_LIMIT)?;
-        capture.work(cumulative)?;
+        capture.work(cumulative, cancelled)?;
     }
     decoded
         .try_reserve_exact(allocation)
         .map_err(|_| ReaderError::LimitExceeded)?;
     let mut result = None;
     for item in chain.iter().rev() {
-        check_cancellation(cancelled)?;
+        capture.check(cancelled)?;
         let outcome = pack
             .decode_entry(
                 item.entry.clone(),
@@ -416,7 +427,7 @@ fn reconstruct(
                 &mut gix_pack::cache::Never,
             )
             .map_err(|_| ReaderError::InvalidPack)?;
-        check_cancellation(cancelled)?;
+        capture.check(cancelled)?;
         if decoded.len() != item.result_size
             || gix_object::compute_hash(HashKind::Sha1, outcome.kind, &decoded)
                 .map_err(|_| ReaderError::InvalidPack)?
@@ -424,17 +435,20 @@ fn reconstruct(
         {
             return Err(ReaderError::InvalidPack);
         }
+        capture.check(cancelled)?;
         result = Some((item.id, outcome.kind));
     }
     let (id, kind) = result.ok_or(ReaderError::InvalidPack)?;
     gix_object::ObjectRef::from_bytes(&decoded, kind, HashKind::Sha1)
         .map_err(|_| ReaderError::InvalidObject)?;
-    check_cancellation(cancelled)?;
-    Ok(GitObject {
+    capture.check(cancelled)?;
+    let object = GitObject {
         id,
         kind,
         data: decoded.into_boxed_slice().into_vec(),
-    })
+    };
+    capture.check(cancelled)?;
+    Ok(object)
 }
 
 fn read_size(bytes: &mut &[u8]) -> Result<usize, ReaderError> {
@@ -464,12 +478,16 @@ fn take_byte(bytes: &mut &[u8]) -> Result<u8, ReaderError> {
 }
 
 // Validate instructions without implementing reconstruction. Gitoxide performs the actual copy/insert.
-fn validate_delta(mut bytes: &[u8], cancelled: &AtomicBool) -> Result<(usize, usize), ReaderError> {
+fn validate_delta(
+    mut bytes: &[u8],
+    cancelled: &AtomicBool,
+    capture: &ReadBudget,
+) -> Result<(usize, usize), ReaderError> {
     let base_size = read_size(&mut bytes)?;
     let result_size = read_size(&mut bytes)?;
     let mut written = 0usize;
     while !bytes.is_empty() {
-        check_cancellation(cancelled)?;
+        capture.check(cancelled)?;
         let command = take_byte(&mut bytes)?;
         let size = if command & 128 != 0 {
             let mut offset = 0usize;
@@ -507,5 +525,6 @@ fn validate_delta(mut bytes: &[u8], cancelled: &AtomicBool) -> Result<(usize, us
     if written != result_size {
         return Err(ReaderError::InvalidPack);
     }
+    capture.check(cancelled)?;
     Ok((base_size, result_size))
 }

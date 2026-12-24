@@ -298,7 +298,7 @@ fn cancellation_deadline_and_shared_capture_bounds() {
         ReaderError::Cancelled
     );
     cancelled.store(false, Ordering::Relaxed);
-    let mut budget = ReadBudget::working();
+    let mut budget = ReadBudget::comparison();
     budget.deadline = Some(Instant::now());
     assert_eq!(
         capture(
@@ -321,7 +321,7 @@ fn cancellation_deadline_and_shared_capture_bounds() {
                 &reader,
                 &[],
                 &cancelled,
-                &mut ReadBudget::working(),
+                &mut ReadBudget::comparison(),
                 &mut entries
             )
             .unwrap_err(),
@@ -461,7 +461,7 @@ fn captures_tracked_type_changes_and_shared_comparison_budget() {
                 b"WORK",
                 None,
                 &cancel,
-                ReadBudget::working(),
+                ReadBudget::comparison(),
                 budget
             )
             .is_ok()
@@ -476,7 +476,7 @@ fn captures_tracked_type_changes_and_shared_comparison_budget() {
                 b"WORK",
                 None,
                 &cancel,
-                ReadBudget::working(),
+                ReadBudget::comparison(),
                 budget
             )
             .unwrap_err(),
@@ -492,7 +492,7 @@ fn captures_tracked_type_changes_and_shared_comparison_budget() {
                 b"WORK",
                 None,
                 &cancel,
-                ReadBudget::working(),
+                ReadBudget::comparison(),
                 budget
             )
             .unwrap_err(),

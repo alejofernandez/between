@@ -2,7 +2,7 @@
 use super::*;
 use crate::repository::{
     ComparisonMode, ReaderError,
-    session_fixtures::{Repo, commit, index, write_ref},
+    session_fixtures::{Repo, commit, index, with_capture_clock, write_ref},
 };
 use gix_object::Kind;
 use std::{
@@ -925,3 +925,24 @@ fn poisoned_owner_or_lifecycle_lock_fails_closed() {
 }
 
 mod diff;
+
+// SR-08, SR-31, SR-40: a deadline-limited refresh must not renew inactivity.
+#[test]
+fn staged_refresh_deadline_does_not_renew_idle() {
+    let (repo, _) = staged_and_work();
+    let tree = repo.write_object(Kind::Tree, b"");
+    let base = commit(&repo, tree, &[], "base", 1);
+    write_ref(&repo, "HEAD", base.to_string().as_bytes());
+    let (manager, token, clock) = redeemed(owner(&repo, b"HEAD", b"INDEX"), SCOPES, limits(), 1);
+    let (id, _, _) = summary(&manager, &token);
+    clock.advance(4);
+    let (result, _) = with_capture_clock(1, || manager.dispatch(&token, refresh(&id, 1)));
+    assert_eq!(
+        result,
+        Err(RepositorySessionError::Snapshot(SnapshotError::Read(
+            ReaderError::DeadlineExceeded
+        )))
+    );
+    clock.advance(1);
+    assert_eq!(manager.poll(), Ok(Some(EndReason::IdleTimeout)));
+}
