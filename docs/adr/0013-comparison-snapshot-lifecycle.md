@@ -14,7 +14,7 @@ Build the complete candidate beside the current snapshot. Publish the refreshed 
 
 ## Limits
 
-Reuse the capture limits and WORK deadline in [ADR 0010](0010-committed-tree-capture.md), [ADR 0011](0011-staged-index-capture.md) and [ADR 0012](0012-working-copy-capture.md). Count retained immutable leaves, their paths and blob bytes against candidate caps. Work on committed tree objects is not repeated on refresh. The old and candidate captures can coexist, so counted retained blob data can be up to 128 MiB plus bounded entry and decoder overhead. Reuse committed bytes without copying them. Allocator-wide memory consumption has not been measured.
+Reuse the capture limits in [ADR 0010](0010-committed-tree-capture.md), [ADR 0011](0011-staged-index-capture.md) and [ADR 0012](0012-working-copy-capture.md). [ADR 0021](0021-comparison-capture-deadline.md) extends the WORK deadline to all comparison captures and refreshes. Count retained immutable leaves, their paths and blob bytes against candidate caps. Work on committed tree objects is not repeated on refresh. The old and candidate captures can coexist, so counted retained blob data can be up to 128 MiB plus bounded entry and decoder overhead. Reuse committed bytes without copying them. Allocator-wide memory consumption has not been measured.
 
 ## Verification and limitations
 

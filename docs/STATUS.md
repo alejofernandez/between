@@ -59,10 +59,12 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-019](stories/US-019.md) landed at `7e999b1`. The local HTTP server now exercises the repository dispatcher in Unix tests with disposable committed and staged fixtures. Independent worktree and integrated `main` verification passed 187 Rust tests and all four local stages. See [ADR 0020](adr/0020-repository-http-fixtures.md).
 
+[US-020](stories/US-020.md) landed at `5a4f816`. One 30-second cooperative deadline now covers committed, staged and working-copy captures and refreshes. Independent verification passed 193 Rust tests and all four local stages in the worktree and on integrated `main`. See [ADR 0021](adr/0021-comparison-capture-deadline.md).
+
 ## Next steps
 
-1. Implement [US-020](stories/US-020.md) to extend the capture deadline to committed and staged comparisons. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
-2. Review filesystem containment, production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
+1. Review filesystem containment for initial root selection and concurrent replacement using disposable fixtures. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
+2. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions
 

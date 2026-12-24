@@ -59,6 +59,7 @@ These requirements are the target for the standalone release. They are not secur
 
 - **SR-31** Limits must exist for input size, diff size, file count, path length, nesting, memory use, and processing time. Exact values require measurement.
 - **SR-32** Long operations must be cancellable, and limit failures must not expose data outside the authorized scope.
+  [US-020](stories/US-020.md) verifies a shared 30-second cooperative deadline across committed, staged and working-copy captures and refreshes after reader preparation. Individual bounded calls may finish after expiry. See [ADR 0021](adr/0021-comparison-capture-deadline.md).
   The internal diff engine applies counted work, trace and output limits and a cooperative deadline to individual manifest and file-detail computations. Transport response limits and rendering limits still require verification. See [ADR 0015](adr/0015-bounded-diff-engine.md).
 - **SR-33** Security tests must cover the adversarial cases in `THREAT_MODEL.md` and map to requirement identifiers. Requirements must identify the threats they address and record verification evidence.
 - **SR-34** Dependency and toolchain versions must be reviewable and reproducible. Security-sensitive dependency additions require explicit review.

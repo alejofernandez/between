@@ -26,3 +26,4 @@ Individual decision records will be added as the design and technical investigat
 - [0018 — Computed synthetic diff contract](0018-computed-synthetic-diff-contract.md)
 - [0019 — Repository session diff dispatch](0019-repository-session-diff-dispatch.md)
 - [0020 — Repository sessions over local HTTP](0020-repository-http-fixtures.md)
+- [0021 — Comparison capture deadline](0021-comparison-capture-deadline.md)

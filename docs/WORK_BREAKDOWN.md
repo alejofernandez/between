@@ -85,7 +85,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-017](stories/US-017.md) | Connect diff engine to synthetic viewer | US-015, US-016, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
 | [US-018](stories/US-018.md) | Authorize computed diffs through repository session | US-014, US-015, US-017, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
 | [US-019](stories/US-019.md) | Connect repository sessions to local HTTP | US-018, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
-| [US-020](stories/US-020.md) | Bound committed and staged capture time | US-012, US-013, US-019 | `assigned` | Implementer (Codex), Lead review |
+| [US-020](stories/US-020.md) | Bound committed and staged capture time | US-012, US-013, US-019 | `landed` | Implementer (Codex), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -98,6 +98,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-018:** Implementer, Codex sub-agent (GPT-6, `/root/us_018`). Branch `feat/m2-us-018-repository-diff-session`, dedicated worktree `between-us-018/Code diff tool`, base `17b7c17`. Reviewed and fast-forwarded `a8c8095`. The Lead independently passed the 177 Rust tests, four verification stages, ten frontend and eleven host unit checks, exact asset rebuild and 27 ordinary browser check groups on the worktree and integrated `main`. Four repeatable screenshots matched US-017 and both reviewed revisions without changes. Cargo.lock and npm locks are unchanged, with 98 macOS normal/build packages. See [ADR 0019](adr/0019-repository-session-diff-dispatch.md). Repository-backed transport and real-data acceptance remain open.
 
 - **US-019:** Implementer, Codex sub-agent (GPT-6, `/root/us_019`). Branch `feat/m2-us-019-repository-http`, dedicated worktree `between-us-019/Code diff tool`, base `96eaa0e`. Reviewed and fast-forwarded `7e999b1`. Lead verification passed all 187 Rust tests and four local stages in the worktree and on integrated `main`. The 98-package graph is unchanged. See [ADR 0020](adr/0020-repository-http-fixtures.md) for the test-only adapter and delivery limits.
+
+- **US-020:** Implementer, Codex sub-agent (GPT-6, `/root/us_020`). Branch `feat/m2-us-020-capture-deadline`, dedicated worktree `between-us-020/Code diff tool`, base `fdd7803`. Reviewed and fast-forwarded `5a4f816`. The Lead passed 10 focused deadline tests and independently verified all 193 Rust tests and four local stages in the worktree and on integrated `main`. The 98-package graph is unchanged. See [ADR 0021](adr/0021-comparison-capture-deadline.md).
 
 ## Later milestones
 

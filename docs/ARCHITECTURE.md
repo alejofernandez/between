@@ -116,6 +116,8 @@ US-010 traverses the pinned effective base and target trees and captures ordered
 
 US-011 captures the selected worktree's full index v2/v3 and its staged object bytes. It verifies the captured index checksum and entry structure, with explicit errors for unsupported features. The index capture shares the same leaf representation and comparison limits as committed trees, and supports direct comparison with a committed revision in either direction. See [ADR 0011](adr/0011-staged-index-capture.md).
 
+[US-020](stories/US-020.md) applies one cooperative 30-second deadline across revision resolution, both capture sides and each refresh after reader preparation. See [ADR 0021](adr/0021-comparison-capture-deadline.md).
+
 US-012 captures the working copy from the authorized directory descriptor. It uses a single validated index for tracked-path classification and optional staged capture, and verifies filesystem identities and stamps around reads. It uses conservative nested-repository checks, local ignore matching, aggregate limits and an operation deadline. Direct comparisons with `INDEX` or a committed revision are available internally. See [ADR 0012](adr/0012-working-copy-capture.md) for limitations.
 
 US-013 introduces an internal snapshot owner that retains the authorized reader and original resolved endpoints. Manual recapture replaces only mutable sides after the complete candidate succeeds. An owner-local generation identifies the current captured bytes for consistent reads. See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md).
