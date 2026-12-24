@@ -1,6 +1,6 @@
 # 0022 — Scale target and limit principles
 
-Status: agreed direction. US-022 to US-024 are implemented ([ADR 0023](0023-paged-changed-file-list.md), [ADR 0024](0024-changed-content-capture.md), [ADR 0025](0025-closed-content.md)). The target is a design goal, not a verified property.
+Status: agreed direction. US-022 to US-025 are implemented ([ADR 0023](0023-paged-changed-file-list.md), [ADR 0024](0024-changed-content-capture.md), [ADR 0025](0025-closed-content.md), [ADR 0026](0026-bounded-merge-base-walk.md)). The target is a design goal, not a verified property.
 
 ## Context
 

@@ -69,10 +69,12 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-024](stories/US-024.md) landed at `27af1df`. Lockfiles and files above 512 KiB are listed but stay closed until requested. Binary files are described by size and object ID. Checks passed on integrated `main`. See [ADR 0025](adr/0025-closed-content.md).
 
+[US-025](stories/US-025.md) landed at `d92f2dd`. The merge base is found by reading about as many commits as were added since it. Checks passed on integrated `main`. See [ADR 0026](adr/0026-bounded-merge-base-walk.md).
+
 ## Next steps
 
 1. Review filesystem containment for initial root selection and concurrent replacement using disposable fixtures. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
-2. Reach the everyday project scale in [ADR 0022](adr/0022-scale-target-and-limits.md): about 20,000 tracked and 2,000 changed files. US-025 is assigned.
+2. US-022 to US-025 implement the everyday project scale in [ADR 0022](adr/0022-scale-target-and-limits.md): about 20,000 tracked and 2,000 changed files. Known gaps are packs above 64 MiB or 100,000 objects, which fail the whole comparison, and diffs above 2,048 rows, which cannot be shown.
 3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions

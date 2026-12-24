@@ -66,7 +66,7 @@ See ADRs [0008](../docs/adr/0008-packed-object-reader.md), [0009](../docs/adr/00
 | Index file / ignore file | 8 MiB / 64 KiB (1 MiB cumulative ignore-source bytes) |
 | WORK operation deadline | 30 seconds; checked cooperatively |
 
-These are enforced counters and input limits in the supported path. US-023 measured time and peak memory on one synthetic repository of the target size. Worst-case duration and memory remain unmeasured. The merge-base algorithm traverses complete histories. Packs are captured once per comparison unless the 128 MiB retention limit forces a reread. Only changed content is read ([ADR 0024](../docs/adr/0024-changed-content-capture.md)). Comparisons in larger repositories may still fail explicitly, mainly through long histories and large packs.
+These are enforced counters and input limits in the supported path. US-023 measured time and peak memory on one synthetic repository of the target size. Worst-case duration and memory remain unmeasured. The merge-base walk usually reads only commits added since the merge base ([ADR 0026](../docs/adr/0026-bounded-merge-base-walk.md)). Packs are captured once per comparison unless the 128 MiB retention limit forces a reread. Only changed content is read ([ADR 0024](../docs/adr/0024-changed-content-capture.md)). Comparisons in larger repositories may still fail explicitly, mainly through large packs, or long histories without a single merge base.
 
 ## Remaining work before real-data exposure
 

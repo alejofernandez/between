@@ -2,6 +2,8 @@
 
 Status: implemented and locally verified using synthetic SHA-1 repositories.
 
+[ADR 0026](0026-bounded-merge-base-walk.md) supersedes the complete traversal for merge bases. [ADR 0024](0024-changed-content-capture.md) raises the lookup limit to 16,384.
+
 ## Decision
 
 Resolve `HEAD`, full SHA-1 object IDs, and exact branch, tag or remote-tracking ref names. Short names must match at most one supported namespace. Fully qualified names must be within `refs/heads/`, `refs/tags/` or `refs/remotes/`. A full 40-digit hexadecimal input denotes an object ID. Short hexadecimal names can match an exact ref, but object ID prefix search and revision expressions are unsupported.

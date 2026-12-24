@@ -90,7 +90,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-022](stories/US-022.md) | Page the changed file list | US-017, US-018, US-019 | `landed` | Implementer (Claude Sonnet), Lead review |
 | [US-023](stories/US-023.md) | Capture only changed content | US-021, US-022 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-024](stories/US-024.md) | Keep large, binary and lockfile content closed until requested | US-022, US-023 | `landed` | Implementer (Claude Opus), Lead review |
-| [US-025](stories/US-025.md) | Resolve merge bases without reading the full history | US-021 | `assigned` | Implementer (Claude Sonnet), Lead review |
+| [US-025](stories/US-025.md) | Resolve merge bases without reading the full history | US-021 | `landed` | Implementer (Claude Sonnet), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -114,7 +114,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 - **US-024:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story adds a new way to read working files. Branch `feat/m2-us-024-closed-content`, dedicated worktree `between-us-024/Code diff tool`, base `5ab8c49`. Reviewed and fast-forwarded `27af1df`. All 258 Rust tests, frontend and host unit tests, and the three-engine browser suite passed in the worktree and on integrated `main`. See [ADR 0025](adr/0025-closed-content.md).
 
-- **US-025:** Implementer, Claude Sonnet sub-agent. The brief fixes the algorithm, and the previous one serves as an oracle. Branch `feat/m2-us-025-merge-base`, dedicated worktree `between-us-025/Code diff tool`. The base is the commit that records this assignment.
+- **US-025:** Implementer, Claude Sonnet sub-agent. The brief fixes the algorithm, and the previous one serves as an oracle. Branch `feat/m2-us-025-merge-base`, dedicated worktree `between-us-025/Code diff tool`, base `e36c76f`. Reviewed and fast-forwarded `d92f2dd`. All 265 Rust tests passed in the worktree and on integrated `main`. See [ADR 0026](adr/0026-bounded-merge-base-walk.md).
 
 ## Later milestones
 
