@@ -57,10 +57,12 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-018](stories/US-018.md) landed at `a8c8095`. The internal repository-session dispatcher computes generation-bound manifests and selected details with shared bounded RPC v2 conversion and lifecycle checks. Independent worktree and integrated `main` validation passed 177 Rust tests, four Rust stages, ten frontend and eleven host unit checks, exact asset rebuild and 27 ordinary browser check groups. Four repeatable visual states matched US-017 exactly. The Cargo lockfile and 98-package macOS graph remained unchanged. See [ADR 0019](adr/0019-repository-session-diff-dispatch.md).
 
+[US-019](stories/US-019.md) landed at `7e999b1`. The local HTTP server now exercises the repository dispatcher in Unix tests with disposable committed and staged fixtures. Independent worktree and integrated `main` verification passed 187 Rust tests and all four local stages. See [ADR 0020](adr/0020-repository-http-fixtures.md).
+
 ## Next steps
 
-1. Implement [US-019](stories/US-019.md) using disposable synthetic repositories. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
-2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
+1. Extend the capture deadline to committed and staged comparisons and verify cancellation and resource limits using synthetic fixtures. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
+2. Review filesystem containment, production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions
 

@@ -1,6 +1,6 @@
 # 0019 — Repository session diff dispatch
 
-Status: implemented internally and verified using synthetic Git repositories. The standalone application still uses fixed synthetic captured data. Real repository transport and release acceptance remain open.
+Status: implemented internally and verified using synthetic Git repositories. The standalone application still uses fixed synthetic captured data. [ADR 0020](0020-repository-http-fixtures.md) covers the test-only HTTP adapter. Real repository transport and release acceptance remain open.
 
 ## Decision
 
