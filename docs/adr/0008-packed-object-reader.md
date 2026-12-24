@@ -12,8 +12,16 @@ Use the retained object directory to open its `pack` subdirectory and enumerate 
 
 - Support pack versions 2 and 3, version 2 indices, canonical entry headers and self-contained packs. Verify index checksums, sorted IDs, offsets, fan-out and pack association. Verify the selected pack checksum, header and count. Unselected pack payloads are not read.
 - Before reconstructing a requested object's delta chain, validate indexed entry ranges, CRC32, complete compressed streams, base references, declared sizes, and copy/insert instruction bounds. Detect cycles, including reference-delta cycles. Use Gitoxide to reconstruct each member from the captured pack and verify its indexed object hash. Decode the returned object from bytes. Unrequested entries are not inflated.
-- The initial lookup budgets are 4096 directory entries, 64 pack/index pairs, 8 MiB per index and 32 MiB total index bytes, 64 MiB per selected pack, and 100000 entries per index. A chain may contain up to 64 delta steps. Each inflated instruction payload or reconstructed object is limited to 4 MiB, cumulative instructions to 16 MiB, decoder work allocation to 24 MiB, and total inflated/reconstructed work to 128 MiB. The work bound accounts for repeated reconstruction when verifying every member. There is no cross-lookup cache.
+- The initial lookup budgets are 4096 directory entries, 64 pack/index pairs, 8 MiB per index and 32 MiB total index bytes, 64 MiB per selected pack, and 100000 entries per index. A chain may contain up to 64 delta steps. Each inflated instruction payload or reconstructed object is limited to 4 MiB, cumulative instructions to 16 MiB, decoder work allocation to 24 MiB, and total inflated/reconstructed work to 128 MiB. The work bound accounts for repeated reconstruction when verifying every member. Lookups within one comparison share verified packs, as described below.
 - Retain the previous no-follow, hardlink and cross-device descendant checks. Check cancellation around bounded reads, hashing, chain preflight and reconstruction. Kernel reads and individual bounded library calls do not provide immediate interruption.
+
+## Captures shared within an operation
+
+[US-021](../stories/US-021.md) replaces the original per-lookup capture. The operation's read budget owns the verified pack bytes and parsed indices, so they are dropped with it. Separate comparisons, refreshes and standalone lookups never share captures. CRC, delta and object hash checks still run for every returned object.
+
+Retain at most 128 MiB of pack bytes. Release retained packs before a read that would exceed the limit, and charge any reread to the file budget. Parsed indices are kept in addition, bounded by the 32 MiB total index limit. Rescan the pack directory at most once per lookup when an object is unknown or its pack has gone. A failed scan retains no listing.
+
+A corrupt pack or index added after the scan is therefore not noticed until a lookup triggers a rescan. Some concurrent repacks still return an error.
 
 ## Verification and limitations
 

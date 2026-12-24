@@ -6,6 +6,8 @@ Status: Lead acceptance review of the internal repository and session backend. T
 
 [US-020](../docs/stories/US-020.md) closes the committed and staged capture deadline gap identified in the original review below. The [shared deadline](../docs/adr/0021-comparison-capture-deadline.md) covers both endpoints and refresh after reader preparation. The Lead independently verified 193 Rust tests on the worktree and integrated `main`. Individual bounded calls may finish after expiry. Peak memory, throughput and real-data delivery remain open.
 
+[US-021](../docs/stories/US-021.md) removes the repeated pack captures identified below. One comparison now shares verified packs, with at most 128 MiB of pack bytes retained. Peak memory on large packs and full-history traversal remain open.
+
 ## Verification
 
 Reviewed revision `0058d60` (US-014 implementation `5c7ca1c`) on macOS arm64 with Rust 1.85.0.
@@ -57,14 +59,14 @@ See ADRs [0008](../docs/adr/0008-packed-object-reader.md), [0009](../docs/adr/00
 | Captured file bytes / inflated or reconstructed work | 512 MiB each per comparison |
 | Object lookups / parent edges | 4096 / 32768 per comparison |
 | Individual object or regular working file | 4 MiB |
-| Selected pack / pack index | 64 MiB / 8 MiB (32 MiB total index reads per lookup) |
+| Selected pack / pack index | 64 MiB / 8 MiB (32 MiB total index bytes per pack scan) |
 | Captured entries / constructed path bytes | 32768 / 16 MiB |
 | Depth / component / full path | 64 / 255 bytes / 4096 bytes |
 | Retained blob bytes | 64 MiB (up to 128 MiB counted during refresh, plus overhead) |
 | Index file / ignore file | 8 MiB / 64 KiB (1 MiB cumulative ignore-source bytes) |
 | WORK operation deadline | 30 seconds; checked cooperatively |
 
-These are enforced counters and input limits in the supported path. Peak process memory and worst-case duration remain unmeasured. The merge-base algorithm traverses complete histories, and packed object lookups repeat pack capture and verification. Comparisons in normal larger repositories may fail explicitly even before diff computation.
+These are enforced counters and input limits in the supported path. Peak process memory and worst-case duration remain unmeasured. The merge-base algorithm traverses complete histories. Packs are captured once per comparison unless the 128 MiB retention limit forces a reread. Comparisons in normal larger repositories may fail explicitly even before diff computation.
 
 ## Remaining work before real-data exposure
 
@@ -73,7 +75,7 @@ These are enforced counters and input limits in the supported path. Peak process
 | Browser isolation (release gate) | The spike observed navigation/resource requests to the local listener and transferable port authority before detection. A compromised viewer with a live capability may receive authorized data. Review the residual risk with the maintainer, evaluate mitigation using permitted evidence and record any accepted limitation explicitly under SR-37. Strict CSP and backend authorization alone cannot prove general non-exfiltration. Keep real data outside the browser until resolved. |
 | Filesystem containment | Verify remaining platform mount and concurrent replacement cases, including initial root selection, nested repositories and special files. Resolve supported-platform containment and fail-closed behavior before representing these controls as a complete boundary. |
 | Ignore policy | Agree how to handle global excludes without automatic external file reads. The current repository-local behavior can include globally ignored files. A proposal is to authorize specific external rule sources explicitly and fail capture when applicable ignore status cannot be established. This needs a product decision before enabling real-data WORK with untracked files. |
-| Availability and resource bounds | The internal capture deadline is implemented in US-020. Measure memory and response/queue behavior, and test cancellation across the future CLI and transport. Evaluate repeated pack reads and full-history traversal on authorized fixtures before daily-use performance claims. |
+| Availability and resource bounds | The internal capture deadline is implemented in US-020. Measure memory and response/queue behavior, and test cancellation across the future CLI and transport. Evaluate large packs and full-history traversal on authorized fixtures before daily-use performance claims. |
 | Supported formats and fidelity | Record the initial supported Git subset, explicit errors and remaining decisions (v4, split/sparse, conflicts, SHA-256, abbreviated hashes, multiple best bases, local merge-base). Compare representative synthetic results against expected Git behavior and measure actual diff fidelity in M2. |
 | Authorization and delivery | Bind real CLI input to the prepared owner before issuance. The transport must enforce the typed dispatcher and bounded queue/response behavior, poll lifetime independently, schedule blocking capture off the event loop, and suppress late delivery when possible. Confirm that wire schema, generation and context access cannot widen scopes or select another resource. |
 | Rendering and dependency validation | Keep repository-driven names, diffs, symlink text and binary/context data inert. Test malicious text, encoding and large-diff fixtures in the actual M2 bundle. Review dependency advisories and supported-platform behavior before release. |

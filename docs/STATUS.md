@@ -61,6 +61,8 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-020](stories/US-020.md) landed at `5a4f816`. One 30-second cooperative deadline now covers committed, staged and working-copy captures and refreshes. Independent verification passed 193 Rust tests and all four local stages in the worktree and on integrated `main`. See [ADR 0021](adr/0021-comparison-capture-deadline.md).
 
+[US-021](stories/US-021.md) landed at `6da5e73`. A comparison now captures each pack once, so ordinary cloned repositories no longer exhaust the file budget. Independent review and integrated `main` verification passed, with 201 Rust tests and all four local stages. Packs above 64 MiB or 100000 objects are still rejected. See [ADR 0008](adr/0008-packed-object-reader.md).
+
 ## Next steps
 
 1. Review filesystem containment for initial root selection and concurrent replacement using disposable fixtures. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.

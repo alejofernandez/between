@@ -86,6 +86,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-018](stories/US-018.md) | Authorize computed diffs through repository session | US-014, US-015, US-017, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
 | [US-019](stories/US-019.md) | Connect repository sessions to local HTTP | US-018, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
 | [US-020](stories/US-020.md) | Bound committed and staged capture time | US-012, US-013, US-019 | `landed` | Implementer (Codex), Lead review |
+| [US-021](stories/US-021.md) | Capture each pack once per comparison | US-008, US-020 | `landed` | Lead (Claude), independent agent review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -100,6 +101,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-019:** Implementer, Codex sub-agent (GPT-6, `/root/us_019`). Branch `feat/m2-us-019-repository-http`, dedicated worktree `between-us-019/Code diff tool`, base `96eaa0e`. Reviewed and fast-forwarded `7e999b1`. Lead verification passed all 187 Rust tests and four local stages in the worktree and on integrated `main`. The 98-package graph is unchanged. See [ADR 0020](adr/0020-repository-http-fixtures.md) for the test-only adapter and delivery limits.
 
 - **US-020:** Implementer, Codex sub-agent (GPT-6, `/root/us_020`). Branch `feat/m2-us-020-capture-deadline`, dedicated worktree `between-us-020/Code diff tool`, base `fdd7803`. Reviewed and fast-forwarded `5a4f816`. The Lead passed 10 focused deadline tests and independently verified all 193 Rust tests and four local stages in the worktree and on integrated `main`. The 98-package graph is unchanged. See [ADR 0021](adr/0021-comparison-capture-deadline.md).
+
+- **US-021:** Lead (Claude Opus 5.6), assigned directly by the maintainer. Branch `fix/m2-us-021-pack-reuse`, dedicated worktree `between-us-021/Code diff tool`, base `614d1e7`. Independently reviewed by a Claude Sonnet sub-agent at `8c89cfe`, with no blocking findings. The Lead addressed the allocation and test coverage findings in `6da5e73` and fast-forwarded. All 201 Rust tests and four local stages passed in the worktree and on integrated `main`. See [ADR 0008](adr/0008-packed-object-reader.md).
 
 ## Later milestones
 
