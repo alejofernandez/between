@@ -67,10 +67,12 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-023](stories/US-023.md) landed at `ae6499b`. A comparison reads content only for files that differ, so its cost follows the size of the change. One file above 4 MiB no longer fails the comparison. Checks passed on integrated `main`. See [ADR 0024](adr/0024-changed-content-capture.md).
 
+[US-024](stories/US-024.md) landed at `27af1df`. Lockfiles and files above 512 KiB are listed but stay closed until requested. Binary files are described by size and object ID. Checks passed on integrated `main`. See [ADR 0025](adr/0025-closed-content.md).
+
 ## Next steps
 
 1. Review filesystem containment for initial root selection and concurrent replacement using disposable fixtures. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
-2. Reach the everyday project scale in [ADR 0022](adr/0022-scale-target-and-limits.md): about 20,000 tracked and 2,000 changed files. US-024 is assigned. US-025 needs drilling.
+2. Reach the everyday project scale in [ADR 0022](adr/0022-scale-target-and-limits.md): about 20,000 tracked and 2,000 changed files. US-025 is assigned.
 3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions

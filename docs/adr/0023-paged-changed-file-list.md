@@ -1,6 +1,6 @@
 # 0023 — Paged changed file list
 
-Status: implemented for `--demo` and in the internal repository dispatcher. Real-data browser acceptance is open.
+Status: implemented for `--demo` and in the internal repository dispatcher. Real-data browser acceptance is open. [ADR 0025](0025-closed-content.md) moves the protocol to version 4 and keeps the paging rules.
 
 ## Decision
 

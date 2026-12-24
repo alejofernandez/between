@@ -2,6 +2,8 @@
 
 Status: implemented in the internal repository reader and locally verified with synthetic repositories.
 
+[ADR 0025](0025-closed-content.md) also leaves out lockfiles and files above 512 KiB, and loads omitted content on request.
+
 ## Decision
 
 List both sides of a comparison by path, kind and object ID first. Read content only for entries that differ. An entry is unchanged only when all three are equal on both sides. File sizes, times and cached index metadata are never evidence that a file is unchanged.

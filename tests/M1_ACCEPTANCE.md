@@ -58,7 +58,7 @@ See ADRs [0008](../docs/adr/0008-packed-object-reader.md), [0009](../docs/adr/00
 | --- | --- |
 | Captured file bytes / inflated or reconstructed work | 512 MiB each per comparison |
 | Object lookups / parent edges | 16384 / 32768 per comparison |
-| Content of an individual object or working file | 4 MiB. A larger file is listed without content |
+| Content of an individual object or working file | 4 MiB. Above 512 KiB it is loaded only on request ([ADR 0025](../docs/adr/0025-closed-content.md)) |
 | Selected pack / pack index | 64 MiB / 8 MiB (32 MiB total index bytes per pack scan) |
 | Listed files per side / entries across both sides / constructed path bytes | 32768 / 131072 / 16 MiB |
 | Depth / component / full path | 64 / 255 bytes / 4096 bytes |
