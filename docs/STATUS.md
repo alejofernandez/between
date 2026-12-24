@@ -63,10 +63,12 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-021](stories/US-021.md) landed at `6da5e73`. A comparison now captures each pack once, so ordinary cloned repositories no longer exhaust the file budget. Independent review and integrated `main` verification passed, with 201 Rust tests and all four local stages. Packs above 64 MiB or 100000 objects are still rejected. See [ADR 0008](adr/0008-packed-object-reader.md).
 
+[US-022](stories/US-022.md) landed at `924c837`. The viewer lists up to 2,000 changed files through bounded pages and explains larger comparisons without ending the session. Rust, frontend and three-engine browser checks passed on integrated `main`. See [ADR 0023](adr/0023-paged-changed-file-list.md).
+
 ## Next steps
 
 1. Review filesystem containment for initial root selection and concurrent replacement using disposable fixtures. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
-2. Reach the everyday project scale in [ADR 0022](adr/0022-scale-target-and-limits.md): about 20,000 tracked and 2,000 changed files. US-022 is assigned. US-023 to US-025 need drilling.
+2. Reach the everyday project scale in [ADR 0022](adr/0022-scale-target-and-limits.md): about 20,000 tracked and 2,000 changed files. US-023 is next. US-023 to US-025 need drilling.
 3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions

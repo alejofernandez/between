@@ -1,6 +1,6 @@
 # 0022 — Scale target and limit principles
 
-Status: agreed direction. Implementation starts with US-022. The target is a design goal, not a verified property.
+Status: agreed direction. US-022 is implemented ([ADR 0023](0023-paged-changed-file-list.md)). The target is a design goal, not a verified property.
 
 ## Context
 
@@ -12,7 +12,7 @@ Three costs currently depend on repository size rather than change size:
 - one tracked file above 4 MiB fails the whole comparison;
 - merge-base resolution reads the complete commit history within the same lookup limit.
 
-The viewer contract also rejects more than 64 changed files, because the whole file list travels in one response.
+When this was decided, the viewer contract also rejected more than 64 changed files, because the whole file list travelled in one response.
 
 ## Decision
 

@@ -28,3 +28,4 @@ Individual decision records will be added as the design and technical investigat
 - [0020 — Repository sessions over local HTTP](0020-repository-http-fixtures.md)
 - [0021 — Comparison capture deadline](0021-comparison-capture-deadline.md)
 - [0022 — Scale target and limit principles](0022-scale-target-and-limits.md)
+- [0023 — Paged changed file list](0023-paged-changed-file-list.md)

@@ -2,6 +2,8 @@
 
 Status: implemented for `--demo`. [ADR 0019](0019-repository-session-diff-dispatch.md) reuses the bounded conversion in the internal repository-backed dispatcher. Real-data browser acceptance is open.
 
+Superseded in part by [ADR 0023](0023-paged-changed-file-list.md): RPC version 3 pages the changed file list and replaces the 64 file limit.
+
 ## Decision
 
 Prepare fixed, sorted synthetic base and target entries before issuing a ticket. The standalone demo borrows those entries through the same bounded `DiffManifest` algorithm used by the Unix repository snapshot API. It computes the manifest and selected detail on demand. The old hand-authored response fixture is used only by frontend unit tests. Demo A has eleven changed entries; Demo B is empty. Generation is fixed at 1 for both demos.

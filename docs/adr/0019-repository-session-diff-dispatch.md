@@ -2,6 +2,8 @@
 
 Status: implemented internally and verified using synthetic Git repositories. The standalone application still uses fixed synthetic captured data. [ADR 0020](0020-repository-http-fixtures.md) covers the test-only HTTP adapter. Real repository transport and release acceptance remain open.
 
+Superseded in part by [ADR 0023](0023-paged-changed-file-list.md): RPC version 3 pages the changed file list and replaces the 64 file limit.
+
 ## Decision
 
 Add `Manifest` and `Detail` to the typed `RepositorySessionManager` dispatcher under the existing `diff:read` scope. Both requests supply the session's comparison ID, current snapshot generation and a positive safe-integer RPC correlation ID. A detail request also supplies a file ID (`f1` through `f64`), a one-based position in that generation's deterministic manifest. The comparison and file IDs are resource selectors. Authentication requires the active session token.
