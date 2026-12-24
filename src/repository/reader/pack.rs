@@ -15,6 +15,8 @@ const PAIR_LIMIT: usize = 64;
 const INDEX_LIMIT: usize = 8 * 1024 * 1024;
 const INDEX_TOTAL_LIMIT: usize = 32 * 1024 * 1024;
 const PACK_LIMIT: usize = 64 * 1024 * 1024;
+/// Verified pack bytes kept between lookups. At least one maximum-size pack fits.
+const RETAINED_LIMIT: usize = 2 * PACK_LIMIT;
 const ENTRY_LIMIT: u32 = 100_000;
 const DELTA_LIMIT: usize = 64;
 const INSTRUCTION_LIMIT: usize = 16 * 1024 * 1024;
@@ -218,51 +220,172 @@ fn read_from_directory_budgeted(
     cancelled: &AtomicBool,
     capture: &mut ReadBudget,
 ) -> Result<GitObject, ReaderError> {
-    let mut selected = None;
-    let mut total = 0;
-    for (pack_id, pack_size) in names(directory, cancelled, capture)? {
+    // Detach the cache so that loading can charge the budget which owns it.
+    let mut packs = std::mem::take(&mut capture.packs);
+    let result = packs.read(directory, id, cancelled, capture);
+    capture.packs = packs;
+    result
+}
+
+struct CapturedPack {
+    id: ObjectId,
+    size: u64,
+    index_bytes: usize,
+    index: PackIndex,
+    data: Option<data::File<Vec<u8>>>,
+}
+
+/// Verified packs captured by one operation. A `ReadBudget` owns this cache, so
+/// it never outlives a comparison and never serves a different repository.
+/// Standalone lookups use a fresh budget and therefore capture packs each time.
+pub(super) struct PackCache {
+    packs: Vec<CapturedPack>,
+    pub(super) retained_limit: usize,
+}
+
+impl Default for PackCache {
+    fn default() -> Self {
+        Self {
+            packs: Vec::new(),
+            retained_limit: RETAINED_LIMIT,
+        }
+    }
+}
+
+impl PackCache {
+    fn read(
+        &mut self,
+        directory: &AuthorizedDirectory,
+        id: ObjectId,
+        cancelled: &AtomicBool,
+        capture: &mut ReadBudget,
+    ) -> Result<GitObject, ReaderError> {
+        // Another process may repack during the operation. Rescan once when the
+        // known packs lack the object or its pack is no longer readable.
+        let mut rescanned = false;
+        loop {
+            capture.check(cancelled)?;
+            let found = self
+                .packs
+                .iter()
+                .enumerate()
+                .find_map(|(n, pack)| pack.index.by_id.get(&id).map(|offset| (n, *offset)));
+            if let Some((position, offset)) = found {
+                match self.load(position, directory, cancelled, capture) {
+                    Err(ReaderError::PackUnavailable) if !rescanned => {}
+                    Err(error) => return Err(error),
+                    Ok(()) => {
+                        let pack = &self.packs[position];
+                        let data = pack.data.as_ref().ok_or(ReaderError::PackUnavailable)?;
+                        return reconstruct(data, &pack.index, offset, cancelled, capture);
+                    }
+                }
+            } else if rescanned {
+                return Err(ReaderError::MissingObject);
+            }
+            self.scan(directory, cancelled, capture)?;
+            rescanned = true;
+        }
+    }
+
+    /// Replace the known packs with the current listing, keeping captures of
+    /// unchanged packs. A failed scan leaves nothing that could be mistaken for
+    /// a complete listing.
+    fn scan(
+        &mut self,
+        directory: &AuthorizedDirectory,
+        cancelled: &AtomicBool,
+        capture: &mut ReadBudget,
+    ) -> Result<(), ReaderError> {
+        let mut known = std::mem::take(&mut self.packs);
+        let mut packs = Vec::new();
+        let mut total = 0;
+        for (id, size) in names(directory, cancelled, capture)? {
+            let pack = match known.iter().position(|p| p.id == id && p.size == size) {
+                Some(position) => known.swap_remove(position),
+                None => {
+                    let bytes = captured_file(
+                        directory,
+                        &format!("pack-{id}.idx"),
+                        INDEX_LIMIT.min(INDEX_TOTAL_LIMIT - total),
+                        cancelled,
+                        capture,
+                    )?;
+                    CapturedPack {
+                        id,
+                        size,
+                        index_bytes: bytes.len(),
+                        index: parse_index(&bytes, id, size, cancelled, capture)?,
+                        data: None,
+                    }
+                }
+            };
+            budget(&mut total, pack.index_bytes, INDEX_TOTAL_LIMIT)?;
+            packs.push(pack);
+        }
+        self.packs = packs;
+        Ok(())
+    }
+
+    /// Capture and verify the selected pack unless this operation already holds it.
+    fn load(
+        &mut self,
+        position: usize,
+        directory: &AuthorizedDirectory,
+        cancelled: &AtomicBool,
+        capture: &mut ReadBudget,
+    ) -> Result<(), ReaderError> {
+        if self.packs[position].data.is_some() {
+            return Ok(());
+        }
+        // Release other packs before reading, so that peak memory stays bounded.
+        // Any repeated capture is charged to the operation's file budget again.
+        let size = usize::try_from(self.packs[position].size)
+            .ok()
+            .filter(|size| *size <= PACK_LIMIT)
+            .ok_or(ReaderError::LimitExceeded)?;
+        if self.retained_bytes().saturating_add(size) > self.retained_limit {
+            for pack in &mut self.packs {
+                pack.data = None;
+            }
+        }
+        let pack = &mut self.packs[position];
         let bytes = captured_file(
             directory,
-            &format!("pack-{pack_id}.idx"),
-            INDEX_LIMIT.min(INDEX_TOTAL_LIMIT - total),
+            &format!("pack-{}.pack", pack.id),
+            PACK_LIMIT,
             cancelled,
             capture,
         )?;
-        budget(&mut total, bytes.len(), INDEX_TOTAL_LIMIT)?;
-        let index = parse_index(&bytes, pack_id, pack_size, cancelled, capture)?;
-        if selected.is_none() {
-            if let Some(&offset) = index.by_id.get(&id) {
-                selected = Some((pack_id, pack_size, offset, index));
-            }
+        if bytes.len() as u64 != pack.size {
+            return Err(ReaderError::PackUnavailable);
         }
+        if verify_checksum(&bytes, cancelled, capture)? != pack.id {
+            return Err(ReaderError::InvalidPack);
+        }
+        let data = data::File::from_data(bytes, PathBuf::new(), HashKind::Sha1)
+            .map_err(|_| ReaderError::InvalidPack)?
+            .with_alloc_limit_bytes(Some(ALLOCATION_LIMIT));
+        let offsets = &pack.index.by_offset;
+        if data.num_objects() as usize != offsets.len()
+            || offsets.first_key_value().map(|(offset, _)| *offset) != Some(12)
+            || offsets
+                .last_key_value()
+                .is_none_or(|(offset, _)| *offset >= data.pack_end() as u64)
+        {
+            return Err(ReaderError::InvalidPack);
+        }
+        pack.data = Some(data);
+        Ok(())
     }
-    let (pack_id, pack_size, offset, index) = selected.ok_or(ReaderError::MissingObject)?;
-    let bytes = captured_file(
-        directory,
-        &format!("pack-{pack_id}.pack"),
-        PACK_LIMIT,
-        cancelled,
-        capture,
-    )?;
-    if bytes.len() as u64 != pack_size {
-        return Err(ReaderError::PackUnavailable);
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.packs
+            .iter()
+            .filter_map(|pack| pack.data.as_ref())
+            .map(|data| data.data_len())
+            .sum()
     }
-    if verify_checksum(&bytes, cancelled, capture)? != pack_id {
-        return Err(ReaderError::InvalidPack);
-    }
-    let pack = data::File::from_data(bytes, PathBuf::new(), HashKind::Sha1)
-        .map_err(|_| ReaderError::InvalidPack)?
-        .with_alloc_limit_bytes(Some(ALLOCATION_LIMIT));
-    if pack.num_objects() as usize != index.by_offset.len()
-        || index.by_offset.first_key_value().map(|(offset, _)| *offset) != Some(12)
-        || index
-            .by_offset
-            .last_key_value()
-            .is_none_or(|(offset, _)| *offset >= pack.pack_end() as u64)
-    {
-        return Err(ReaderError::InvalidPack);
-    }
-    reconstruct(&pack, &index, offset, cancelled, capture)
 }
 
 struct ChainEntry {

@@ -485,6 +485,7 @@ fn resolution_uses_one_budget_and_one_compact_commit_cache() {
         work,
         lookups,
         deadline: None,
+        packs: Default::default(),
     };
     assert!(resolve(budget(file_bytes, object_work, 2), 1).is_ok());
     assert_eq!(

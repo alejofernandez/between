@@ -203,6 +203,7 @@ fn reads_offset_and_forward_reference_delta_chain() {
         work: 69,
         lookups: 1,
         deadline: None,
+        packs: Default::default(),
     };
     assert_eq!(
         reader
@@ -217,6 +218,7 @@ fn reads_offset_and_forward_reference_delta_chain() {
         work: 68,
         lookups: 1,
         deadline: None,
+        packs: Default::default(),
     };
     assert_eq!(
         reader
@@ -675,17 +677,18 @@ fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
         .unwrap();
     assert_eq!(result.effective_base.commit, root);
     assert_eq!(result.target.commit, child);
-    // Each distinct object captures the selected index and pack again. A standalone
-    // lookup captures both once, including metadata validated by the reader.
+    // One operation captures the index and pack once. Every lookup still
+    // revalidates and charges the repository metadata.
     let config_bytes = fs::metadata(repo.git.join("config")).unwrap().len() as usize;
     let refs_bytes = fs::metadata(repo.git.join("packed-refs")).unwrap().len() as usize;
     let captured = fs::metadata(pack_path).unwrap().len() as usize
         + fs::metadata(index_path).unwrap().len() as usize;
     let mut budget = ReadBudget {
-        files: 2 * (config_bytes + refs_bytes + captured),
+        files: 2 * (config_bytes + refs_bytes) + captured,
         work: root_body.len() * 2 + child_body.len() * 2,
         lookups: 2,
         deadline: None,
+        packs: Default::default(),
     };
     assert_eq!(
         reader
@@ -694,7 +697,7 @@ fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
             .id(),
         root
     );
-    assert_eq!(budget.files, config_bytes + refs_bytes + captured);
+    assert_eq!(budget.files, config_bytes + refs_bytes);
     assert_eq!(budget.work, child_body.len() * 2);
     assert_eq!(
         reader
@@ -715,6 +718,7 @@ fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
         work: root_body.len() * 2,
         lookups: 1,
         deadline: None,
+        packs: Default::default(),
     };
     assert_eq!(
         reader
@@ -727,6 +731,7 @@ fn resolves_packed_commits_and_tag_with_aggregate_accounting() {
         work: root_body.len() * 2 - 1,
         lookups: 1,
         deadline: None,
+        packs: Default::default(),
     };
     assert_eq!(
         reader
@@ -809,4 +814,197 @@ fn packed_delta_reads_share_capture_deadline() {
     let (result, reads) = with_capture_clock(0, || reader.read_object(child.0, &cancelled));
     assert_eq!(result.unwrap().data(), b"hello!");
     assert_eq!(reads, 0);
+}
+
+/// Bytes that zlib cannot shrink, so file budgets reflect the pack size.
+fn noise(seed: u32, len: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(2_654_435_761) | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect()
+}
+
+// M1-07, SR-31: a fully packed comparison costs one pack capture, not one per object.
+#[test]
+fn packed_comparison_captures_each_pack_once() {
+    const FILES: u32 = 24;
+    let repo = Repo::new();
+    let mut bytes = start_pack(FILES + 1);
+    let mut entries: Vec<_> = (0..FILES)
+        .map(|n| append_blob(&mut bytes, &noise(n + 1, 4096)))
+        .collect();
+    let mut tree = Vec::new();
+    for (n, (id, _)) in entries.iter().enumerate() {
+        tree.extend_from_slice(format!("100644 file{n:02}\0").as_bytes());
+        tree.extend_from_slice(id.as_slice());
+    }
+    let tree_id = gix_object::compute_hash(HashKind::Sha1, Kind::Tree, &tree).unwrap();
+    entries.push(append_entry(&mut bytes, tree_id, Header::Tree, &tree));
+    let (pack_path, index_path) = write_pack(&repo, bytes, &entries);
+    let tip = commit(&repo, tree_id, &[], "packed", 1).to_string();
+    let captured = fs::metadata(pack_path).unwrap().len() as usize
+        + fs::metadata(index_path).unwrap().len() as usize;
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let capture = |files| {
+        let mut budget = ReadBudget::comparison();
+        budget.files = files;
+        reader.capture_budgeted(
+            tip.as_bytes(),
+            tip.as_bytes(),
+            Some(ComparisonMode::Direct),
+            &cancelled,
+            budget,
+            tree::TreeBudget::new(),
+        )
+    };
+    // The slack covers repeated metadata and the loose commit, but not a second pack.
+    let snapshot = capture(captured + captured / 2).unwrap();
+    for side in [snapshot.base(), snapshot.target()] {
+        assert_eq!(side.len(), FILES as usize);
+        for (n, entry) in side.iter().enumerate() {
+            assert_eq!(entry.content(), Some(noise(n as u32 + 1, 4096).as_slice()));
+        }
+    }
+    assert_eq!(
+        capture(captured - 1).unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+}
+
+fn single_blob_pack(repo: &Repo, body: &[u8]) -> (ObjectId, PathBuf, PathBuf) {
+    let mut bytes = start_pack(1);
+    let entry = append_blob(&mut bytes, body);
+    let (pack, index) = write_pack(repo, bytes, &[entry]);
+    (entry.0, pack, index)
+}
+
+// SR-29, SR-31: verified bytes serve one operation only. Later lookups with a new
+// budget validate the files again.
+#[test]
+fn captured_packs_are_stable_and_never_shared_between_operations() {
+    let repo = Repo::new();
+    let (id, pack, index) = single_blob_pack(&repo, b"captured");
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut budget = ReadBudget::comparison();
+    let read = |budget: &mut ReadBudget| {
+        reader
+            .read_object_budgeted(id, &cancelled, budget)
+            .map(|object| object.data().to_vec())
+    };
+    assert_eq!(read(&mut budget).unwrap(), b"captured");
+    fs::write(&pack, vec![0; fs::metadata(&pack).unwrap().len() as usize]).unwrap();
+    assert_eq!(read(&mut budget).unwrap(), b"captured");
+    assert_eq!(
+        read(&mut ReadBudget::comparison()).unwrap_err(),
+        ReaderError::InvalidPack
+    );
+    assert_eq!(
+        reader.read_object(id, &cancelled).unwrap_err(),
+        ReaderError::InvalidPack
+    );
+    fs::remove_file(pack).unwrap();
+    fs::remove_file(index).unwrap();
+    assert_eq!(read(&mut budget).unwrap(), b"captured");
+    cancelled.store(true, Ordering::Relaxed);
+    assert_eq!(read(&mut budget).unwrap_err(), ReaderError::Cancelled);
+}
+
+// SR-40: a concurrent repack may add packs, or move objects before their old pack is read.
+#[test]
+fn repacking_during_an_operation_is_rescanned() {
+    let repo = Repo::new();
+    let (first, ..) = single_blob_pack(&repo, b"first");
+    let (moved, old_pack, old_index) = single_blob_pack(&repo, b"moved");
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut budget = ReadBudget::comparison();
+    let mut read = |id| {
+        reader
+            .read_object_budgeted(id, &cancelled, &mut budget)
+            .map(|object| object.data().to_vec())
+    };
+    assert_eq!(read(first).unwrap(), b"first");
+    fs::remove_file(old_pack).unwrap();
+    fs::remove_file(old_index).unwrap();
+    let mut bytes = start_pack(2);
+    let entries = [
+        append_blob(&mut bytes, b"moved"),
+        append_blob(&mut bytes, b"added"),
+    ];
+    write_pack(&repo, bytes, &entries);
+    assert_eq!(read(moved).unwrap(), b"moved");
+    assert_eq!(read(entries[1].0).unwrap(), b"added");
+    let (later, ..) = single_blob_pack(&repo, b"later");
+    assert_eq!(read(later).unwrap(), b"later");
+    assert_eq!(
+        read(blob_id(b"missing")).unwrap_err(),
+        ReaderError::MissingObject
+    );
+    assert_eq!(read(first).unwrap(), b"first");
+}
+
+// SR-31: an invalid sibling index rejects the listing on every attempt.
+#[test]
+fn failed_pack_scan_is_not_cached() {
+    let repo = Repo::new();
+    let (id, ..) = single_blob_pack(&repo, b"valid");
+    let (_, _, index) = single_blob_pack(&repo, b"invalid sibling");
+    let valid = fs::read(&index).unwrap();
+    let mut corrupt = valid.clone();
+    corrupt[1032] ^= 1;
+    fs::write(&index, corrupt).unwrap();
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut budget = ReadBudget::comparison();
+    for _ in 0..2 {
+        assert_eq!(
+            reader
+                .read_object_budgeted(id, &cancelled, &mut budget)
+                .unwrap_err(),
+            ReaderError::InvalidPack
+        );
+    }
+    fs::write(&index, valid).unwrap();
+    assert!(
+        reader
+            .read_object_budgeted(id, &cancelled, &mut budget)
+            .is_ok()
+    );
+}
+
+// SR-31, T-11: retained pack bytes are bounded, and recapture is charged again.
+#[test]
+fn retained_packs_are_bounded_and_recapture_is_charged() {
+    let repo = Repo::new();
+    let packs = [1, 2].map(|seed| single_blob_pack(&repo, &noise(seed, 8192)));
+    let sizes = [0, 1].map(|n| fs::metadata(&packs[n].1).unwrap().len() as usize);
+    let config = fs::metadata(repo.git.join("config")).unwrap().len() as usize;
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    for (limit, recaptured) in [
+        (sizes[0] + sizes[1], 0),
+        (sizes[0] + sizes[1] - 1, sizes[0]),
+    ] {
+        let mut budget = ReadBudget::comparison();
+        budget.packs.retained_limit = limit;
+        for n in [0, 1] {
+            reader
+                .read_object_budgeted(packs[n].0, &cancelled, &mut budget)
+                .unwrap();
+            assert!(budget.packs.retained_bytes() <= limit);
+        }
+        let before = budget.files;
+        reader
+            .read_object_budgeted(packs[0].0, &cancelled, &mut budget)
+            .unwrap();
+        assert_eq!(before - budget.files, config + recaptured);
+        assert!(budget.packs.retained_bytes() <= limit);
+    }
 }

@@ -430,11 +430,13 @@ fn capture_time() -> Instant {
 // Checks are cooperative. A bounded filesystem or library call may finish after
 // the deadline, so check again before returning or publishing captured data.
 // Standalone object lookups retain their original per-lookup limits.
+// Verified packs are kept for the same lifetime, so an operation reads each once.
 struct ReadBudget {
     files: usize,
     work: usize,
     lookups: usize,
     deadline: Option<Instant>,
+    packs: pack::PackCache,
 }
 impl ReadBudget {
     fn comparison() -> Self {
@@ -443,6 +445,7 @@ impl ReadBudget {
             work: 512 * 1024 * 1024,
             lookups: 4096,
             deadline: Some(capture_time() + Duration::from_secs(30)),
+            packs: Default::default(),
         }
     }
     fn check(&self, cancelled: &AtomicBool) -> Result<(), ReaderError> {
@@ -454,6 +457,7 @@ impl ReadBudget {
             work: usize::MAX,
             lookups: usize::MAX,
             deadline: None,
+            packs: Default::default(),
         }
     }
     fn charge(remaining: &mut usize, amount: usize) -> Result<(), ReaderError> {
