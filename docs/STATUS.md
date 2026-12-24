@@ -59,7 +59,7 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 ## Next steps
 
-1. Define the repository-backed transport adapter using disposable synthetic repository fixtures, including admission, blocking work, generation correlation, response delivery checks and real comparison-ID validation. Keep actual repository launch gated on acceptance. Establish a reproducible versioned visual baseline harness in a focused follow-up.
+1. Implement [US-019](stories/US-019.md) using disposable synthetic repositories. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
 2. Resolve or explicitly review the real-data acceptance conditions in [M1 acceptance](../tests/M1_ACCEPTANCE.md), including browser navigation and transferable-port risks, filesystem containment, global ignore policy, operation deadlines and wire integration. The actual system browser opener remains a manual verification item.
 
 ## Open technical decisions

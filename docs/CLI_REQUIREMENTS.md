@@ -40,6 +40,8 @@ The default 60-second ticket lifetime also applies to the launch URL. The caller
 
 ## Standalone comparison commands (M1 and later)
 
+The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX`. The `WORK` examples describe the agreed behavior for its later rollout. The current executable supports the synthetic demo.
+
 Running `between` starts the viewer for the default comparison in the current working directory and prints its launch URL. It is equivalent to `between main HEAD --repo .`. Use `between --open` to open the browser automatically.
 
 | Parameter | Agreed default |
