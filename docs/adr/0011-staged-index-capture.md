@@ -2,6 +2,8 @@
 
 Status: implemented and locally verified using synthetic SHA-1 repositories.
 
+[ADR 0024](0024-changed-content-capture.md) supersedes the capture of unchanged content.
+
 ## Decision
 
 Read `index` from the authorized worktree-specific Git metadata directory. A missing file represents empty staged state. Invalid or inaccessible files fail explicitly. Use the existing no-follow regular-file read and verify the captured nonzero SHA-1 checksum before decoding. A linked worktree uses its own index and the previously authorized shared object store.

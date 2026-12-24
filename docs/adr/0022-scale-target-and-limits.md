@@ -1,12 +1,12 @@
 # 0022 — Scale target and limit principles
 
-Status: agreed direction. US-022 is implemented ([ADR 0023](0023-paged-changed-file-list.md)). The target is a design goal, not a verified property.
+Status: agreed direction. US-022 and US-023 are implemented ([ADR 0023](0023-paged-changed-file-list.md), [ADR 0024](0024-changed-content-capture.md)). The target is a design goal, not a verified property.
 
 ## Context
 
 Every limit so far was an initial value chosen for synthetic data. They protect the backend and browser from untrusted input (SR-31, T-11) and prevent incomplete comparisons from looking complete (T-14). They were not derived from real project sizes.
 
-Three costs currently depend on repository size rather than change size:
+When this was decided, three costs depended on repository size rather than change size:
 
 - a comparison captures every tracked file on both sides, including unchanged files, within 4096 object lookups and 64 MiB of content;
 - one tracked file above 4 MiB fails the whole comparison;

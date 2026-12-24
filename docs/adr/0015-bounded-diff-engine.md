@@ -18,7 +18,7 @@ Manifest and detail computations have independent five-second cooperative deadli
 
 | Resource | Initial limit |
 | --- | ---: |
-| Manifest input entries and records | 32768 |
+| Manifest input entries and records | 65536 |
 | Manifest raw path bytes | 16 MiB |
 | Individual input file bytes | 4 MiB |
 | Combined input lines per detail | 32768 |

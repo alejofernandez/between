@@ -88,8 +88,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-020](stories/US-020.md) | Bound committed and staged capture time | US-012, US-013, US-019 | `landed` | Implementer (Codex), Lead review |
 | [US-021](stories/US-021.md) | Capture each pack once per comparison | US-008, US-020 | `landed` | Lead (Claude), independent agent review |
 | [US-022](stories/US-022.md) | Page the changed file list | US-017, US-018, US-019 | `landed` | Implementer (Claude Sonnet), Lead review |
-| [US-023](stories/US-023.md) | Capture only changed content | US-021, US-022 | `assigned` | Implementer (Claude Opus), Lead review |
-| [US-024](stories/US-024.md) | Keep large, binary and lockfile content closed until requested | US-022, US-023 | `planned` | Unassigned |
+| [US-023](stories/US-023.md) | Capture only changed content | US-021, US-022 | `landed` | Implementer (Claude Opus), Lead review |
+| [US-024](stories/US-024.md) | Keep large, binary and lockfile content closed until requested | US-022, US-023 | `assigned` | Implementer (Claude Opus), Lead review |
 | [US-025](stories/US-025.md) | Resolve merge bases without reading the full history | US-021 | `planned` | Unassigned |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
@@ -110,7 +110,9 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 - **US-022:** Implementer, Claude Sonnet sub-agent. Branch `feat/m2-us-022-paged-file-list`, dedicated worktree `between-us-022/Code diff tool`, base `86732b0`. Reviewed and fast-forwarded `3bb67d9` with a Lead type correction, `924c837`. All 212 Rust tests, frontend and host unit tests, and the three-engine browser suite passed in the worktree and on integrated `main`. See [ADR 0023](adr/0023-paged-changed-file-list.md).
 
-- **US-023:** Implementer, Claude Opus sub-agent. A stronger model was chosen because a mistake could hide a real change. Branch `feat/m2-us-023-changed-content`, dedicated worktree `between-us-023/Code diff tool`. The base is the commit that records this assignment.
+- **US-023:** Implementer, Claude Opus sub-agent. A stronger model was chosen because a mistake could hide a real change. Branch `feat/m2-us-023-changed-content`, dedicated worktree `between-us-023/Code diff tool`, base `7694953`. Reviewed and fast-forwarded `bd36f1d` with a Lead correction, `ae6499b`. All 218 Rust tests, frontend and host unit tests, and the three-engine browser suite passed. See [ADR 0024](adr/0024-changed-content-capture.md).
+
+- **US-024:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story adds a new way to read working files. Branch `feat/m2-us-024-closed-content`, dedicated worktree `between-us-024/Code diff tool`. The base is the commit that records this assignment.
 
 ## Later milestones
 

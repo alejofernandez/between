@@ -2,6 +2,8 @@
 
 Status: implemented and locally verified for synthetic SHA-1 packs. General Git repository access remains under development.
 
+[ADR 0024](0024-changed-content-capture.md) supersedes the order of the size check. An object above 4 MiB is now recognized from its headers and reported as too large, without failing the comparison.
+
 ## Decision
 
 Extend the repository reader from [ADR 0007](0007-gitoxide-byte-oriented-reader.md) with one object API. Read loose objects first. Fall back to packed lookup only when the loose object is absent. A malformed or inaccessible loose object remains an error.

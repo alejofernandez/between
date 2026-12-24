@@ -2,6 +2,8 @@
 
 Status: implemented and locally verified using synthetic repositories on macOS.
 
+[ADR 0024](0024-changed-content-capture.md) supersedes the capture of unchanged content and the 4 MiB working-file limit. Larger files are hashed but not kept.
+
 ## Decision
 
 Capture `WORK` alone or compare it directly with a committed revision or `INDEX` in either direction. Resolve and pin a committed endpoint once. Read and validate one worktree-specific index to identify tracked paths and gitlinks. Reuse that captured index if it is the other comparison endpoint. Only read its staged object bodies when required for that endpoint. Reject unsupported modes and index states, including sparse checkout and skip-worktree entries.

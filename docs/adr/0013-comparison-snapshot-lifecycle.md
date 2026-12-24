@@ -2,6 +2,8 @@
 
 Status: implemented and locally verified with synthetic repository data. The internal repository session manager is integrated in US-014. Wire and viewer integration remain pending.
 
+[ADR 0024](0024-changed-content-capture.md) supersedes the retained content. A snapshot holds only differing entries, and a refresh may need to read a committed object again.
+
 ## Decision
 
 Create a `SnapshotOwner` from an authorized repository reader and the comparison selected by trusted launch code. Resolve and capture the initial comparison once using the existing capture APIs. Move the owned base and target entries into the owner. Retain the reader, mode and typed requested base, effective base and target for its lifetime.

@@ -26,4 +26,4 @@ A comparison above the first two limits returns a normal result with its true to
 
 [US-022](../stories/US-022.md) records the tests. Pages and details are exercised over HTTP with synthetic repositories. The browser tests use generated responses for the 2,000 file list, so no single test joins a large repository to the browser.
 
-Every page and detail recomputes the change list. Backend time at 2,000 files was not measured. The repository reader still captures every tracked file, so many repositories fail before reaching these limits. [US-023](../stories/US-023.md) addresses that.
+Every page and detail recomputes the change list. Backend time at 2,000 files was not measured. [ADR 0024](0024-changed-content-capture.md) describes the capture that makes these sizes reachable.

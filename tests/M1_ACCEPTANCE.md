@@ -57,16 +57,16 @@ See ADRs [0008](../docs/adr/0008-packed-object-reader.md), [0009](../docs/adr/00
 | Resource | Current initial limit |
 | --- | --- |
 | Captured file bytes / inflated or reconstructed work | 512 MiB each per comparison |
-| Object lookups / parent edges | 4096 / 32768 per comparison |
-| Individual object or regular working file | 4 MiB |
+| Object lookups / parent edges | 16384 / 32768 per comparison |
+| Content of an individual object or working file | 4 MiB. A larger file is listed without content |
 | Selected pack / pack index | 64 MiB / 8 MiB (32 MiB total index bytes per pack scan) |
-| Captured entries / constructed path bytes | 32768 / 16 MiB |
+| Listed files per side / entries across both sides / constructed path bytes | 32768 / 131072 / 16 MiB |
 | Depth / component / full path | 64 / 255 bytes / 4096 bytes |
 | Retained blob bytes | 64 MiB (up to 128 MiB counted during refresh, plus overhead) |
 | Index file / ignore file | 8 MiB / 64 KiB (1 MiB cumulative ignore-source bytes) |
 | WORK operation deadline | 30 seconds; checked cooperatively |
 
-These are enforced counters and input limits in the supported path. Peak process memory and worst-case duration remain unmeasured. The merge-base algorithm traverses complete histories. Packs are captured once per comparison unless the 128 MiB retention limit forces a reread. Comparisons in normal larger repositories may fail explicitly even before diff computation.
+These are enforced counters and input limits in the supported path. US-023 measured time and peak memory on one synthetic repository of the target size. Worst-case duration and memory remain unmeasured. The merge-base algorithm traverses complete histories. Packs are captured once per comparison unless the 128 MiB retention limit forces a reread. Only changed content is read ([ADR 0024](../docs/adr/0024-changed-content-capture.md)). Comparisons in larger repositories may still fail explicitly, mainly through long histories and large packs.
 
 ## Remaining work before real-data exposure
 
