@@ -268,9 +268,9 @@ fn rewrite_index(path: &Path, edit: impl FnOnce(&mut Vec<u8>)) {
 
 #[test]
 fn rejects_pack_index_checksums_and_index_structure() {
-    for case in 0..7 {
+    for case in 0..9 {
         let repo = Repo::new();
-        let mut pack = start_pack(1);
+        let mut pack = start_pack(if case == 8 { 2 } else { 1 }); // 8: header count
         let entry = append_blob(&mut pack, b"fixture");
         let (path, index) = write_pack(&repo, pack, &[entry]);
         match case {
@@ -294,6 +294,12 @@ fn rejects_pack_index_checksums_and_index_structure() {
             }), // pair checksum
             5 => rewrite_index(&index, |bytes| bytes[8..1032].fill(0)), // fanout
             6 => rewrite_index(&index, |bytes| bytes[..8].fill(0)),     // unsupported index
+            7 => {
+                let mut bytes = fs::read(&path).unwrap();
+                *bytes.last_mut().unwrap() ^= 1;
+                fs::write(path, bytes).unwrap();
+            } // pack trailer only
+            8 => {}
             _ => unreachable!(),
         }
         assert_eq!(
@@ -988,6 +994,10 @@ fn retained_packs_are_bounded_and_recapture_is_charged() {
     let config = fs::metadata(repo.git.join("config")).unwrap().len() as usize;
     let reader = repo.open().unwrap();
     let cancelled = AtomicBool::new(false);
+    assert_eq!(
+        ReadBudget::comparison().packs.retained_limit,
+        128 * 1024 * 1024
+    );
     for (limit, recaptured) in [
         (sizes[0] + sizes[1], 0),
         (sizes[0] + sizes[1] - 1, sizes[0]),
@@ -1034,4 +1044,49 @@ fn pack_growth_after_listing_is_not_read() {
         ReaderError::LimitExceeded
     );
     assert_eq!(before - budget.files, config);
+}
+
+// SR-31, T-11: a rescan reads only what changed.
+#[test]
+fn rescan_keeps_unchanged_captures() {
+    let repo = Repo::new();
+    let (first, ..) = single_blob_pack(&repo, &noise(1, 8192));
+    let config = fs::metadata(repo.git.join("config")).unwrap().len() as usize;
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut budget = ReadBudget::comparison();
+    let mut charged = |id| {
+        let before = budget.files;
+        reader
+            .read_object_budgeted(id, &cancelled, &mut budget)
+            .unwrap();
+        before - budget.files
+    };
+    charged(first);
+    let (added, pack, index) = single_blob_pack(&repo, &noise(2, 8192));
+    let added_bytes = [pack, index]
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().len() as usize)
+        .sum::<usize>();
+    assert_eq!(charged(added), config + added_bytes);
+    assert_eq!(charged(first), config);
+}
+
+// SR-31, T-11: byte limits also bound the allocation behind captured files.
+#[test]
+fn captured_files_allocate_only_their_size() {
+    let repo = Repo::new();
+    let (_, pack, _) = single_blob_pack(&repo, &noise(1, 100_000));
+    let size = fs::metadata(&pack).unwrap().len() as usize;
+    let reader = repo.open().unwrap();
+    let bytes = ReadBudget::comparison()
+        .read(
+            &reader.objects.optional_pack_directory().unwrap().unwrap(),
+            Path::new(pack.file_name().unwrap()),
+            size,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!((bytes.len(), bytes.capacity()), (size, size));
 }

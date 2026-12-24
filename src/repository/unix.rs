@@ -254,7 +254,11 @@ impl AuthorizedDirectory {
             .ok()
             .and_then(|limit| limit.checked_add(1))
             .ok_or(LayoutError::LimitExceeded)?;
+        // Allocate the checked size once. Growing by doubling could hold twice the limit.
         let mut result = Vec::new();
+        result
+            .try_reserve_exact(size)
+            .map_err(|_| LayoutError::LimitExceeded)?;
         let mut file = std::fs::File::from(fd);
         (&mut file)
             .take(ceiling)
