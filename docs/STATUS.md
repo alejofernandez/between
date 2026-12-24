@@ -66,7 +66,8 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 ## Next steps
 
 1. Review filesystem containment for initial root selection and concurrent replacement using disposable fixtures. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
-2. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
+2. Reach the everyday project scale in [ADR 0022](adr/0022-scale-target-and-limits.md): about 20,000 tracked and 2,000 changed files. US-022 is assigned. US-023 to US-025 need drilling.
+3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions
 
