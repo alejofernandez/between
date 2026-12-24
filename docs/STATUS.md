@@ -61,7 +61,7 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 ## Next steps
 
-1. Extend the capture deadline to committed and staged comparisons and verify cancellation and resource limits using synthetic fixtures. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
+1. Implement [US-020](stories/US-020.md) to extend the capture deadline to committed and staged comparisons. The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX` on macOS. Browser isolation review is deferred, and real-data acceptance remains open.
 2. Review filesystem containment, production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions

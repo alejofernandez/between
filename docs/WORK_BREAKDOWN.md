@@ -85,6 +85,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-017](stories/US-017.md) | Connect diff engine to synthetic viewer | US-015, US-016, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
 | [US-018](stories/US-018.md) | Authorize computed diffs through repository session | US-014, US-015, US-017, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
 | [US-019](stories/US-019.md) | Connect repository sessions to local HTTP | US-018, M1 internal acceptance | `landed` | Implementer (Codex), Lead review |
+| [US-020](stories/US-020.md) | Bound committed and staged capture time | US-012, US-013, US-019 | `assigned` | Implementer (Codex), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
