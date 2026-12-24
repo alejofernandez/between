@@ -1008,3 +1008,30 @@ fn retained_packs_are_bounded_and_recapture_is_charged() {
         assert!(budget.packs.retained_bytes() <= limit);
     }
 }
+
+// SR-31, T-11: retention is decided from the listed size, so a pack that grows
+// afterwards must be refused before its bytes are read.
+#[test]
+fn pack_growth_after_listing_is_not_read() {
+    let repo = Repo::new();
+    let (first, ..) = single_blob_pack(&repo, b"first");
+    let (grown, pack, _) = single_blob_pack(&repo, b"grown");
+    let config = fs::metadata(repo.git.join("config")).unwrap().len() as usize;
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut budget = ReadBudget::comparison();
+    reader
+        .read_object_budgeted(first, &cancelled, &mut budget)
+        .unwrap();
+    let mut bytes = fs::read(&pack).unwrap();
+    bytes.resize(1024 * 1024, 0);
+    fs::write(&pack, bytes).unwrap();
+    let before = budget.files;
+    assert_eq!(
+        reader
+            .read_object_budgeted(grown, &cancelled, &mut budget)
+            .unwrap_err(),
+        ReaderError::LimitExceeded
+    );
+    assert_eq!(before - budget.files, config);
+}

@@ -353,7 +353,7 @@ impl PackCache {
         let bytes = captured_file(
             directory,
             &format!("pack-{}.pack", pack.id),
-            PACK_LIMIT,
+            size,
             cancelled,
             capture,
         )?;
