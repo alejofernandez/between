@@ -254,7 +254,7 @@ export function validDetail(value: unknown, expected: ComparisonId, generation: 
     encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }
 
-export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 2, id: number, result: unknown} {
+export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 3, id: number, result: unknown} {
   if (!exact(value, ["v", "id", "result"]) || value.v !== 3 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
