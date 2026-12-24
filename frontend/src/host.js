@@ -1,4 +1,4 @@
-import { exact, validRequest, validReply, limits } from "./contract";
+import { exact, validRequest, validReply, createListAssembly, limits } from "./contract";
 
 (() => {
   "use strict";
@@ -14,7 +14,7 @@ import { exact, validRequest, validReply, limits } from "./contract";
   let timer;
   let pending;
   let session;
-  let manifest;
+  let list;
 
   function credential(value) {
     return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
@@ -31,7 +31,7 @@ import { exact, validRequest, validReply, limits } from "./contract";
     marker = undefined;
     token = undefined;
     session = undefined;
-    manifest = undefined;
+    list = undefined;
     iframe?.remove();
     iframe = undefined;
     status.textContent = message;
@@ -98,7 +98,17 @@ import { exact, validRequest, validReply, limits } from "./contract";
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
     }
-    const file = request.op === "diff:detail" && manifest?.files.find(file => file.id === request.fileId);
+    // A session read or a first page discards the list. A later page must be
+    // the exact next one, and a detail needs the complete list.
+    if (request.op === "session:read") list = undefined;
+    if (request.op === "diff:manifest") {
+      if (request.after === 0) list = createListAssembly();
+      else if (list?.next() !== request.after) {
+        revoke("Viewer request denied. Start a new Between invocation.");
+        return;
+      }
+    }
+    const file = request.op === "diff:detail" && list?.comparison()?.files.find(file => file.id === request.fileId);
     if (request.op === "diff:detail" && !file) {
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
@@ -108,9 +118,9 @@ import { exact, validRequest, validReply, limits } from "./contract";
       if (state !== "connected" || port !== channel) return;
       if (reply === null) {
         revoke("Request denied or session expired. Start a new Between invocation.");
-      } else if (validReply(reply, request, file || undefined)) {
-        if (request.op === "session:read") { session = reply.result; manifest = undefined; }
-        if (request.op === "diff:manifest") manifest = reply.result;
+      } else if (validReply(reply, request, file || undefined) &&
+          (request.op !== "diff:manifest" || list.add(reply.result))) {
+        if (request.op === "session:read") session = reply.result;
         channel.postMessage(reply);
       } else {
         revoke("Invalid backend response. Start a new Between invocation.");

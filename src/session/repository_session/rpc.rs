@@ -12,12 +12,14 @@ impl RpcRequest {
                 id,
                 resource,
                 generation,
+                after,
                 ..
             } => (
                 resource,
                 RepositoryRequest::Manifest {
                     comparison_id: resource,
                     generation: *generation,
+                    after: *after,
                     request_id: *id,
                 },
             ),

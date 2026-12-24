@@ -12,7 +12,7 @@ use gix_object::Kind;
 use serde_json::{Value, json};
 use std::{io::Read, sync::Mutex, time::Instant};
 
-const SUMMARY: &str = r#"{"v":2,"id":1,"op":"session:read","resource":null}"#;
+const SUMMARY: &str = r#"{"v":3,"id":1,"op":"session:read","resource":null}"#;
 const READS: &[Scope] = &[Scope::SessionRead, Scope::DiffRead];
 
 fn staged(entries: &[(&[u8], &[u8])]) -> (Repo, SnapshotOwner) {
@@ -169,12 +169,17 @@ impl Drop for Fixture {
     }
 }
 
+fn page(id: &str, after: usize) -> String {
+    json!({"v":3,"id":2,"op":"diff:manifest","resource":id,"generation":1,"after":after})
+        .to_string()
+}
+
 fn manifest(id: &str) -> String {
-    json!({"v":2,"id":2,"op":"diff:manifest","resource":id,"generation":1}).to_string()
+    page(id, 0)
 }
 
 fn detail(id: &str, file: &str) -> String {
-    json!({"v":2,"id":3,"op":"diff:detail","resource":id,"generation":1,"fileId":file}).to_string()
+    json!({"v":3,"id":3,"op":"diff:detail","resource":id,"generation":1,"fileId":file}).to_string()
 }
 
 fn request(body: &str) -> RpcRequest {
@@ -197,7 +202,7 @@ async fn repository_session_summary_uses_prepared_scope_and_identity() {
     );
     assert!(
         response
-            == json!({"v":2,"id":1,"result":{"comparison":id,"generation":1,"scopes":["session:read","diff:read"]}})
+            == json!({"v":3,"id":1,"result":{"comparison":id,"generation":1,"scopes":["session:read","diff:read"]}})
     );
 }
 
@@ -234,8 +239,8 @@ async fn committed_manifest_and_detail_stay_pinned_after_refs_move() {
     let result = fixture.rpc(&token, &manifest(&id)).await;
     assert!(
         result
-            == json!({"v":2,"id":2,"result":{
-                "id":id,"generation":1,"text":"Repository comparison","files":[{
+            == json!({"v":3,"id":2,"result":{
+                "id":id,"generation":1,"text":"Repository comparison","listed":true,"total":1,"after":0,"files":[{
                     "id":"f1","change":"added","oldPath":null,"newPath":"66696c65","oldMode":null,"newMode":"100644"
                 }]
             }})
@@ -243,7 +248,7 @@ async fn committed_manifest_and_detail_stay_pinned_after_refs_move() {
     let result = fixture.rpc(&token, &detail(&id, "f1")).await;
     assert!(
         result
-            == json!({"v":2,"id":3,"result":{"id":id,"generation":1,"fileId":"f1","detail":{
+            == json!({"v":3,"id":3,"result":{"id":id,"generation":1,"fileId":"f1","detail":{
                 "kind":"text","hunks":[{"oldStart":0,"oldCount":0,"newStart":1,"newCount":2,"rows":[
                     {"kind":"addition","old":null,"new":1,"text":"fixture line","ending":"crlf"},
                     {"kind":"addition","old":null,"new":2,"text":"last","ending":"none"}
@@ -270,7 +275,7 @@ async fn staged_detail_limits_renew_only_after_success_and_shutdown_on_idle() {
     let result = fixture.rpc(&token, &detail(&id, "f2")).await;
     assert!(
         result
-            == json!({"v":2,"id":3,"result":{"id":id,"generation":1,"fileId":"f2","detail":{"kind":"unavailable"}}})
+            == json!({"v":3,"id":3,"result":{"id":id,"generation":1,"fileId":"f2","detail":{"kind":"unavailable"}}})
     );
     fixture.reject(Some(&token), &detail(&id, "f3"), 403).await;
     fixture
@@ -281,16 +286,63 @@ async fn staged_detail_limits_renew_only_after_success_and_shutdown_on_idle() {
     assert_eq!(outcome.unwrap().unwrap(), Ok("idle timeout"));
 }
 
+// M2-01, M2-05, SR-31: follow every page over HTTP and read a later detail.
 #[tokio::test]
-async fn empty_and_oversized_manifests_are_whole_results() {
+async fn large_manifest_is_paged_over_http() {
+    // 150 long paths cannot fit one response, but stay within 2 MiB of hex.
+    let directory = vec!["x".repeat(250); 8].join("/");
+    let names: Vec<_> = (0..150)
+        .map(|i| format!("{directory}/file-{i:03}"))
+        .collect();
+    let entries: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_bytes(), b"text\n".as_slice()))
+        .collect();
+    let (_repo, owner) = staged(&entries);
+    let large = Fixture::new(owner, READS).await;
+    let token = large.redeem().await;
+    let id = large.comparison(&token).await;
+    let mut after = 0;
+    let mut pages = 0;
+    while after < names.len() {
+        let result = large.rpc(&token, &page(&id, after)).await["result"].clone();
+        assert!(result["listed"] == true && result["total"] == 150 && result["after"] == after);
+        let files = result["files"].as_array().unwrap();
+        assert!(!files.is_empty());
+        for file in files {
+            assert!(file["id"] == format!("f{}", after + 1));
+            assert!(file["newPath"].as_str().unwrap().len() == 2 * names[after].len());
+            after += 1;
+        }
+        pages += 1;
+    }
+    assert!(pages > 2);
+    let result = large.rpc(&token, &detail(&id, "f150")).await;
+    assert!(result["result"]["detail"]["hunks"][0]["rows"][0]["text"] == "text");
+    large.reject(Some(&token), &page(&id, 150), 403).await;
+    large.reject(Some(&token), &page(&id, 2000), 400).await;
+    large.reject(Some(&token), &detail(&id, "f151"), 403).await;
+    large.reject(Some(&token), &detail(&id, "f2001"), 400).await;
+    large
+        .reject(
+            Some(&token),
+            &manifest(&id).replace("\"after\":0,", ""),
+            400,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn empty_and_unlisted_manifests_are_distinct() {
     let (_repo, owner) = staged(&[]);
     let empty = Fixture::new(owner, READS).await;
     let token = empty.redeem().await;
     let id = empty.comparison(&token).await;
-    assert!(empty.rpc(&token, &manifest(&id)).await["result"]["files"] == json!([]));
+    let result = empty.rpc(&token, &manifest(&id)).await;
+    assert!(result["result"]["listed"] == true && result["result"]["total"] == 0);
     empty.reject(Some(&token), &detail(&id, "f1"), 403).await;
 
-    let names: Vec<_> = (0..65).map(|i| format!("file-{i:02}")).collect();
+    let names: Vec<_> = (0..2001).map(|i| format!("file-{i:04}")).collect();
     let entries: Vec<_> = names
         .iter()
         .map(|name| (name.as_bytes(), b"text".as_slice()))
@@ -299,7 +351,9 @@ async fn empty_and_oversized_manifests_are_whole_results() {
     let large = Fixture::new(owner, READS).await;
     let token = large.redeem().await;
     let id = large.comparison(&token).await;
-    large.reject(Some(&token), &manifest(&id), 403).await;
+    let result = large.rpc(&token, &manifest(&id)).await;
+    assert!(result["result"]["listed"] == false && result["result"]["total"] == 2001);
+    large.reject(Some(&token), &page(&id, 1), 403).await;
     large.reject(Some(&token), &detail(&id, "f1"), 403).await;
 }
 
@@ -346,7 +400,7 @@ async fn strict_rpc_and_cross_session_denials_are_redacted() {
         403,
     )
     .await;
-    a.reject(Some(&token), &detail(&id, "f64"), 403).await;
+    a.reject(Some(&token), &detail(&id, "f2000"), 403).await;
     for resource in [
         "demo-a".to_owned(),
         "a".repeat(31),
@@ -358,21 +412,21 @@ async fn strict_rpc_and_cross_session_denials_are_redacted() {
         a.reject(Some(&token), &manifest(&resource), 400).await;
     }
     for body in [
-        r#"{"v":2,"id":1,"op":"session:read"}"#,
-        r#"{"v":2,"id":1,"op":"session:read","resource":null,"resource":null}"#,
-        r#"{"v":2,"id":1,"op":"session:read","resource":null,"path":"fixture"}"#,
-        r#"{"v":1,"id":1,"op":"session:read","resource":null}"#,
-        r#"{"v":2,"id":0,"op":"session:read","resource":null}"#,
-        r#"{"v":2,"id":9007199254740992,"op":"session:read","resource":null}"#,
-        r#"{"v":2,"id":1,"op":"diff:refresh","resource":null}"#,
-        r#"{"v":2,"id":1,"op":"entry:read","resource":null}"#,
-        r#"{"v":2,"id":1,"op":"diff:read","resource":null}"#,
-        r#"{"v":2,"id":1,"op":"comparison:read","resource":null}"#,
+        r#"{"v":3,"id":1,"op":"session:read"}"#,
+        r#"{"v":3,"id":1,"op":"session:read","resource":null,"resource":null}"#,
+        r#"{"v":3,"id":1,"op":"session:read","resource":null,"path":"fixture"}"#,
+        r#"{"v":2,"id":1,"op":"session:read","resource":null}"#,
+        r#"{"v":3,"id":0,"op":"session:read","resource":null}"#,
+        r#"{"v":3,"id":9007199254740992,"op":"session:read","resource":null}"#,
+        r#"{"v":3,"id":1,"op":"diff:refresh","resource":null}"#,
+        r#"{"v":3,"id":1,"op":"entry:read","resource":null}"#,
+        r#"{"v":3,"id":1,"op":"diff:read","resource":null}"#,
+        r#"{"v":3,"id":1,"op":"comparison:read","resource":null}"#,
         r#"[]"#,
     ] {
         a.reject(Some(&token), body, 400).await;
     }
-    for file in ["f01", "f0", "f65", "f1\n", "file"] {
+    for file in ["f01", "f0", "f2001", "f1\n", "file"] {
         a.reject(Some(&token), &detail(&id, file), 400).await;
     }
     a.reject(
@@ -536,7 +590,7 @@ async fn delivery_recheck_does_not_renew_idle_or_retain_work_after_failure() {
     let id = fixture.comparison(&token).await;
     let work = fixture
         .server
-        .prepare_rpc(&token, request(&detail(&id, "f64")))
+        .prepare_rpc(&token, request(&detail(&id, "f2000")))
         .unwrap();
     assert!(matches!(work.run(), Err(Error::Denied)));
     let work = fixture

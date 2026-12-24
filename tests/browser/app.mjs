@@ -8,18 +8,19 @@ import { chromium, firefox, webkit } from "playwright";
 const executable = fileURLToPath(new URL("../../target/debug/between", import.meta.url));
 const visual = process.argv.includes("--visual");
 const visualDirectory = new URL("../../test-results/us-017/", import.meta.url);
+const listDirectory = new URL("../../test-results/us-022/", import.meta.url);
 
-async function capture(page, name) {
+async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
   const child = page.frames().find(frame => frame !== page.mainFrame());
   if (child) await child.evaluate(() => document.fonts.ready);
   const options = { animations: "disabled", caret: "hide" };
   const first = await page.screenshot(options);
   const second = await page.screenshot(options);
-  await mkdir(visualDirectory, { recursive: true });
-  await writeFile(new URL(`${name}.png`, visualDirectory), first);
+  await mkdir(directory, { recursive: true });
+  await writeFile(new URL(`${name}.png`, directory), first);
   if (!first.equals(second)) {
-    await writeFile(new URL(`${name}-repeat.png`, visualDirectory), second);
+    await writeFile(new URL(`${name}-repeat.png`, directory), second);
     throw new Error("visual capture differs on immediate repeat");
   }
   console.log(`  PASS repeatable visual capture ${name}`);
@@ -157,6 +158,145 @@ async function inspectDetails(frame, captureText, captureLink) {
   return selections;
 }
 
+// Generated RPC responses for lists the synthetic demo does not contain. The
+// actual host and viewer validate them; the backend paging has its own HTTP test.
+const pageFiles = 700;
+function generatedFile(number) {
+  const path = Buffer.from(`src/module-${String(Math.ceil(number / 100)).padStart(2, "0")}/file-${String(number).padStart(4, "0")}.ts`).toString("hex");
+  return { id: `f${number}`, change: "added", oldPath: null, oldMode: null, newPath: path, newMode: "100644" };
+}
+
+async function generatedBackend(page, total, listed) {
+  const backend = { calls: [], hold: undefined, sentAt: {} };
+  await page.route("**/api/rpc", async route => {
+    const call = route.request().postDataJSON();
+    backend.calls.push(call);
+    let result;
+    if (call.op === "session:read") {
+      result = { comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read"] };
+    } else if (call.op === "diff:manifest") {
+      const count = listed ? Math.min(pageFiles, total - call.after) : 0;
+      result = { id: "demo-a", text: "Generated comparison", generation: 1, listed, total, after: call.after,
+        files: Array.from({ length: count }, (_, index) => generatedFile(call.after + index + 1)) };
+    } else {
+      result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1,
+        rows: [{ kind: "addition", old: null, new: 1, text: `generated line for ${call.fileId}`, ending: "lf" }] }] } };
+    }
+    await backend.hold?.(call);
+    backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 3, id: call.id, result }) });
+  });
+  return backend;
+}
+
+// Holds the first matching response until released.
+function gate(matches) {
+  let release;
+  let reached;
+  const opened = new Promise(resolve => { release = resolve; });
+  const waiting = new Promise(resolve => { reached = resolve; });
+  return { waiting, release, hold: call => { if (matches(call)) { reached(); return opened; } } };
+}
+
+async function largeList(page, launch, engine) {
+  const backend = await generatedBackend(page, 2000, true);
+  const last = gate(call => call.op === "diff:manifest" && call.after === 2 * pageFiles);
+  backend.hold = last.hold;
+  await page.goto(launch, { waitUntil: "domcontentloaded" });
+  const frame = page.frameLocator("iframe");
+  await within(last.waiting, 8000);
+  await frame.locator("#status").filter({ hasText: "Reading changed files… 1,400 of 2,000" }).waitFor();
+  check(await frame.locator(".file-button").count() === 0 && await frame.locator(".file-panel").count() === 0, "no partial list");
+  check(await frame.locator("#read").isDisabled(), "read unavailable while paging");
+  const child = page.frames().find(candidate => candidate !== page.mainFrame());
+  await child.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[data-file-id="f2000"]')) return;
+      observer.disconnect();
+      requestAnimationFrame(() => setTimeout(() => { window.listShownAt = Date.now(); }));
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  last.release();
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  await child.waitForFunction(() => window.listShownAt);
+  const listTime = await child.evaluate(() => window.listShownAt) - backend.sentAt[`diff:manifest:${2 * pageFiles}`];
+  check(backend.calls.map(call => call.after).filter(after => after !== undefined).join(",") === "0,700,1400", "pages requested in order");
+  check(await frame.locator(".file-button").count() === 2000, "all files listed");
+  check(await frame.locator(".file-panel h2 span").textContent() === "2000", "file count");
+
+  const panel = frame.locator(".file-panel");
+  const scrollTop = () => panel.evaluate(node => node.scrollTop);
+  const focused = () => frame.locator("body").evaluate(() => document.activeElement?.getAttribute("data-file-id"));
+  const button = id => frame.locator(`[data-file-id="${id}"]`);
+  const shown = async id => {
+    await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+    await frame.locator(".line-text").filter({ hasText: `generated line for ${id}` }).waitFor();
+    check(await button(id).getAttribute("aria-pressed") === "true", "selection shown");
+  };
+
+  // Keyboard: focus and scroll position stay while the detail is read and shown.
+  await button("f1500").focus();
+  const before = await scrollTop();
+  check(before > 0, "list scrolled");
+  const detail = gate(call => call.op === "diff:detail" && call.fileId === "f1500");
+  backend.hold = detail.hold;
+  await page.keyboard.press("Enter");
+  await within(detail.waiting, 8000);
+  await frame.locator("#status").filter({ hasText: "Reading file detail" }).waitFor();
+  check(await focused() === "f1500" && await scrollTop() === before, "focus and scroll kept while reading");
+  detail.release();
+  await shown("f1500");
+  check(await focused() === "f1500" && await scrollTop() === before, "focus and scroll kept after reading");
+  // WebKit on macOS moves focus to buttons with Option+Tab.
+  await page.keyboard.press(engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
+  check(await focused() === "f1501", "tab reaches the next file");
+  await page.keyboard.press("Space");
+  await shown("f1501");
+  check(await focused() === "f1501", "focus kept after space");
+
+  // Mouse: a click far down the list keeps the scroll position.
+  await button("f2000").scrollIntoViewIfNeeded();
+  const bottom = await scrollTop();
+  await button("f2000").evaluate(node => {
+    node.addEventListener("click", () => {
+      const started = performance.now();
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector(".line-text")?.textContent.includes("generated line for f2000")) return;
+        observer.disconnect();
+        requestAnimationFrame(() => setTimeout(() => { window.detailTime = performance.now() - started; }));
+      });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }, { once: true, capture: true });
+  });
+  await button("f2000").click();
+  await shown("f2000");
+  await child.waitForFunction(() => window.detailTime !== undefined);
+  check(await scrollTop() === bottom, "scroll kept after click");
+  if (engine === "chromium") {
+    console.log(`  MEASURE last page to usable list ${listTime} ms; click to shown detail ${Math.round(await child.evaluate(() => window.detailTime))} ms`);
+  }
+  await button("f1").click();
+  await shown("f1");
+  if (visual && engine === "chromium") await capture(page, "list-2000", listDirectory);
+}
+
+async function unlistedList(page, launch, engine) {
+  const backend = await generatedBackend(page, 2001, false);
+  await page.goto(launch, { waitUntil: "domcontentloaded" });
+  const frame = page.frameLocator("iframe");
+  const ready = () => frame.locator("#status").filter({ hasText: "Changed files not listed" }).waitFor();
+  await ready();
+  const text = await frame.locator("#unlisted").textContent();
+  check(text.includes("2,001 changed files") && text.includes("up to 2,000 changed files") && text.includes("2 MiB"), "total and limits shown");
+  check(await frame.locator(".file-button").count() === 0 && !(await frame.locator("body").textContent()).includes("No change"), "not an empty comparison");
+  check(await page.locator("#status").textContent() === "Session connected", "session stays connected");
+  if (visual && engine === "chromium") await capture(page, "list-unlisted", listDirectory);
+  await frame.locator("#read").click();
+  await ready();
+  check(backend.calls.map(call => call.op).join(",") === "session:read,diff:manifest,session:read,diff:manifest", "read again, no detail requested");
+}
+
 async function main() {
   let failed = false;
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {
@@ -217,6 +357,15 @@ async function main() {
       console.log("  PASS " + stage);
       await demo.stop();
       demo = undefined;
+
+      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList]]) {
+        stage = title;
+        demo = await startDemo();
+        await context(browser, page => scenario(page, demo.launch, name));
+        console.log("  PASS " + stage);
+        await demo.stop();
+        demo = undefined;
+      }
 
       stage = "browser credential hygiene and DOM isolation";
       demo = await startDemo();

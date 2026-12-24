@@ -1,5 +1,5 @@
 import { render } from "preact";
-import { displayBytes, displayText, type FileChange, type Comparison, type Session, type Hunk, type Detail, type DetailReply } from "./contract";
+import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Hunk, type Detail, type DetailReply } from "./contract";
 import { createViewerChannel } from "./channel";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
@@ -8,6 +8,11 @@ const modeLabels = { "100644": "Regular file", "100755": "Executable file", "120
 
 type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; session?: Session; comparison?: Comparison; selected?: string; detail?: DetailReply };
 
+function count(value: number) { return value.toLocaleString("en-US"); }
+function loadingMessage(comparison?: Comparison, progress?: Progress) {
+  if (progress) return `Reading changed files… ${count(progress.received)} of ${count(progress.total)}`;
+  return comparison ? "Reading file detail…" : "Reading comparison…";
+}
 function pathLabel(hex: string | null) { return hex === null ? "—" : displayBytes(hex); }
 function filePath(file: FileChange) { return pathLabel(file.newPath ?? file.oldPath); }
 function modeLabel(mode: FileChange["oldMode"]) { return mode === null ? "—" : `${modeLabels[mode]} (${mode})`; }
@@ -57,7 +62,7 @@ function Workspace({ view, choose }: { view: View & { comparison: Comparison }; 
     <nav class="file-panel" aria-label="Changed files">
       <h2>Changed files <span>{comparison.files.length}</span></h2>
       <ul class="file-list">{comparison.files.map(file => <li key={file.id}>
-        <button type="button" class="file-button" data-file-id={file.id} aria-pressed={file === active} disabled={loading} onClick={() => choose(file.id)}>
+        <button type="button" class="file-button" data-file-id={file.id} aria-pressed={file === active} aria-disabled={loading} onClick={() => choose(file.id)}>
           <span class={`file-indicator ${file.change}`} aria-hidden="true">{labels[file.change][0]}</span>
           <span class="file-caption"><span class="file-path">{filePath(file)}</span><span class="file-kind">{labels[file.change]}</span></span>
         </button>
@@ -65,6 +70,15 @@ function Workspace({ view, choose }: { view: View & { comparison: Comparison }; 
       {comparison.files.length === 0 && <p class="empty-list">No changed files.</p>}
     </nav>
     {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
+  </div>;
+}
+
+// An unlisted comparison has changes, so it must not look like an empty one.
+function Unlisted({ total }: { total: number }) {
+  return <div class="notice empty-detail" id="unlisted">
+    <h2>Too many changes to list</h2>
+    <p>This comparison has {count(total)} changed files. Between can list up to {count(limits.files)} changed files, with up to {limits.pathBytes / (1024 * 1024)} MiB of encoded path data.</p>
+    <p>No files are shown. The session is still connected.</p>
   </div>;
 }
 
@@ -77,7 +91,7 @@ function Viewer({ view, read, choose }: { view: View; read: () => void; choose: 
       <button id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>
     </header>
     <p id="status" class="viewer-status" role="status">{view.message}</p>
-    {view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} choose={choose} /> :
+    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} choose={choose} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
   </main>;
 }
@@ -85,8 +99,8 @@ function Viewer({ view, read, choose }: { view: View; read: () => void; choose: 
 const root = document.getElementById("app")!;
 let view: View = { status: "connecting", message: "Connecting to Between…" };
 const channel = createViewerChannel({
-  loading(session, comparison, selected) { view = { status: "loading", message: comparison ? "Reading file detail…" : "Reading comparison…", session, comparison, selected }; update(); },
-  ready(session, comparison, selected, detail) { view = { status: "ready", message: "Comparison ready", session, comparison, selected, detail }; update(); },
+  loading(session, comparison, selected, progress) { view = { status: "loading", message: loadingMessage(comparison, progress), session, comparison, selected }; update(); },
+  ready(session, comparison, selected, detail) { view = { status: "ready", message: comparison.listed ? "Comparison ready" : "Changed files not listed", session, comparison, selected, detail }; update(); },
   closed(message) { view = { status: "closed", message }; update(); },
 });
 function update() { render(<Viewer view={view} read={channel.readComparison} choose={channel.selectFile} />, root); }

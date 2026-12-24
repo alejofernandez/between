@@ -19,6 +19,7 @@ pub enum RpcRequest {
         id: u64,
         resource: String,
         generation: u64,
+        after: u64,
     },
     #[serde(rename = "diff:detail")]
     Detail {
@@ -45,7 +46,9 @@ impl RpcRequest {
             && wire::valid_request_id(id)
             && match self {
                 Self::Session { resource, .. } => resource.is_null(),
-                Self::Manifest { generation, .. } => wire::valid_generation(*generation),
+                Self::Manifest {
+                    generation, after, ..
+                } => wire::valid_generation(*generation) && wire::valid_position(*after),
                 Self::Detail {
                     generation,
                     file_id,
@@ -165,28 +168,27 @@ impl DemoWork {
             DiffManifest::from_entries(GENERATION, &snapshot.base, &snapshot.target, cancelled)
                 .map_err(|_| Error::Unavailable)?;
         match &self.call {
-            RpcRequest::Manifest { .. } => wire::manifest_reply(
+            RpcRequest::Manifest { after, .. } => wire::manifest_reply(
                 id,
                 comparison.as_str(),
                 comparison.synthetic_text(),
                 &manifest,
+                *after,
                 &mut budget,
             )
             .map(|bytes| (bytes, true))
-            .map_err(|_| Error::Unavailable),
-            RpcRequest::Detail { file_id, .. } => wire::detail_reply(
-                id,
-                comparison.as_str(),
-                comparison.synthetic_text(),
-                &manifest,
-                file_id,
-                &mut budget,
-            )
-            .map(|reply| (reply.bytes, !reply.unavailable))
             .map_err(|error| match error {
                 wire::ConversionError::Selection => Error::Denied,
                 _ => Error::Unavailable,
             }),
+            RpcRequest::Detail { file_id, .. } => {
+                wire::detail_reply(id, comparison.as_str(), &manifest, file_id, &mut budget)
+                    .map(|reply| (reply.bytes, !reply.unavailable))
+                    .map_err(|error| match error {
+                        wire::ConversionError::Selection => Error::Denied,
+                        _ => Error::Unavailable,
+                    })
+            }
             RpcRequest::Session { .. } => Err(Error::Denied),
         }
     }
@@ -222,15 +224,16 @@ mod tests {
     }
     fn manifest() -> RpcRequest {
         RpcRequest::Manifest {
-            v: 2,
+            v: 3,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
+            after: 0,
         }
     }
     fn detail(id: &str) -> RpcRequest {
         RpcRequest::Detail {
-            v: 2,
+            v: 3,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -266,7 +269,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Session {
-                    v: 2,
+                    v: 3,
                     id: 1,
                     resource: Value::Null
                 }
@@ -281,10 +284,11 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 2,
+                    v: 3,
                     id: 1,
                     resource: "demo-b".into(),
-                    generation: 1
+                    generation: 1,
+                    after: 0
                 }
             ),
             Err(Error::Denied)
@@ -293,10 +297,11 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 2,
+                    v: 3,
                     id: 1,
                     resource: "demo-a".into(),
-                    generation: 2
+                    generation: 2,
+                    after: 0
                 }
             ),
             Err(Error::Denied)
@@ -308,7 +313,7 @@ mod tests {
         ));
         drop(permit); // cancelled before worker start
         let result = manager
-            .prepare_demo_rpc(token.clone(), detail("f64"))
+            .prepare_demo_rpc(token.clone(), detail("f2000"))
             .unwrap()
             .run();
         assert!(matches!(result, Err(Error::Denied)));
@@ -379,6 +384,26 @@ mod tests {
             if path == b"current" {
                 assert_eq!(response["detail"]["new"], "6e6577fe");
             }
+        }
+    }
+
+    // M2-05, SR-31: positions outside the list are denied by the dispatcher.
+    #[test]
+    fn denies_positions_outside_the_list() {
+        let (manager, token, _) = setup(&[Scope::DiffRead]);
+        let at = |after| RpcRequest::Manifest {
+            v: 3,
+            id: 1,
+            resource: "demo-a".into(),
+            generation: 1,
+            after,
+        };
+        assert_eq!(read(&manager, &token, at(10))["files"][0]["id"], "f11");
+        for after in [11, 1999, 2000, u64::MAX] {
+            let result = manager
+                .prepare_demo_rpc(token.clone(), at(after))
+                .and_then(DemoWork::run);
+            assert!(matches!(result, Err(Error::Denied)), "after {after}");
         }
     }
 

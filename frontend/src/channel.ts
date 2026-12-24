@@ -1,7 +1,7 @@
 // The dedicated viewer channel is independent of Preact and UI state.
-import { exact, validReply, type Request, type Session, type Comparison, type DetailReply } from "./contract";
+import { exact, validReply, createListAssembly, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply } from "./contract";
 export type ViewerEvents = {
-  loading(session?: Session, comparison?: Comparison, selected?: string): void;
+  loading(session?: Session, comparison?: Comparison, selected?: string, progress?: Progress): void;
   ready(session: Session, comparison: Comparison, selected?: string, detail?: DetailReply): void;
   closed(message: string): void;
 };
@@ -14,6 +14,7 @@ export function createViewerChannel(events: ViewerEvents) {
   let pending: Request | undefined;
   let session: Session | undefined;
   let comparison: Comparison | undefined;
+  let list: ReturnType<typeof createListAssembly> | undefined;
   let selected: string | undefined;
   let nextId = 0;
   let timer = window.setTimeout(() => close("Viewer initialization timed out."), 5000);
@@ -27,6 +28,7 @@ export function createViewerChannel(events: ViewerEvents) {
     pending = undefined;
     session = undefined;
     comparison = undefined;
+    list = undefined;
     selected = undefined;
     events.closed(message);
   }
@@ -34,10 +36,10 @@ export function createViewerChannel(events: ViewerEvents) {
   function request(op: Request["op"], fileId?: string) {
     if (state !== "connected" || pending || !port) return;
     if (nextId >= Number.MAX_SAFE_INTEGER) { close("Viewer request denied."); return; }
-    const base = { v: 2 as const, id: ++nextId };
+    const base = { v: 3 as const, id: ++nextId };
     if (op === "session:read") pending = { ...base, op, resource: null };
     else if (!session) { close("Viewer request denied."); return; }
-    else if (op === "diff:manifest") pending = { ...base, op, resource: session.comparison, generation: session.generation };
+    else if (op === "diff:manifest") pending = { ...base, op, resource: session.comparison, generation: session.generation, after: list?.next() ?? 0 };
     else if (fileId) pending = { ...base, op, resource: session.comparison, generation: session.generation, fileId };
     else { close("Viewer request denied."); return; }
     timer = window.setTimeout(() => close("Backend unavailable. Start a new Between invocation."), 6000);
@@ -81,9 +83,16 @@ export function createViewerChannel(events: ViewerEvents) {
       if (session?.comparison !== result.comparison || session.generation !== result.generation) selected = undefined;
       session = result;
       comparison = undefined;
+      list = createListAssembly();
       request("diff:manifest");
-    } else if (operation.op === "diff:manifest" && session) {
-      comparison = data.result as Comparison;
+    } else if (operation.op === "diff:manifest" && session && list) {
+      if (!list.add(data.result as ListPage)) { close("Viewer response invalid."); return; }
+      comparison = list.comparison();
+      if (!comparison) {
+        events.loading(session, undefined, undefined, list.progress());
+        request("diff:manifest");
+        return;
+      }
       const next = comparison.files.find(file => file.id === selected) ?? comparison.files[0];
       if (next) selectFile(next.id);
       else { selected = undefined; events.ready(session, comparison); }

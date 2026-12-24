@@ -15,6 +15,7 @@ fn computed_manifest_and_detail_from_authorized_capture() {
                 comparison_id: &id,
                 generation,
                 request_id: 17,
+                after: 0,
             },
         )
         .expect("authorized captured manifest")
@@ -67,6 +68,7 @@ fn manifest(id: &str, generation: u64) -> RepositoryRequest<'_> {
         comparison_id: id,
         generation,
         request_id: 17,
+        after: 0,
     }
 }
 
@@ -89,7 +91,7 @@ fn json_response(response: RepositoryResponse) -> Value {
     };
     assert!(bytes.len() <= 256 * 1024);
     let json: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["v"], 2);
+    assert_eq!(json["v"], 3);
     assert_eq!(json["result"]["generation"], generation);
     json
 }
@@ -319,6 +321,13 @@ fn authorization_and_invalid_selection_precede_protected_work() {
                 comparison_id: &id,
                 generation: 1,
                 request_id: 0,
+                after: 0,
+            },
+            RepositoryRequest::Manifest {
+                comparison_id: &id,
+                generation: 1,
+                request_id: 1,
+                after: 2000,
             },
             RepositoryRequest::Detail {
                 comparison_id: &id,
@@ -332,7 +341,7 @@ fn authorization_and_invalid_selection_precede_protected_work() {
         for malformed in [
             "f0",
             "f01",
-            "f65",
+            "f2001",
             "f999999999999999999999",
             "f1\n",
             "f-1",
@@ -357,7 +366,7 @@ fn authorization_and_invalid_selection_precede_protected_work() {
             SnapshotError::StaleGeneration
         ))
     );
-    assert_eq!(a.dispatch(&a_token, detail(&id, 1, "f64")), Err(DENIED));
+    assert_eq!(a.dispatch(&a_token, detail(&id, 1, "f2000")), Err(DENIED));
     clock.advance(1);
     assert_eq!(a.poll(), Ok(Some(EndReason::IdleTimeout)));
     assert_eq!(a.dispatch(&a_token, detail(&id, 1, "f1")), Err(DENIED));
@@ -445,41 +454,92 @@ fn merge_base_computed_diff_pins_original_committed_content() {
     assert_eq!(manager.dispatch(&token, refresh(&id, 1)), Err(DENIED));
 }
 
-// SR-31, SR-08: at 64 entries the manifest and detail work; at 65 both refuse.
-#[test]
-fn manifest_count_limit_blocks_all_selection_and_does_not_renew_idle() {
-    let repo = Repo::new();
-    for n in 0..64 {
-        fs::write(root(&repo).join(format!("file-{n:02}")), b"fixture\n").unwrap();
+fn page(id: &str, generation: u64, after: u64) -> RepositoryRequest<'_> {
+    RepositoryRequest::Manifest {
+        comparison_id: id,
+        generation,
+        request_id: 17,
+        after,
     }
+}
+
+fn work_files(count: usize) -> Repo {
+    let repo = Repo::new();
+    for n in 0..count {
+        fs::write(root(&repo).join(format!("file-{n:04}")), b"fixture\n").unwrap();
+    }
+    repo
+}
+
+// SR-31, SR-08: the list is paged past 64 entries. Above 2,000 the comparison
+// is reported as unlisted, which is a successful read that denies selection.
+#[test]
+fn large_lists_are_paged_and_unlisted_lists_deny_selection() {
+    let repo = work_files(65);
     let (manager, token, clock) = redeemed(owner(&repo, b"INDEX", b"WORK"), SCOPES, limits(), 1);
     let id = manager.comparison_id.clone();
+    let first = json_response(manager.dispatch(&token, page(&id, 1, 0)).unwrap());
+    assert_eq!(first["result"]["total"], 65);
+    assert_eq!(first["result"]["files"].as_array().unwrap().len(), 65);
+    let second = json_response(manager.dispatch(&token, page(&id, 1, 64)).unwrap());
+    assert_eq!(second["result"]["files"][0]["id"], "f65");
     assert_eq!(
-        files(&manager, &token, &id, 1).as_array().unwrap().len(),
-        64
-    );
-    assert_eq!(
-        selected_detail(&manager, &token, &id, 1, "f64")["kind"],
+        selected_detail(&manager, &token, &id, 1, "f65")["kind"],
         "text"
     );
-    fs::write(root(&repo).join("file-over"), b"fixture\n").unwrap();
+    for request in [page(&id, 1, 65), page(&id, 1, 2000), detail(&id, 1, "f66")] {
+        assert_eq!(manager.dispatch(&token, request), Err(DENIED));
+    }
+    for n in 65..2001 {
+        fs::write(root(&repo).join(format!("file-{n:04}")), b"fixture\n").unwrap();
+    }
     assert_eq!(
         manager.dispatch(&token, refresh(&id, 1)),
         Ok(RepositoryResponse::Refreshed { generation: 2 })
     );
     clock.advance(4);
+    let unlisted = json_response(manager.dispatch(&token, page(&id, 2, 0)).unwrap());
+    assert_eq!(unlisted["result"]["listed"], false);
+    assert_eq!(unlisted["result"]["total"], 2001);
+    assert_eq!(unlisted["result"]["files"], json!([]));
+    clock.advance(4); // the unlisted result was successful activity
+    assert_eq!(manager.poll(), Ok(None));
     for request in [
-        manifest(&id, 2),
+        page(&id, 2, 1),
         detail(&id, 2, "f1"),
-        detail(&id, 2, "f64"),
+        detail(&id, 2, "f2000"),
     ] {
-        assert_eq!(
-            manager.dispatch(&token, request),
-            Err(RepositorySessionError::DiffLimit)
-        );
+        assert_eq!(manager.dispatch(&token, request), Err(DENIED));
     }
     clock.advance(1);
     assert_eq!(manager.poll(), Ok(Some(EndReason::IdleTimeout)));
+}
+
+// SR-08, SR-09, SR-12, SR-32: every later page repeats the earlier checks.
+#[test]
+fn later_pages_recheck_generation_session_and_cancellation() {
+    let repo = work_files(65);
+    let (manager, token, _) = redeemed(owner(&repo, b"INDEX", b"WORK"), SCOPES, limits(), 1);
+    let id = manager.comparison_id.clone();
+    assert!(manager.dispatch(&token, page(&id, 1, 0)).is_ok());
+    assert_eq!(
+        manager.dispatch(&token, refresh(&id, 1)),
+        Ok(RepositoryResponse::Refreshed { generation: 2 })
+    );
+    assert_eq!(
+        manager.dispatch(&token, page(&id, 1, 64)),
+        Err(RepositorySessionError::Snapshot(
+            SnapshotError::StaleGeneration
+        ))
+    );
+    let cancelled = manager.dispatch_with(&token, page(&id, 2, 64), |owner, request| {
+        assert_eq!(manager.revoke(), Ok(EndReason::Revoked));
+        let result = manager.execute(owner, request);
+        assert_eq!(result, Err(RepositorySessionError::DiffCancelled));
+        result
+    });
+    assert_eq!(cancelled, Err(DENIED));
+    assert_eq!(manager.dispatch(&token, page(&id, 2, 64)), Err(DENIED));
 }
 
 #[test]
@@ -554,10 +614,9 @@ fn nested_commit(repo: &Repo, component_count: usize, leaves: usize, blob: Objec
 }
 
 #[test]
-fn manifest_metadata_limits_also_block_individual_details() {
-    for (components, leaf_count) in [(9, 1), (6, 64)] {
-        // First case exceeds the per-wire-path hex field limit. Second case
-        // exceeds the aggregate response limit without exceeding per-field or count.
+fn deep_paths_are_listed_within_the_path_limit() {
+    // Raw paths above 2048 bytes and a total above one response both list.
+    for (components, leaf_count) in [(9, 1), (6, 64), (16, 16)] {
         let repo = Repo::new();
         let old = repo.write_object(Kind::Blob, b"old\n");
         let new = repo.write_object(Kind::Blob, b"new\n");
@@ -571,19 +630,22 @@ fn manifest_metadata_limits_also_block_individual_details() {
             &AtomicBool::new(false),
         )
         .unwrap();
-        let (manager, token, clock) = redeemed(owner, SCOPES, limits(), 1);
+        let (manager, token, _) = redeemed(owner, SCOPES, limits(), 1);
         let id = manager.comparison_id.clone();
-        clock.advance(4);
+        let mut after = 0;
+        while after < leaf_count {
+            let response = json_response(
+                manager
+                    .dispatch(&token, page(&id, 1, after as u64))
+                    .unwrap(),
+            );
+            after += response["result"]["files"].as_array().unwrap().len();
+        }
+        assert_eq!(after, leaf_count);
         assert_eq!(
-            manager.dispatch(&token, manifest(&id, 1)),
-            Err(RepositorySessionError::DiffLimit)
+            selected_detail(&manager, &token, &id, 1, &format!("f{leaf_count}"))["kind"],
+            "text"
         );
-        assert_eq!(
-            manager.dispatch(&token, detail(&id, 1, "f1")),
-            Err(RepositorySessionError::DiffLimit)
-        );
-        clock.advance(1);
-        assert_eq!(manager.poll(), Ok(Some(EndReason::IdleTimeout)));
     }
 }
 

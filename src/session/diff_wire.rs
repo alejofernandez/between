@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 2;
+pub(super) const VERSION: u32 = 3;
 const MAX_REQUEST_ID: u64 = 9_007_199_254_740_991;
 
 pub(super) fn valid_request_id(id: u64) -> bool {
@@ -21,10 +21,15 @@ pub(super) fn valid_generation(generation: u64) -> bool {
     (1..=2_147_483_647).contains(&generation)
 }
 
+/// A list position: the number of files the caller already received.
+pub(super) fn valid_position(after: u64) -> bool {
+    after < MAX_FILES as u64
+}
+
 pub(super) fn selection(id: &str) -> Option<usize> {
     let digits = id.strip_prefix('f')?;
     if digits.is_empty()
-        || digits.len() > 2
+        || digits.len() > 4
         || digits.starts_with('0')
         || !digits.bytes().all(|b| b.is_ascii_digit())
     {
@@ -37,7 +42,11 @@ pub(super) fn selection(id: &str) -> Option<usize> {
         .filter(|n| *n < MAX_FILES)
 }
 
-const MAX_FILES: usize = 64;
+const MAX_FILES: usize = 2000;
+/// Hexadecimal bytes in all old and new paths of one listed comparison.
+const MAX_PATH_TOTAL: usize = 2 * 1024 * 1024;
+/// Hexadecimal bytes of one path: the repository reader accepts 4096 raw bytes.
+const MAX_PATH_FIELD: usize = 8192;
 const MAX_HUNKS: usize = 128;
 const MAX_ROWS: usize = 2048;
 const MAX_FIELD: usize = 4096;
@@ -94,6 +103,15 @@ impl<'a> Budget<'a> {
         self.text = self.text.checked_sub(len).ok_or(ConversionError::Limit)?;
         Ok(())
     }
+    /// Paths have their own field limit. A page is bounded by its exact encoded
+    /// size, so they do not draw on the aggregate text budget.
+    fn path(&self, bytes: &[u8]) -> Result<String, ConversionError> {
+        self.check()?;
+        if bytes.len() > MAX_PATH_FIELD / 2 {
+            return Err(ConversionError::Limit);
+        }
+        Ok(super::encode_hex(bytes))
+    }
     fn hex(&mut self, bytes: &[u8]) -> Result<String, ConversionError> {
         let len = bytes.len().checked_mul(2).ok_or(ConversionError::Limit)?;
         self.charge(len)?;
@@ -124,7 +142,7 @@ fn mode(entry: &CapturedEntry) -> &'static str {
 fn file(
     change: &FileChange<'_>,
     selection: usize,
-    budget: &mut Budget<'_>,
+    budget: &Budget<'_>,
 ) -> Result<File, ConversionError> {
     let (old, new) = (change.base(), change.target());
     let label = match change.kind() {
@@ -140,26 +158,24 @@ fn file(
     Ok(File {
         id: format!("f{}", selection + 1),
         change: label,
-        old_path: old.map(|entry| budget.hex(entry.path())).transpose()?,
-        new_path: new.map(|entry| budget.hex(entry.path())).transpose()?,
+        old_path: old.map(|entry| budget.path(entry.path())).transpose()?,
+        new_path: new.map(|entry| budget.path(entry.path())).transpose()?,
         old_mode: old.map(mode),
         new_mode: new.map(mode),
     })
 }
 
-fn manifest(
-    value: &DiffManifest<'_>,
-    budget: &mut Budget<'_>,
-) -> Result<Vec<File>, ConversionError> {
-    if value.changes().len() > MAX_FILES {
-        return Err(ConversionError::Limit);
-    }
-    value
-        .changes()
-        .iter()
-        .enumerate()
-        .map(|(i, change)| file(change, i, budget))
-        .collect()
+/// Whether the whole comparison can be listed and selected from. This only
+/// counts files and path bytes; nothing is encoded.
+fn listable(changes: &[FileChange<'_>]) -> bool {
+    changes.len() <= MAX_FILES
+        && changes
+            .iter()
+            .flat_map(|change| [change.base(), change.target()])
+            .flatten()
+            .map(|entry| 2 * entry.path().len())
+            .sum::<usize>()
+            <= MAX_PATH_TOTAL
 }
 
 #[derive(Serialize)]
@@ -368,12 +384,15 @@ pub(super) fn session_reply(
     )
 }
 
-/// Encode the complete manifest within the same bound as the selected detail.
+/// Encode one page of the file list: as many consecutive files after `after`
+/// as fit in a complete response. An unlistable comparison is a normal result
+/// with its true total and no files.
 pub(super) fn manifest_reply(
     request_id: u64,
     comparison_id: &str,
     title: &str,
     value: &DiffManifest<'_>,
+    after: u64,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<u8>, ConversionError> {
     #[derive(Serialize)]
@@ -381,26 +400,51 @@ pub(super) fn manifest_reply(
         id: &'a str,
         text: &'a str,
         generation: u64,
+        listed: bool,
+        total: usize,
+        after: usize,
         files: Vec<File>,
     }
     if !valid_request_id(request_id) {
         return Err(ConversionError::Invalid);
     }
-    let files = manifest(value, budget)?;
-    // Reserve room for the longest supported correlation ID. A manifest that
-    // fits at one request ID must still fit when a later detail uses more digits.
-    let limit = MAX_RESPONSE - (MAX_REQUEST_ID.ilog10() - request_id.ilog10()) as usize;
-    encode_with_limit(
-        request_id,
-        Result {
-            id: comparison_id,
-            text: title,
-            generation: value.generation(),
-            files,
-        },
-        budget,
-        limit,
-    )
+    let changes = value.changes();
+    let total = changes.len();
+    let listed = listable(changes);
+    let start = usize::try_from(after)
+        .ok()
+        .filter(|&start| start == 0 || (listed && start < total))
+        .ok_or(ConversionError::Selection)?;
+    let mut result = Result {
+        id: comparison_id,
+        text: title,
+        generation: value.generation(),
+        listed,
+        total,
+        after: start,
+        files: Vec::new(),
+    };
+    if listed {
+        // Size the page with the longest correlation ID, so page boundaries do
+        // not depend on how many digits this request's ID has.
+        let mut size = encode(MAX_REQUEST_ID, &result, budget)?.len();
+        for (index, change) in changes.iter().enumerate().skip(start) {
+            let file = file(change, index, budget)?;
+            let added = usize::from(!result.files.is_empty())
+                + serde_json::to_vec(&file)
+                    .map_err(|_| ConversionError::Invalid)?
+                    .len();
+            if added > MAX_RESPONSE - size {
+                break;
+            }
+            size += added;
+            result.files.push(file);
+        }
+        if result.files.is_empty() && total > 0 {
+            return Err(ConversionError::Limit);
+        }
+    }
+    encode(request_id, result, budget)
 }
 
 pub(super) struct DetailReply {
@@ -408,35 +452,22 @@ pub(super) struct DetailReply {
     pub(super) unavailable: bool,
 }
 
-/// Resolve a selection only within a complete, encodable manifest. The same
-/// conversion deadline applies to both checks; each response has its own byte
-/// budget. A valid selected file may independently exceed the detail budget.
+/// Resolve a selection only within a comparison that can be listed. A selected
+/// file may independently exceed the detail budget.
 pub(super) fn detail_reply(
     request_id: u64,
     comparison_id: &str,
-    title: &str,
     value: &DiffManifest<'_>,
     file_id: &str,
     budget: &mut Budget<'_>,
 ) -> Result<DetailReply, ConversionError> {
     let index = selection(file_id).ok_or(ConversionError::Selection)?;
-    if index >= value.changes().len() {
+    if !listable(value.changes()) || index >= value.changes().len() {
         return Err(ConversionError::Selection);
     }
-    let mut manifest_budget = Budget {
-        cancelled: budget.cancelled,
-        deadline: budget.deadline,
-        text: MAX_RESPONSE,
-    };
-    // Fully validate the manifest's encoded bound before allowing a detail.
-    // Discard the manifest bytes, as only the selected detail can be delivered.
-    manifest_reply(
-        request_id,
-        comparison_id,
-        title,
-        value,
-        &mut manifest_budget,
-    )?;
+    if !valid_request_id(request_id) {
+        return Err(ConversionError::Invalid);
+    }
 
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -506,96 +537,268 @@ mod tests {
         assert_eq!(encode(1, "x", &budget), Err(ConversionError::Cancelled));
     }
 
-    #[test]
-    fn manifest_encodability_is_independent_of_correlation_id_width() {
+    const CMP: &str = "fixture";
+
+    // Modified files share a raw path on both sides; `length` is that raw length.
+    fn modified(lengths: &[usize]) -> (Vec<CapturedEntry>, Vec<CapturedEntry>) {
+        let side = |oid: u8, body: &[u8]| {
+            lengths
+                .iter()
+                .enumerate()
+                .map(|(i, length)| {
+                    let mut path = format!("{i:05}").into_bytes();
+                    path.resize((*length).max(5), b'x');
+                    CapturedEntry::synthetic(
+                        &path,
+                        gix_hash::ObjectId::from_bytes_or_panic(&[oid; 20]),
+                        CapturedEntryKind::Regular,
+                        Some(body),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        (side(1, b"old\n"), side(2, b"new\n"))
+    }
+
+    fn with_manifest<T>(
+        (base, target): (Vec<CapturedEntry>, Vec<CapturedEntry>),
+        check: impl FnOnce(&DiffManifest<'_>) -> T,
+    ) -> T {
         let cancelled = AtomicBool::new(false);
-        let entries = |extra_path_bytes: usize| {
-            let mut base = Vec::new();
-            let mut target = Vec::new();
-            // Equal raw paths identify modified files. Distribute bytes to stay
-            // below the individual field limit while exercising the total cap.
-            for i in 0..MAX_FILES {
-                let mut path = format!("fixture-{i:02}-").into_bytes();
-                let extra =
-                    extra_path_bytes / MAX_FILES + usize::from(i < extra_path_bytes % MAX_FILES);
-                path.extend(std::iter::repeat_n(b'x', extra));
-                base.push(CapturedEntry::synthetic(
-                    &path,
-                    gix_hash::ObjectId::from_bytes_or_panic(&[1; 20]),
-                    CapturedEntryKind::Regular,
-                    Some(b"old"),
-                ));
-                target.push(CapturedEntry::synthetic(
-                    &path,
-                    gix_hash::ObjectId::from_bytes_or_panic(&[2; 20]),
-                    CapturedEntryKind::Regular,
-                    Some(b"new"),
+        check(&DiffManifest::from_entries(1, &base, &target, &cancelled).unwrap())
+    }
+
+    fn page(
+        id: u64,
+        title: &str,
+        value: &DiffManifest<'_>,
+        after: u64,
+    ) -> Result<Vec<u8>, ConversionError> {
+        let cancelled = AtomicBool::new(false);
+        manifest_reply(id, CMP, title, value, after, &mut Budget::new(&cancelled))
+    }
+
+    fn selected(value: &DiffManifest<'_>, file: &str) -> Result<DetailReply, ConversionError> {
+        let cancelled = AtomicBool::new(false);
+        detail_reply(1, CMP, value, file, &mut Budget::new(&cancelled))
+    }
+
+    fn decoded(bytes: &[u8]) -> serde_json::Value {
+        serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["result"].clone()
+    }
+
+    /// Follow every page, checking each one, and return the per-page sizes.
+    fn all_pages(value: &DiffManifest<'_>) -> Vec<usize> {
+        let total = value.changes().len();
+        let mut sizes = Vec::new();
+        let mut after = 0;
+        loop {
+            let bytes = page(MAX_REQUEST_ID, "demo", value, after as u64).unwrap();
+            assert!(bytes.len() <= MAX_RESPONSE);
+            let result = decoded(&bytes);
+            assert_eq!(result["listed"], true);
+            assert_eq!(result["total"], total);
+            assert_eq!(result["after"], after);
+            let files = result["files"].as_array().unwrap();
+            assert!(total == 0 || !files.is_empty());
+            for (i, file) in files.iter().enumerate() {
+                assert_eq!(file["id"], format!("f{}", after + i + 1));
+                let path = value.changes()[after + i].target().unwrap().path();
+                assert_eq!(file["newPath"], super::super::encode_hex(path));
+                assert_eq!(file["oldPath"], file["newPath"]);
+            }
+            sizes.push(files.len());
+            after += files.len();
+            if after == total {
+                return sizes;
+            }
+        }
+    }
+
+    // M2-05, SR-31, T-11: every file is delivered once, in order, in bounded pages.
+    #[test]
+    fn pages_cover_lists_of_every_size() {
+        for count in [0, 1, 64, 65, 2000] {
+            with_manifest(modified(&vec![40; count]), |manifest| {
+                let sizes = all_pages(manifest);
+                assert_eq!(sizes.iter().sum::<usize>(), count);
+                // Short paths fill far more than 64 entries in one page.
+                if count == 2000 {
+                    assert!(sizes.len() > 1 && sizes[0] > 1000, "{sizes:?}");
+                } else {
+                    assert_eq!(sizes, [count]);
+                }
+            });
+        }
+    }
+
+    // T-14: an unlistable comparison is a normal result with the true total.
+    #[test]
+    fn more_than_2000_files_are_not_listed_and_never_look_empty() {
+        for count in [2001, 32768 / 2] {
+            with_manifest(modified(&vec![8; count]), |manifest| {
+                let result = decoded(&page(1, "demo", manifest, 0).unwrap());
+                assert_eq!(
+                    result,
+                    serde_json::json!({"id":CMP,"text":"demo","generation":1,
+                        "listed":false,"total":count,"after":0,"files":[]})
+                );
+                assert_eq!(
+                    page(1, "demo", manifest, 1),
+                    Err(ConversionError::Selection)
+                );
+                for file in ["f1", "f2000"] {
+                    assert!(matches!(
+                        selected(manifest, file),
+                        Err(ConversionError::Selection)
+                    ));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn hex_path_total_is_listed_at_two_mebibytes_and_not_above() {
+        // 128 files with two 4096-byte paths are exactly 2 MiB of hexadecimal.
+        let at = vec![4096; 128];
+        with_manifest(modified(&at), |manifest| {
+            assert_eq!(all_pages(manifest).iter().sum::<usize>(), 128);
+            assert!(!selected(manifest, "f128").unwrap().unavailable);
+        });
+        let (base, mut target) = modified(&at);
+        target.push(CapturedEntry::synthetic(
+            b"z",
+            gix_hash::ObjectId::from_bytes_or_panic(&[3; 20]),
+            CapturedEntryKind::Regular,
+            Some(b"added"),
+        ));
+        with_manifest((base, target), |manifest| {
+            let result = decoded(&page(1, "demo", manifest, 0).unwrap());
+            assert_eq!(result["listed"], false);
+            assert_eq!(result["total"], 129);
+            assert_eq!(result["files"], serde_json::json!([]));
+            assert!(matches!(
+                selected(manifest, "f1"),
+                Err(ConversionError::Selection)
+            ));
+        });
+    }
+
+    // Every raw path the reader accepts can be sent, so a page always progresses.
+    #[test]
+    fn maximum_length_paths_make_small_pages() {
+        with_manifest(modified(&[4096]), |manifest| {
+            let title = "x".repeat(512);
+            let bytes = page(MAX_REQUEST_ID, &title, manifest, 0).unwrap();
+            assert!(bytes.len() > 4 * 4096 && bytes.len() < MAX_RESPONSE);
+            assert_eq!(
+                decoded(&bytes)["files"][0]["oldPath"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                8192
+            );
+        });
+        with_manifest(modified(&vec![4096; 100]), |manifest| {
+            let sizes = all_pages(manifest);
+            assert_eq!(sizes.iter().sum::<usize>(), 100);
+            assert!(sizes.len() >= 7 && sizes[0] == 15, "{sizes:?}");
+        });
+        with_manifest(modified(&[4097]), |manifest| {
+            assert_eq!(page(1, "demo", manifest, 0), Err(ConversionError::Limit));
+        });
+    }
+
+    // A page with no room for its next file is an error, never an empty page.
+    #[test]
+    fn a_page_that_cannot_progress_is_an_error() {
+        with_manifest(modified(&[40]), |manifest| {
+            let title = "x".repeat(MAX_RESPONSE - 200);
+            assert_eq!(page(1, &title, manifest, 0), Err(ConversionError::Limit));
+        });
+    }
+
+    #[test]
+    fn denied_positions_and_selections() {
+        with_manifest(modified(&[]), |manifest| {
+            assert_eq!(decoded(&page(1, "demo", manifest, 0).unwrap())["total"], 0);
+            assert_eq!(
+                page(1, "demo", manifest, 1),
+                Err(ConversionError::Selection)
+            );
+        });
+        with_manifest(modified(&vec![8; 65]), |manifest| {
+            assert!(page(1, "demo", manifest, 64).is_ok());
+            for after in [65, 66, 1999, u64::MAX] {
+                assert_eq!(
+                    page(1, "demo", manifest, after),
+                    Err(ConversionError::Selection)
+                );
+            }
+        });
+        with_manifest(modified(&vec![8; 2000]), |manifest| {
+            for file in ["f1", "f65", "f2000"] {
+                assert!(!selected(manifest, file).unwrap().unavailable);
+            }
+            for file in ["f2001", "f10000", "f0", "f01", "f0001"] {
+                assert!(matches!(
+                    selected(manifest, file),
+                    Err(ConversionError::Selection)
                 ));
             }
-            (base, target)
-        };
-        let (base, target) = entries(0);
-        let manifest = DiffManifest::from_entries(1, &base, &target, &cancelled).unwrap();
-        let baseline = manifest_reply(
-            MAX_REQUEST_ID,
-            "fixture",
-            "demo",
-            &manifest,
-            &mut Budget::new(&cancelled),
-        )
-        .unwrap()
-        .len();
-        // Each added path byte is present as two hex digits in both oldPath
-        // and newPath, and the trusted title fills any remainder.
-        let (base, target) = entries((MAX_RESPONSE - baseline) / 4);
-        let manifest = DiffManifest::from_entries(1, &base, &target, &cancelled).unwrap();
-        let title = format!("demo{}", "x".repeat((MAX_RESPONSE - baseline) % 4));
-        for id in [1, MAX_REQUEST_ID] {
-            let bytes = manifest_reply(
-                id,
-                "fixture",
-                &title,
-                &manifest,
-                &mut Budget::new(&cancelled),
-            )
-            .unwrap();
-            assert_eq!(
-                bytes.len(),
-                MAX_RESPONSE - (MAX_REQUEST_ID.ilog10() - id.ilog10()) as usize
-            );
-            let reply = detail_reply(
-                id,
-                "fixture",
-                &title,
-                &manifest,
-                "f1",
-                &mut Budget::new(&cancelled),
-            )
-            .unwrap();
-            assert!(!reply.unavailable);
-            let oversized = format!("{title}x");
-            assert_eq!(
-                manifest_reply(
-                    id,
-                    "fixture",
-                    &oversized,
-                    &manifest,
-                    &mut Budget::new(&cancelled)
-                ),
-                Err(ConversionError::Limit)
-            );
+        });
+        with_manifest(modified(&vec![8; 65]), |manifest| {
             assert!(matches!(
-                detail_reply(
-                    id,
-                    "fixture",
-                    &oversized,
-                    &manifest,
-                    "f1",
-                    &mut Budget::new(&cancelled)
-                ),
-                Err(ConversionError::Limit)
+                selected(manifest, "f66"),
+                Err(ConversionError::Selection)
             ));
-        }
+        });
+    }
+
+    #[test]
+    fn detail_needs_a_valid_request_id() {
+        with_manifest(modified(&[8]), |manifest| {
+            let cancelled = AtomicBool::new(false);
+            for id in [0, MAX_REQUEST_ID + 1] {
+                let mut budget = Budget::new(&cancelled);
+                assert!(matches!(
+                    detail_reply(id, CMP, manifest, "f1", &mut budget),
+                    Err(ConversionError::Invalid)
+                ));
+            }
+        });
+    }
+
+    #[test]
+    fn page_boundaries_are_independent_of_request_id_width() {
+        with_manifest(modified(&vec![700; 200]), |manifest| {
+            let first = page(MAX_REQUEST_ID, "", manifest, 0).unwrap();
+            let count = decoded(&first)["files"].as_array().unwrap().len();
+            assert!(count < 200);
+            let slack = MAX_RESPONSE - first.len();
+            for (padding, expected) in [(slack, count), (slack + 1, count - 1)] {
+                let title = "x".repeat(padding);
+                for id in [1, MAX_REQUEST_ID] {
+                    let bytes = page(id, &title, manifest, 0).unwrap();
+                    assert_eq!(decoded(&bytes)["files"].as_array().unwrap().len(), expected);
+                    if padding == slack {
+                        let width = (MAX_REQUEST_ID.ilog10() - id.ilog10()) as usize;
+                        assert_eq!(bytes.len(), MAX_RESPONSE - width);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn cancelled_page_is_not_produced() {
+        with_manifest(modified(&vec![8; 65]), |manifest| {
+            let cancelled = AtomicBool::new(true);
+            assert_eq!(
+                manifest_reply(1, CMP, "demo", manifest, 64, &mut Budget::new(&cancelled)),
+                Err(ConversionError::Cancelled)
+            );
+        });
     }
 
     #[test]

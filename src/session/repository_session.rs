@@ -25,12 +25,14 @@ pub enum RepositoryRequest<'a> {
         side: SnapshotSide,
         path: &'a [u8],
     },
-    /// Compute change metadata from the selected generation. The request ID
+    /// Compute one page of change metadata from the selected generation. The request ID
     /// is used only for the encoded response correlation.
     Manifest {
         comparison_id: &'a str,
         generation: u64,
         request_id: u64,
+        /// Number of files the caller already received.
+        after: u64,
     },
     /// Compute one selected file from the manifest of that generation.
     Detail {
@@ -284,8 +286,13 @@ impl RepositorySessionManager {
             RepositoryRequest::Manifest {
                 generation,
                 request_id,
+                after,
                 ..
-            } => wire::valid_generation(generation) && wire::valid_request_id(request_id),
+            } => {
+                wire::valid_generation(generation)
+                    && wire::valid_request_id(request_id)
+                    && wire::valid_position(after)
+            }
             RepositoryRequest::Detail {
                 generation,
                 request_id,
@@ -418,6 +425,7 @@ impl RepositorySessionManager {
             RepositoryRequest::Manifest {
                 generation,
                 request_id,
+                after,
                 ..
             } => {
                 let snapshot = owner.snapshot(generation)?;
@@ -430,6 +438,7 @@ impl RepositorySessionManager {
                     &self.comparison_id,
                     "Repository comparison",
                     &manifest,
+                    after,
                     &mut budget,
                 )?;
                 Ok(RepositoryResponse::Manifest { generation, bytes })
@@ -448,7 +457,6 @@ impl RepositorySessionManager {
                 let reply = wire::detail_reply(
                     request_id,
                     &self.comparison_id,
-                    "Repository comparison",
                     &manifest,
                     file_id,
                     &mut budget,

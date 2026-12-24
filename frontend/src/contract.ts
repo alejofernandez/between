@@ -1,4 +1,4 @@
-// US-017 synthetic protocol v2. Keep independent of UI and transport.
+// US-022 protocol v3. Keep independent of UI and transport.
 export type ComparisonId = "demo-a" | "demo-b";
 export type Mode = "100644" | "100755" | "120000" | "160000";
 export type Change = "added" | "deleted" | "modified" | "renamed" | "mode-changed" | "type-changed";
@@ -6,14 +6,16 @@ export type Row = { kind: "context" | "addition" | "deletion"; old: number | nul
 export type Hunk = { oldStart: number; oldCount: number; newStart: number; newCount: number; rows: Row[] };
 export type Detail = { kind: "text"; hunks: Hunk[] } | { kind: "binary" | "metadata" | "unavailable" } | { kind: "symlink" | "gitlink"; old: string | null; new: string | null };
 export type FileChange = { id: string; change: Change; oldPath: string | null; newPath: string | null; oldMode: Mode | null; newMode: Mode | null };
-export type Comparison = { id: ComparisonId; text: string; generation: number; files: FileChange[] };
+export type Comparison = { id: ComparisonId; text: string; generation: number; listed: boolean; total: number; files: FileChange[] };
+export type ListPage = Comparison & { after: number };
+export type Progress = { received: number; total: number };
 export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read")[] };
 export type DetailReply = { id: ComparisonId; generation: number; fileId: string; detail: Detail };
-export type Request = { v: 2; id: number; op: "session:read"; resource: null } |
-  { v: 2; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number } |
-  { v: 2; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string };
+export type Request = { v: 3; id: number; op: "session:read"; resource: null } |
+  { v: 3; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
+  { v: 3; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string };
 
-export const limits = { files: 64, hunks: 128, rows: 2048, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 32768, field: 4096, generation: 2147483647 } as const;
+export const limits = { files: 2000, total: 32768, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 32768, field: 4096, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
 const modes = ["100644", "100755", "120000", "160000"];
 const changes = ["added", "deleted", "modified", "renamed", "mode-changed", "type-changed"];
@@ -58,8 +60,8 @@ class Budget {
     this.textBytes += bytes;
     return bytes <= max && this.textBytes <= limits.textBytes;
   }
-  hex(value: unknown, allowEmpty = false): value is string {
-    return this.text(value) && (allowEmpty || value.length > 0) && value.length % 2 === 0 && !/[^0-9a-f]/.test(value);
+  hex(value: unknown, allowEmpty = false, max: number = limits.field): value is string {
+    return this.text(value, max) && (allowEmpty || value.length > 0) && value.length % 2 === 0 && !/[^0-9a-f]/.test(value);
   }
 }
 
@@ -122,8 +124,8 @@ function validateFile(value: unknown, budget: Budget): value is FileChange {
   const { oldPath, newPath, oldMode, newMode, change } = value;
   const oldAbsent = oldPath === null;
   const newAbsent = newPath === null;
-  if ((oldAbsent ? oldMode !== null : !budget.hex(oldPath) || !oneOf(oldMode, modes)) ||
-      (newAbsent ? newMode !== null : !budget.hex(newPath) || !oneOf(newMode, modes)) ||
+  if ((oldAbsent ? oldMode !== null : !budget.hex(oldPath, false, limits.path) || !oneOf(oldMode, modes)) ||
+      (newAbsent ? newMode !== null : !budget.hex(newPath, false, limits.path) || !oneOf(newMode, modes)) ||
       (oldAbsent && newAbsent)) return false;
   if (oldAbsent !== (change === "added") || newAbsent !== (change === "deleted")) return false;
   if (!oldAbsent && !newAbsent) {
@@ -155,22 +157,60 @@ function validateDetail(detail: unknown, file: FileChange, budget: Budget): deta
   return detail.kind === "gitlink" && (oldAbsent ? detail.old === null : oid(detail.old)) && (newAbsent ? detail.new === null : oid(detail.new));
 }
 
-export function validComparison(value: unknown, expected: ComparisonId, generation: number): value is Comparison {
+// One response of the file list. Rules that span pages are in createListAssembly.
+export function validPage(value: unknown, expected: ComparisonId, generation: number, after: number): value is ListPage {
   const budget = new Budget();
-  if (!exact(value, ["id", "text", "generation", "files"]) ||
+  if (!exact(value, ["id", "text", "generation", "listed", "total", "after", "files"]) ||
       !validComparisonId(value.id) || value.id !== expected || !budget.text(value.text, 512) ||
-      !integer(value.generation, 1, limits.generation) || value.generation !== generation || !boundedArray(value.files, limits.files)) return false;
-  const oldPaths = new Set<string>();
-  const newPaths = new Set<string>();
+      !integer(value.generation, 1, limits.generation) || value.generation !== generation ||
+      typeof value.listed !== "boolean" || !integer(value.total, 0, limits.total) || value.after !== after ||
+      !boundedArray(value.files, limits.files)) return false;
+  const count = value.files.length;
+  if (value.listed) {
+    // Every page of a non-empty list has files, so reading always progresses.
+    if (value.total > limits.files || after + count > value.total || (count === 0 && value.total > 0)) return false;
+  } else if (count !== 0 || after !== 0 || value.total === 0) return false;
   for (const [index, file] of value.files.entries()) {
-    if (!validateFile(file, budget) || file.id !== `f${index + 1}` ||
-        (file.oldPath !== null && oldPaths.has(file.oldPath)) || (file.newPath !== null && newPaths.has(file.newPath))) return false;
-    if (file.oldPath !== null) oldPaths.add(file.oldPath);
-    if (file.newPath !== null) newPaths.add(file.newPath);
+    if (!validateFile(file, budget) || file.id !== `f${after + index + 1}`) return false;
   }
   // Shape, counts, and text are bounded before serialization.
   // validReply also checks the entire RPC envelope.
   return encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
+}
+
+// Joins validated pages into one list. The host and the viewer each keep their
+// own instance. Any page that does not follow the previous ones is refused, and
+// the list is exposed only when it is complete.
+export function createListAssembly() {
+  let head: Omit<ListPage, "after" | "files"> | undefined;
+  const files: FileChange[] = [];
+  const oldPaths = new Set<string>();
+  const newPaths = new Set<string>();
+  let pathBytes = 0;
+  const complete = () => head !== undefined && (!head.listed || files.length === head.total);
+  return {
+    /** The position to request next, while a started list is incomplete. */
+    next: (): number | undefined => head && !complete() ? files.length : undefined,
+    add(page: ListPage): boolean {
+      const { id, text, generation, listed, total } = page;
+      if (complete() || page.after !== files.length ||
+          (head && (head.id !== id || head.text !== text || head.generation !== generation ||
+            head.listed !== listed || head.total !== total))) return false;
+      head = { id, text, generation, listed, total };
+      for (const file of page.files) {
+        const { oldPath, newPath } = file;
+        pathBytes += (oldPath?.length ?? 0) + (newPath?.length ?? 0);
+        if (pathBytes > limits.pathBytes ||
+            (oldPath !== null && oldPaths.has(oldPath)) || (newPath !== null && newPaths.has(newPath))) return false;
+        if (oldPath !== null) oldPaths.add(oldPath);
+        if (newPath !== null) newPaths.add(newPath);
+        files.push(file);
+      }
+      return true;
+    },
+    comparison: (): Comparison | undefined => head && complete() ? { ...head, files } : undefined,
+    progress: () => ({ received: files.length, total: head?.total ?? 0 }),
+  };
 }
 
 // Raw path/link bytes are printable ASCII or explicit escaped bytes. Literal
@@ -191,18 +231,20 @@ export function displayText(text: string): string {
 }
 
 function validFileId(value: unknown): value is string {
-  return typeof value === "string" && /^f[1-9][0-9]?(?![\s\S])/.test(value) && Number(value.slice(1)) <= limits.files;
+  return typeof value === "string" && /^f[1-9][0-9]{0,3}(?![\s\S])/.test(value) && Number(value.slice(1)) <= limits.files;
 }
 
 export function validRequest(value: unknown): value is Request {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as Record<string, unknown>;
-  if (request.v !== 2 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.v !== 3 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
   const keys = ["v", "id", "op", "resource", "generation"];
   if (request.op === "diff:detail") keys.push("fileId");
-  else if (request.op !== "diff:manifest") return false;
+  else if (request.op === "diff:manifest") keys.push("after");
+  else return false;
   return exact(request, keys) && validComparisonId(request.resource) && integer(request.generation, 1, limits.generation) &&
+    (request.op !== "diff:manifest" || integer(request.after, 0, limits.files - 1)) &&
     (request.op !== "diff:detail" || validFileId(request.fileId));
 }
 
@@ -213,9 +255,9 @@ export function validDetail(value: unknown, expected: ComparisonId, generation: 
 }
 
 export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 2, id: number, result: unknown} {
-  if (!exact(value, ["v", "id", "result"]) || value.v !== 2 || value.id !== request.id) return false;
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 3 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
-    request.op === "diff:manifest" ? validComparison(value.result, request.resource, request.generation) :
+    request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
     file !== undefined && file.id === request.fileId && validDetail(value.result, request.resource, request.generation, file);
   return valid && encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }
