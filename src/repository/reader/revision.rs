@@ -1,13 +1,20 @@
 //! Resolve committed revisions through the authorized, bounded object reader.
 use super::*;
 use gix_object::{CommitRef, TagRef, bstr::ByteSlice};
-use std::{collections::BTreeSet, ffi::OsStr, os::unix::ffi::OsStrExt};
+use std::{cmp::Reverse, collections::BTreeSet, ffi::OsStr, os::unix::ffi::OsStrExt};
 
 const NAME_LIMIT: usize = 1024;
 const COMPONENT_LIMIT: usize = 64;
 const CHAIN_LIMIT: usize = 8;
 const PARENT_LIMIT: usize = 32768;
 const NAMESPACES: [&[u8]; 3] = [b"refs/heads/", b"refs/tags/", b"refs/remotes/"];
+
+// Merge-base marks. Below means a proper ancestor of a common ancestor, which
+// therefore cannot be a best one.
+const FROM_BASE: u8 = 1;
+const FROM_TARGET: u8 = 2;
+const COMMON: u8 = FROM_BASE | FROM_TARGET;
+const BELOW: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComparisonMode {
@@ -107,6 +114,19 @@ enum RefValue {
 struct CommitNode {
     endpoint: CommittedEndpoint,
     parents: Vec<ObjectId>,
+    // Committer time in seconds. It only orders the merge-base walk.
+    date: i64,
+}
+
+#[derive(Default)]
+struct Walk {
+    marks: BTreeMap<ObjectId, u8>,
+    // Newest committer date first, then object ID.
+    queue: BTreeSet<(Reverse<i64>, ObjectId)>,
+    // Queued commits that are not common.
+    uncommon: BTreeSet<ObjectId>,
+    // Common commits that are not below.
+    candidates: BTreeSet<ObjectId>,
 }
 
 struct Resolution<'a> {
@@ -299,8 +319,19 @@ impl<'a> Resolution<'a> {
         };
         self.budget.check(self.cancelled)?;
         let parents = commit.parents().collect();
-        self.commits
-            .insert(endpoint.commit, CommitNode { endpoint, parents });
+        // Repository content controls dates, so an unreadable one is no error.
+        // It sorts as the oldest.
+        let date = commit
+            .committer()
+            .ok()
+            .and_then(|committer| committer.time().ok())
+            .map_or(i64::MIN, |time| time.seconds);
+        let node = CommitNode {
+            endpoint,
+            parents,
+            date,
+        };
+        self.commits.insert(endpoint.commit, node);
         self.budget.check(self.cancelled)?;
         Ok(endpoint)
     }
@@ -315,57 +346,63 @@ impl<'a> Resolution<'a> {
         self.commits.get(&id).ok_or(ReaderError::InvalidObject)
     }
 
-    // Traverse every parent. Explicit entry/exit marks detect cycles without recursion.
-    // The operation retains only parsed IDs and bounded edges, not commit bodies.
-    fn ancestors(&mut self, start: ObjectId) -> Result<BTreeSet<ObjectId>, ReaderError> {
-        let mut complete = BTreeSet::new();
-        let mut active = BTreeSet::new();
-        let mut pending = vec![(start, false)];
-        while let Some((id, exit)) = pending.pop() {
-            self.budget.check(self.cancelled)?;
-            if exit {
-                active.remove(&id);
-                complete.insert(id);
-            } else if !complete.contains(&id) {
-                if !active.insert(id) {
-                    return Err(ReaderError::InvalidObject);
-                }
-                pending.push((id, true));
-                let node = self.commit(id)?;
-                pending.extend(node.parents.iter().map(|&parent| (parent, false)));
-            }
+    /// Add marks to a commit, reading it if needed, and queue it if it gained any.
+    fn mark(&mut self, walk: &mut Walk, id: ObjectId, added: u8) -> Result<(), ReaderError> {
+        self.budget.check(self.cancelled)?;
+        let date = self.commit(id)?.date;
+        let marks = walk.marks.entry(id).or_default();
+        if *marks | added == *marks {
+            return Ok(());
         }
-        Ok(complete)
+        *marks |= added;
+        // A commit expanded before is queued again to pass the new marks on.
+        walk.queue.insert((Reverse(date), id));
+        if *marks & COMMON != COMMON {
+            walk.uncommon.insert(id);
+            return Ok(());
+        }
+        walk.uncommon.remove(&id);
+        if *marks & BELOW == 0 {
+            walk.candidates.insert(id);
+        } else {
+            walk.candidates.remove(&id);
+        }
+        Ok(())
     }
 
+    // Walk back from both commits, newest first. Marks are only ever added, so
+    // the walk ends.
     fn merge_base(
         &mut self,
         left: ObjectId,
         right: ObjectId,
     ) -> Result<CommittedEndpoint, ReaderError> {
-        let left = self.ancestors(left)?;
-        let right = self.ancestors(right)?;
-        self.budget.check(self.cancelled)?;
-        let mut best: BTreeSet<ObjectId> = left.intersection(&right).copied().collect();
-        self.budget.check(self.cancelled)?;
-        // Every parent of a common ancestor is common as well. Removing parents
-        // of all common nodes leaves exactly the maximal common ancestors.
-        for id in left.intersection(&right) {
-            self.budget.check(self.cancelled)?;
-            for parent in &self
-                .commits
-                .get(id)
-                .ok_or(ReaderError::InvalidObject)?
-                .parents
-            {
-                self.budget.check(self.cancelled)?;
-                best.remove(parent);
+        let mut walk = Walk::default();
+        self.mark(&mut walk, left, FROM_BASE)?;
+        self.mark(&mut walk, right, FROM_TARGET)?;
+        // Once every queued commit is common, any reachability not yet recorded
+        // passes through one of them, so it only concerns commits below a common
+        // ancestor. The candidates then include every best base, and a single
+        // one is the answer whatever the dates were. With several, only the rest
+        // of the walk shows whether one is below another. Parents are read on
+        // expansion, so stopping leaves older history unread.
+        while !walk.uncommon.is_empty() || walk.candidates.len() > 1 {
+            let Some((_, id)) = walk.queue.pop_first() else {
+                break;
+            };
+            walk.uncommon.remove(&id);
+            let mut marks = *walk.marks.entry(id).or_default();
+            if marks & COMMON == COMMON {
+                marks |= BELOW;
+            }
+            for parent in self.commit(id)?.parents.clone() {
+                self.mark(&mut walk, parent, marks)?;
             }
         }
-        match best.len() {
+        match walk.candidates.len() {
             0 => Err(ReaderError::NoMergeBase),
             1 => Ok(self
-                .commit(*best.first().ok_or(ReaderError::NoMergeBase)?)?
+                .commit(*walk.candidates.first().ok_or(ReaderError::NoMergeBase)?)?
                 .endpoint),
             _ => Err(ReaderError::MultipleMergeBases),
         }
