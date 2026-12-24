@@ -34,11 +34,11 @@ function setup() {
   function reply(data) { port.onmessage({ ports: [], data }); }
   handlers.message({ ports: [], data: { v: 1, kind: "probe", nonce: marker }, source: parent, origin: "http://127.0.0.1:12345" });
   reply({ v: 1, kind: "connected" });
-  function summary(generation = 1) { reply({ v: 3, id: posted.at(-1).id, result: { comparison: "demo-a", generation, scopes: ["session:read", "diff:read"] } }); }
-  function manifest(overrides = {}) { reply({ v: 3, id: posted.at(-1).id, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files, ...overrides } }); }
+  function summary(generation = 1) { reply({ v: 4, id: posted.at(-1).id, result: { comparison: "demo-a", generation, scopes: ["session:read", "diff:read"] } }); }
+  function manifest(overrides = {}) { reply({ v: 4, id: posted.at(-1).id, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files, ...overrides } }); }
   function detail(overrides = {}) {
     const request = posted.at(-1), file = fixture.find(file => file.id === request.fileId);
-    reply({ v: 3, id: request.id, result: { id: "demo-a", generation: request.generation, fileId: request.fileId, detail: file.detail, ...overrides } });
+    reply({ v: 4, id: request.id, result: { id: "demo-a", generation: request.generation, fileId: request.fileId, detail: file.detail, ...overrides } });
   }
   return { channel, port, posted, callbacks, progresses, reply, summary, manifest, detail, get currentData() { return currentData; } };
 }
@@ -65,9 +65,64 @@ test("viewer loads manifest then exactly one selected detail, clears on malforme
   assert.equal(viewer.posted.length, count);
 });
 
+const closedDetail = { kind: "closed", reason: "large", old: { size: 600000, oid: "ab".repeat(20) }, new: { size: 1, oid: "cd".repeat(20) }, openable: true };
+const closing = (...ids) => files.map(file => ids.includes(file.id) ? { ...file, closed: "large" } : file);
+
+test("a closed file is opened only by an explicit load, and reading again closes it", () => {
+  const viewer = setup(); viewer.summary(); viewer.manifest({ files: closing("f1") });
+  assert.equal(viewer.posted.at(-1).fileId, "f2", "first file that is not closed");
+  assert.equal(viewer.posted.at(-1).open, false);
+  viewer.channel.loadSelected(); // ignored while the first detail is pending
+  viewer.detail();
+  const count = viewer.posted.length;
+  viewer.channel.loadSelected();
+  assert.equal(viewer.posted.length, count, "nothing to load for an open file");
+  viewer.channel.selectFile("f1");
+  assert.equal(viewer.posted.at(-1).open, false);
+  viewer.detail({ detail: closedDetail });
+  viewer.channel.loadSelected();
+  assert.equal(viewer.posted.at(-1).open, true);
+  assert.equal(viewer.posted.at(-1).fileId, "f1");
+  assert.equal(viewer.currentData.selected, "f1");
+  viewer.detail();
+  assert.equal(viewer.currentData.detail.detail.kind, "text");
+  const opened = viewer.posted.length;
+  viewer.channel.loadSelected();
+  assert.equal(viewer.posted.length, opened, "already open");
+  viewer.channel.readComparison(); viewer.summary(); viewer.manifest({ files: closing("f1") });
+  assert.equal(viewer.posted.at(-1).fileId, "f1");
+  assert.equal(viewer.posted.at(-1).open, false);
+  viewer.detail({ detail: closedDetail });
+  assert.equal(viewer.currentData.detail.detail.kind, "closed");
+});
+
+test("a file above the limit is never requested, and only closed files select the first one", () => {
+  const viewer = setup(); viewer.summary(); viewer.manifest({ files: files.slice(0, 1).map(file => ({ ...file, closed: "large" })), total: 1 });
+  assert.equal(viewer.posted.at(-1).fileId, "f1");
+  viewer.detail({ detail: { ...closedDetail, new: { size: 4194305, oid: "cd".repeat(20) }, openable: false } });
+  assert.equal(viewer.callbacks.at(-1), "ready");
+  const count = viewer.posted.length;
+  viewer.channel.loadSelected();
+  assert.equal(viewer.posted.length, count);
+});
+
+test("viewer closes when a reply does not match the list", () => {
+  for (const [name, detail, open] of [
+    ["content without a load", undefined, false],
+    ["another reason", { ...closedDetail, reason: "lockfile" }, false],
+    ["closed again after a load", closedDetail, true],
+  ]) {
+    const viewer = setup(); viewer.summary(); viewer.manifest({ files: closing("f1") }); viewer.detail();
+    viewer.channel.selectFile("f1");
+    if (open) { viewer.detail({ detail: closedDetail }); viewer.channel.loadSelected(); }
+    viewer.detail(detail && { detail });
+    assert.equal(viewer.callbacks.at(-1), "closed", name);
+  }
+});
+
 test("viewer rejects stale request ID and invalid generation", () => {
   const stale = setup(); stale.summary();
-  stale.reply({ v: 3, id: 1, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files } });
+  stale.reply({ v: 4, id: 1, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files } });
   assert.equal(stale.callbacks.at(-1), "closed");
   const invalid = setup(); invalid.summary(); invalid.manifest({ generation: -1 });
   assert.equal(invalid.callbacks.at(-1), "closed");
@@ -75,14 +130,14 @@ test("viewer rejects stale request ID and invalid generation", () => {
 
 test("new generation resets selection; unavailable detail preserves manifest", () => {
   const viewer = setup(); viewer.summary(); viewer.manifest(); viewer.detail();
-  viewer.channel.selectFile("f2"); viewer.detail({ detail: {kind:"unavailable"} });
+  viewer.channel.selectFile("f2"); viewer.detail({ detail: {kind:"unavailable",reason:"limit"} });
   assert.equal(viewer.currentData.comparison.files.length, files.length);
   viewer.channel.readComparison(); viewer.summary(2); viewer.manifest({ generation: 2 });
   assert.equal(viewer.posted.at(-1).fileId, "f1"); viewer.detail();
   assert.equal(viewer.currentData.detail.generation, 2);
 });
 
-const added = number => ({ id: `f${number}`, change: "added", oldPath: null, oldMode: null, newPath: Buffer.from(`file-${String(number).padStart(5, "0")}`).toString("hex"), newMode: "100644" });
+const added = number => ({ id: `f${number}`, change: "added", oldPath: null, oldMode: null, newPath: Buffer.from(`file-${String(number).padStart(5, "0")}`).toString("hex"), newMode: "100644", closed: null });
 const page = (after, count, total) => ({ total, after, files: Array.from({ length: count }, (_, index) => added(after + index + 1)) });
 
 test("viewer reads pages one at a time and shows only the complete list", () => {
@@ -103,7 +158,7 @@ test("viewer reads pages one at a time and shows only the complete list", () => 
   assert.equal(viewer.posted.at(-1).fileId, "f1");
   assert.equal(viewer.currentData.comparison.files.length, 100);
   assert.deepEqual(viewer.progresses.map(value => value.received), [40, 80]);
-  viewer.detail({ fileId: "f1", detail: { kind: "unavailable" } });
+  viewer.detail({ fileId: "f1", detail: { kind: "unavailable", reason: "limit" } });
   viewer.channel.selectFile("f65");
   assert.equal(viewer.posted.at(-1).fileId, "f65");
 });

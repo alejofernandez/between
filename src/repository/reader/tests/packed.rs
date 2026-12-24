@@ -1154,19 +1154,49 @@ fn oversized_packed_objects_have_their_own_result_and_cost_no_work() {
         let mut budget = ReadBudget::comparison();
         budget.work = 0;
         assert!(matches!(
-            reader.locate(*id, &cancelled, &mut budget),
-            Ok(Located::TooLarge(Kind::Blob))
+            reader.locate(*id, OBJECT_LIMIT, &cancelled, &mut budget),
+            Ok(Located::TooLarge {
+                kind: Kind::Blob,
+                ..
+            })
         ));
         assert_eq!(
             reader.read_object(*id, &cancelled).unwrap_err(),
             ReaderError::ObjectTooLarge
         );
     }
+    // A lower limit answers from the headers, with the size of the result.
+    for (position, limit, expected) in [
+        (0, 0, base.len()),
+        (1, 0, OBJECT_LIMIT),
+        (1, OBJECT_LIMIT - 1, OBJECT_LIMIT),
+        (2, 0, OBJECT_LIMIT + 1),
+        (4, OBJECT_LIMIT, 10),
+    ] {
+        let mut budget = ReadBudget::comparison();
+        budget.work = 0;
+        let result = reader.locate(entries[position].0, limit, &cancelled, &mut budget);
+        assert!(
+            matches!(result, Ok(Located::TooLarge { kind: Kind::Blob, size }) if size == expected as u64),
+            "entry {position} at {limit}"
+        );
+    }
+    // Loading it on request would fail too, so it is not offered as deferred.
+    let entry = content::Identity {
+        path: b"file".to_vec(),
+        id: entries[4].0,
+        kind: CapturedEntryKind::Regular,
+    };
+    let store = content::ContentStore::new(1024, None);
+    let mut budget = ReadBudget::comparison();
+    let (_, target) =
+        content::load(&reader, vec![], vec![entry], store, &cancelled, &mut budget).unwrap();
+    assert!(target[0].size() == Some(10) && target[0].bytes().is_none() && !target[0].deferred());
     // A budget that runs out is still an operation failure for a normal object.
     let mut budget = ReadBudget::comparison();
     budget.work = OBJECT_LIMIT;
     assert!(matches!(
-        reader.locate(entries[1].0, &cancelled, &mut budget),
+        reader.locate(entries[1].0, OBJECT_LIMIT, &cancelled, &mut budget),
         Err(ReaderError::LimitExceeded)
     ));
 }

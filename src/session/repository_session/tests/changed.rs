@@ -135,7 +135,7 @@ fn identical_subtrees_are_not_read_but_moved_ones_are() {
     assert_eq!(compare(moved).unwrap_err(), ReaderError::MissingObject);
 }
 
-// ADR 0022, T-14: an unchanged large file is irrelevant. A changed one closes
+// ADR 0022, T-14: an unchanged large file is irrelevant. A changed one affects
 // only its own detail, and equal identities still give a metadata result.
 #[test]
 fn files_above_the_object_limit_affect_only_their_own_detail() {
@@ -188,26 +188,38 @@ fn files_above_the_object_limit_affect_only_their_own_detail() {
         assert_eq!(list.as_array().unwrap().len(), 6);
         assert_eq!(file(&list, b"moved-to")["change"], "renamed");
         for (path, kind) in [
-            (b"changed".as_slice(), "unavailable"),
-            (b"grown", "unavailable"),
+            (b"changed".as_slice(), "closed"),
+            (b"exact", "closed"),
+            (b"grown", "closed"),
             (b"mode", "metadata"),
             (b"moved-to", "metadata"),
             (b"small", "text"),
         ] {
             let detail = selected_detail(&manager, &token, &id, 1, selection(&list, path));
             assert_eq!(detail["kind"], kind, "{}", String::from_utf8_lossy(path));
+            let closed = &file(&list, path)["closed"];
+            if kind == "closed" {
+                assert_eq!((closed, &detail["reason"]), (&json!("large"), closed));
+                assert_eq!(detail["openable"], path == b"exact");
+            } else {
+                assert!(closed.is_null());
+            }
         }
-        // Content that was not captured is an error, never an empty file, and
-        // the exact limit is still captured.
+        // Content that was not captured is an error, never an empty file.
         let (old_side, new_side) = if reversed {
             (SnapshotSide::Target, SnapshotSide::Base)
         } else {
             (SnapshotSide::Base, SnapshotSide::Target)
         };
         let read = |side, path| manager.dispatch(&token, entry(&id, 1, side, path));
-        assert_eq!(entry_bytes(read(new_side, b"exact").unwrap()).len(), LIMIT);
         assert_eq!(entry_bytes(read(old_side, b"grown").unwrap()), b"old\n");
-        for path in [b"changed".as_slice(), b"grown", b"mode", b"moved-to"] {
+        for path in [
+            b"changed".as_slice(),
+            b"exact",
+            b"grown",
+            b"mode",
+            b"moved-to",
+        ] {
             assert!(!matches!(read(new_side, path), Ok(_) | Err(DENIED)));
         }
     }

@@ -40,6 +40,7 @@ fn computed_manifest_and_detail_from_authorized_capture() {
                 generation,
                 request_id: 18,
                 file_id: "f1",
+                open: false,
             },
         )
         .expect("authorized selected detail")
@@ -82,6 +83,17 @@ pub(super) fn detail<'a>(
         generation,
         request_id: 18,
         file_id: selection,
+        open: false,
+    }
+}
+
+pub(super) fn open<'a>(id: &'a str, generation: u64, selection: &'a str) -> RepositoryRequest<'a> {
+    RepositoryRequest::Detail {
+        comparison_id: id,
+        generation,
+        request_id: 18,
+        file_id: selection,
+        open: true,
     }
 }
 
@@ -95,7 +107,7 @@ pub(super) fn json_response(response: RepositoryResponse) -> Value {
     };
     assert!(bytes.len() <= 256 * 1024);
     let json: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["v"], 3);
+    assert_eq!(json["v"], 4);
     assert_eq!(json["result"]["generation"], generation);
     json
 }
@@ -343,6 +355,7 @@ fn authorization_and_invalid_selection_precede_protected_work() {
                 generation: 1,
                 request_id: 9_007_199_254_740_992,
                 file_id: "f1",
+                open: false,
             },
         ] {
             assert_eq!(a.dispatch(&a_token, request), Err(DENIED));
@@ -574,7 +587,7 @@ fn detail_limits_are_correlated_unavailable_and_other_files_remain_usable() {
     assert_eq!(reconstructed(&field, "new").len(), 4096);
     assert_eq!(
         selected_detail(&manager, &token, &id, 1, selection(&files, b"a-escaped")),
-        json!({"kind":"unavailable"})
+        json!({"kind":"unavailable","reason":"limit"})
     );
     clock.advance(4);
     assert_eq!(
@@ -596,7 +609,10 @@ fn detail_limits_are_correlated_unavailable_and_other_files_remain_usable() {
         assert_eq!(response["id"], 18);
         assert_eq!(response["result"]["fileId"], f);
         assert_eq!(response["result"]["id"], id);
-        assert_eq!(response["result"]["detail"], json!({"kind":"unavailable"}));
+        assert_eq!(
+            response["result"]["detail"],
+            json!({"kind":"unavailable","reason":"limit"})
+        );
     }
     clock.advance(1);
     assert_eq!(manager.poll(), Ok(Some(EndReason::IdleTimeout)));

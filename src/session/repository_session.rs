@@ -2,8 +2,8 @@
 use super::{diff_wire as wire, *};
 use crate::diff::DiffManifest;
 use crate::repository::{
-    CapturedContent, CapturedEntryKind, SnapshotComparison, SnapshotEndpoint, SnapshotError,
-    SnapshotOwner, SnapshotSide, valid_snapshot_path,
+    CapturedContent, CapturedEntryKind, LoadError, SnapshotComparison, SnapshotEndpoint,
+    SnapshotError, SnapshotOwner, SnapshotSide, valid_snapshot_path,
 };
 use gix_hash::ObjectId;
 use std::sync::TryLockError;
@@ -40,6 +40,8 @@ pub enum RepositoryRequest<'a> {
         generation: u64,
         request_id: u64,
         file_id: &'a str,
+        /// Load the content of a closed file. Denied for any other file.
+        open: bool,
     },
     Refresh {
         comparison_id: &'a str,
@@ -68,7 +70,7 @@ pub enum RepositoryResponse {
         /// Raw bytes, or none for a gitlink. Content that was not captured is an error.
         content: Option<Vec<u8>>,
     },
-    /// Fully encoded, bounded RPC v2 envelope.
+    /// Fully encoded, bounded RPC envelope.
     Manifest {
         generation: u64,
         bytes: Vec<u8>,
@@ -169,7 +171,20 @@ impl From<wire::ConversionError> for RepositorySessionError {
             wire::ConversionError::Limit => Self::DiffLimit,
             wire::ConversionError::Cancelled => Self::DiffCancelled,
             wire::ConversionError::Selection => Error::Denied.into(),
-            wire::ConversionError::Invalid => Error::Unavailable.into(),
+            wire::ConversionError::Changed
+            | wire::ConversionError::Unreadable
+            | wire::ConversionError::Invalid => Error::Unavailable.into(),
+        }
+    }
+}
+
+impl From<LoadError> for wire::ConversionError {
+    fn from(error: LoadError) -> Self {
+        match error {
+            LoadError::Limit => Self::Limit,
+            LoadError::Changed => Self::Changed,
+            LoadError::Unreadable => Self::Unreadable,
+            LoadError::Cancelled => Self::Cancelled,
         }
     }
 }
@@ -455,6 +470,7 @@ impl RepositorySessionManager {
                 generation,
                 request_id,
                 file_id,
+                open,
                 ..
             } => {
                 let snapshot = owner.snapshot(generation)?;
@@ -467,6 +483,8 @@ impl RepositorySessionManager {
                     &self.comparison_id,
                     &manifest,
                     file_id,
+                    open,
+                    |change| Ok(owner.load(change, cancelled)?),
                     &mut budget,
                 )?;
                 Ok(RepositoryResponse::Detail {

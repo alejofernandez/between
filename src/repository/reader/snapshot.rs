@@ -1,5 +1,6 @@
 //! Own an authorized comparison and publish complete generations of captured data.
 use super::*;
+use crate::diff::FileChange;
 
 pub type SnapshotEndpoint = WorkComparisonEndpoint;
 
@@ -73,6 +74,17 @@ impl std::fmt::Display for SnapshotError {
     }
 }
 impl std::error::Error for SnapshotError {}
+
+/// Why omitted content could not be loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    Limit,
+    /// The working file differs from the snapshot or cannot be opened safely.
+    Changed,
+    /// A Git object is missing, malformed or does not match its ID.
+    Unreadable,
+    Cancelled,
+}
 
 /// The current immutable data, borrowed from its owner by consumers. Each side
 /// holds only entries that differ from the other one.
@@ -150,9 +162,20 @@ impl SnapshotOwner {
         mode: Option<ComparisonMode>,
         cancelled: &AtomicBool,
     ) -> Result<Self, ReaderError> {
-        let budget = ReadBudget::comparison();
+        let (budget, entries) = (ReadBudget::comparison(), tree::TreeBudget::new());
+        Self::new_budgeted(reader, base, target, mode, cancelled, budget, entries)
+    }
+
+    fn new_budgeted(
+        reader: RepositoryReader,
+        base: &[u8],
+        target: &[u8],
+        mode: Option<ComparisonMode>,
+        cancelled: &AtomicBool,
+        budget: ReadBudget,
+        entries: tree::TreeBudget,
+    ) -> Result<Self, ReaderError> {
         let deadline = budget.deadline;
-        let entries = tree::TreeBudget::new();
         let (comparison, base, target, pinned) = if base == b"WORK" || target == b"WORK" {
             let capture =
                 reader.capture_work_budgeted(base, target, mode, cancelled, budget, entries)?;
@@ -221,6 +244,62 @@ impl SnapshotOwner {
         path: &[u8],
     ) -> Result<&CapturedEntry, SnapshotError> {
         self.snapshot(generation)?.entry(side, path)
+    }
+
+    /// Load what the snapshot omitted for one change of its own manifest. The
+    /// result holds content for every side and is never added to the snapshot.
+    pub(crate) fn load(
+        &self,
+        change: &FileChange<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<[Option<CapturedEntry>; 2], LoadError> {
+        let mut budget = ReadBudget::load();
+        let mut side = |entry: Option<&CapturedEntry>, endpoint| {
+            let Some(entry) = entry else { return Ok(None) };
+            let mut entry = entry.clone();
+            if entry.shared_bytes().is_none() {
+                let bytes = self.load_side(&entry, endpoint, cancelled, &mut budget)?;
+                entry.set_bytes(bytes.into());
+            }
+            Ok(Some(entry))
+        };
+        let comparison = self.snapshot.comparison;
+        Ok([
+            side(change.base(), comparison.effective_base)?,
+            side(change.target(), comparison.target)?,
+        ])
+    }
+
+    fn load_side(
+        &self,
+        entry: &CapturedEntry,
+        endpoint: SnapshotEndpoint,
+        cancelled: &AtomicBool,
+        budget: &mut ReadBudget,
+    ) -> Result<Vec<u8>, LoadError> {
+        if endpoint == SnapshotEndpoint::Work {
+            return work::read(&self.reader, entry, cancelled, budget).map_err(
+                |error| match error {
+                    ReaderError::Cancelled => LoadError::Cancelled,
+                    ReaderError::DeadlineExceeded => LoadError::Limit,
+                    _ => LoadError::Changed,
+                },
+            );
+        }
+        match self
+            .reader
+            .locate(entry.id(), OBJECT_LIMIT, cancelled, budget)
+        {
+            Ok(Located::Object(object)) if object.kind() == Kind::Blob => Ok(object.data),
+            Ok(Located::TooLarge {
+                kind: Kind::Blob, ..
+            })
+            | Err(ReaderError::LimitExceeded | ReaderError::DeadlineExceeded) => {
+                Err(LoadError::Limit)
+            }
+            Err(ReaderError::Cancelled) => Err(LoadError::Cancelled),
+            _ => Err(LoadError::Unreadable),
+        }
     }
 
     /// Retake only the originally authorized mutable sides. An exclusive borrow

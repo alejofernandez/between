@@ -3,7 +3,7 @@
 //! Both sides are first listed by identity. Only entries without an equal
 //! counterpart reach a snapshot, and only their content is read.
 use super::*;
-use crate::diff::{DiffError, DiffManifest, MAX_LISTED_FILES};
+use crate::diff::{DiffError, DiffManifest, LARGE_FILE_BYTES, MAX_LISTED_FILES, is_lockfile};
 use std::{
     collections::{BTreeSet, btree_map::Entry},
     sync::Arc,
@@ -68,16 +68,25 @@ pub(super) struct ContentStore {
     stored: BTreeMap<ObjectId, Stored>,
     order: BTreeMap<Position, ObjectId>,
     closed_from: Option<Position>,
-    too_large: BTreeSet<ObjectId>,
+    /// The size of every object seen so far. Without its bytes, the size of a
+    /// committed object is only what its header declares.
+    sizes: BTreeMap<ObjectId, u64>,
+    /// Small objects that need a delta base above the object limit.
+    unavailable: BTreeSet<ObjectId>,
     /// Bytes verified by the published generation, shared instead of duplicated.
     previous: BTreeMap<ObjectId, Arc<[u8]>>,
 }
 
 impl ContentStore {
     pub(super) fn new(limit: usize, previous: Option<&ComparisonSnapshot>) -> Self {
-        let previous = previous
+        let entries = previous
             .into_iter()
-            .flat_map(|snapshot| snapshot.base().iter().chain(snapshot.target()))
+            .flat_map(|snapshot| snapshot.base().iter().chain(snapshot.target()));
+        let sizes = entries
+            .clone()
+            .filter_map(|entry| Some((entry.id(), entry.size()?)))
+            .collect();
+        let previous = entries
             .filter_map(|entry| Some((entry.id(), Arc::clone(entry.shared_bytes()?))))
             .collect();
         Self {
@@ -86,18 +95,30 @@ impl ContentStore {
             stored: BTreeMap::new(),
             order: BTreeMap::new(),
             closed_from: None,
-            too_large: BTreeSet::new(),
+            sizes,
+            unavailable: BTreeSet::new(),
             previous,
         }
     }
 
-    /// Record an object above the size limit, whose content is never kept.
-    pub(super) fn reject(&mut self, id: ObjectId) {
-        self.too_large.insert(id);
+    /// Record a differing working file, and keep its bytes if they are wanted.
+    pub(super) fn offer(
+        &mut self,
+        entry: &Identity,
+        side: SnapshotSide,
+        size: u64,
+        bytes: Option<Vec<u8>>,
+    ) {
+        self.sizes.insert(entry.id, size);
+        if let Some(bytes) = bytes {
+            if size <= LARGE_FILE_BYTES && !is_lockfile(&entry.path, entry.kind) {
+                self.insert((entry.path.clone(), side), entry.id, bytes);
+            }
+        }
     }
 
     /// Offer bytes that were verified to have this ID.
-    pub(super) fn insert(&mut self, position: Position, id: ObjectId, bytes: Vec<u8>) {
+    fn insert(&mut self, position: Position, id: ObjectId, bytes: Vec<u8>) {
         let bytes = match self.previous.get(&id) {
             Some(previous) => Arc::clone(previous),
             None => Arc::from(bytes),
@@ -140,12 +161,17 @@ impl ContentStore {
 
     /// Whether an object must still be read for an entry at this position.
     fn needs(&self, position: &Position, id: &ObjectId) -> bool {
-        !self.too_large.contains(id) && self.closed_from.as_ref().is_none_or(|c| position < c)
+        !self.unavailable.contains(id)
+            && self
+                .sizes
+                .get(id)
+                .is_none_or(|&size| size <= LARGE_FILE_BYTES)
+            && self.closed_from.as_ref().is_none_or(|c| position < c)
     }
 }
 
-/// Load the content of differing entries. If too many files changed to be
-/// listed, load nothing.
+/// Load the content of differing entries that are shown without a request, and
+/// the size of all others. If too many files changed to be listed, load nothing.
 pub(super) fn load(
     reader: &RepositoryReader,
     base: Vec<Identity>,
@@ -179,7 +205,7 @@ pub(super) fn load(
         wanted.extend(
             entries
                 .iter()
-                .filter(|entry| entry.kind() != CapturedEntryKind::Gitlink)
+                .filter(|entry| is_wanted(entry))
                 .map(|entry| ((entry.path().to_vec(), side), entry.id())),
         );
     }
@@ -195,24 +221,69 @@ pub(super) fn load(
             let bytes = Arc::clone(bytes);
             store.insert_shared(position, id, bytes);
         } else {
-            match reader.locate(id, cancelled, budget)? {
+            match reader.locate(id, LARGE_FILE_BYTES as usize, cancelled, budget)? {
                 Located::Object(object) if object.kind() == Kind::Blob => {
+                    store.sizes.insert(id, object.data.len() as u64);
                     store.insert(position, id, object.data);
                 }
-                Located::TooLarge(Kind::Blob) => store.reject(id),
+                Located::TooLarge {
+                    kind: Kind::Blob,
+                    size,
+                } => {
+                    store.sizes.insert(id, size);
+                    if size <= LARGE_FILE_BYTES {
+                        store.unavailable.insert(id);
+                    }
+                }
                 _ => return Err(ReaderError::InvalidObject),
             }
         }
     }
     for entry in base.iter_mut().chain(&mut target) {
-        if entry.kind() != CapturedEntryKind::Gitlink {
-            if let Some(stored) = store.stored.get(&entry.id()) {
-                entry.set_bytes(Arc::clone(&stored.bytes));
+        if entry.kind() == CapturedEntryKind::Gitlink {
+            continue;
+        }
+        budget.check(cancelled)?;
+        let id = entry.id();
+        let size = match store.sizes.get(&id) {
+            Some(size) => *size,
+            None => {
+                let size = blob_size(reader, id, cancelled, budget)?;
+                store.sizes.insert(id, size);
+                size
             }
+        };
+        entry.set_size(size);
+        if let Some(stored) = store.stored.get(&id) {
+            entry.set_bytes(Arc::clone(&stored.bytes));
+        } else if is_wanted(entry) && !store.unavailable.contains(&id) {
+            entry.defer();
         }
     }
     budget.check(cancelled)?;
     Ok((base, target))
+}
+
+/// Whether an entry's content is captured if it is small enough.
+fn is_wanted(entry: &CapturedEntry) -> bool {
+    entry.kind() != CapturedEntryKind::Gitlink && !is_lockfile(entry.path(), entry.kind())
+}
+
+/// The size that a blob's header declares, without inflating its content.
+fn blob_size(
+    reader: &RepositoryReader,
+    id: ObjectId,
+    cancelled: &AtomicBool,
+    budget: &mut ReadBudget,
+) -> Result<u64, ReaderError> {
+    match reader.locate(id, 0, cancelled, budget)? {
+        Located::Object(object) if object.kind() == Kind::Blob => Ok(object.data.len() as u64),
+        Located::TooLarge {
+            kind: Kind::Blob,
+            size,
+        } => Ok(size),
+        _ => Err(ReaderError::InvalidObject),
+    }
 }
 
 /// A comparison with the index, the working copy, or both.

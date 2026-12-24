@@ -29,6 +29,8 @@ pub enum RpcRequest {
         generation: u64,
         #[serde(rename = "fileId")]
         file_id: String,
+        /// Load the content of a closed file.
+        open: bool,
     },
 }
 
@@ -181,14 +183,21 @@ impl DemoWork {
                 wire::ConversionError::Selection => Error::Denied,
                 _ => Error::Unavailable,
             }),
-            RpcRequest::Detail { file_id, .. } => {
-                wire::detail_reply(id, comparison.as_str(), &manifest, file_id, &mut budget)
-                    .map(|reply| (reply.bytes, !reply.unavailable))
-                    .map_err(|error| match error {
-                        wire::ConversionError::Selection => Error::Denied,
-                        _ => Error::Unavailable,
-                    })
-            }
+            RpcRequest::Detail { file_id, open, .. } => wire::detail_reply(
+                id,
+                comparison.as_str(),
+                &manifest,
+                file_id,
+                *open,
+                // Every demo entry already holds its content.
+                |change| Ok([change.base().cloned(), change.target().cloned()]),
+                &mut budget,
+            )
+            .map(|reply| (reply.bytes, !reply.unavailable))
+            .map_err(|error| match error {
+                wire::ConversionError::Selection => Error::Denied,
+                _ => Error::Unavailable,
+            }),
             RpcRequest::Session { .. } => Err(Error::Denied),
         }
     }
@@ -224,7 +233,7 @@ mod tests {
     }
     fn manifest() -> RpcRequest {
         RpcRequest::Manifest {
-            v: 3,
+            v: 4,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -233,11 +242,12 @@ mod tests {
     }
     fn detail(id: &str) -> RpcRequest {
         RpcRequest::Detail {
-            v: 3,
+            v: 4,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
             file_id: id.into(),
+            open: false,
         }
     }
     fn read(manager: &Arc<SessionManager>, token: &str, call: RpcRequest) -> Value {
@@ -269,7 +279,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Session {
-                    v: 3,
+                    v: 4,
                     id: 1,
                     resource: Value::Null
                 }
@@ -284,7 +294,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 3,
+                    v: 4,
                     id: 1,
                     resource: "demo-b".into(),
                     generation: 1,
@@ -297,7 +307,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 3,
+                    v: 4,
                     id: 1,
                     resource: "demo-a".into(),
                     generation: 2,
@@ -332,7 +342,7 @@ mod tests {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let result = read(&manager, &token, manifest());
         let files = result["files"].as_array().unwrap();
-        assert_eq!(files.len(), 11);
+        assert_eq!(files.len(), 14);
         assert!(files.iter().all(|f| f.get("detail").is_none()));
         let named = |path: &[u8]| {
             files
@@ -378,6 +388,14 @@ mod tests {
         ] {
             let response = read(&manager, &token, detail(&file_id(&result, path)));
             assert_eq!(response["detail"]["kind"], expected);
+            if path == b"generated/large.txt" {
+                assert_eq!(response["detail"]["reason"], "limit");
+            }
+            if path == b"assets/icon.bin" {
+                let side = |id: &str| json!({"size":2,"oid":id.repeat(20)});
+                assert_eq!(response["detail"]["old"], side("05"));
+                assert_eq!(response["detail"]["new"], side("0c"));
+            }
             if path == b"src/empty.ts" {
                 assert_eq!(response["detail"]["hunks"], json!([]));
             }
@@ -387,19 +405,59 @@ mod tests {
         }
     }
 
+    // ADR 0022: the demo shows both openable reasons and a file above the limit.
+    #[test]
+    fn closed_files_open_only_on_request() {
+        let (manager, token, _) = setup(&[Scope::DiffRead]);
+        let list = read(&manager, &token, manifest());
+        let call = |id: &str, open| {
+            let mut call = detail(id);
+            if let RpcRequest::Detail { open: value, .. } = &mut call {
+                *value = open;
+            }
+            call
+        };
+        let denied = |id: &str| {
+            let work = manager.prepare_demo_rpc(token.clone(), call(id, true));
+            matches!(work.and_then(DemoWork::run), Err(Error::Denied))
+        };
+        let mut closed = Vec::new();
+        for file in list["files"].as_array().unwrap() {
+            let id = file["id"].as_str().unwrap();
+            let shown = read(&manager, &token, call(id, false))["detail"].clone();
+            if file["closed"].is_null() {
+                assert_ne!(shown["kind"], "closed");
+                assert!(denied(id));
+                continue;
+            }
+            assert_eq!(shown["kind"], "closed");
+            assert_eq!(shown["reason"], file["closed"]);
+            closed.push(file["closed"].as_str().unwrap().to_owned());
+            if shown["openable"] == true {
+                let opened = read(&manager, &token, call(id, true));
+                assert_eq!(opened["detail"]["kind"], "text");
+            } else {
+                assert!(shown["new"]["size"].as_u64().unwrap() > 4 * 1024 * 1024);
+                assert!(denied(id));
+            }
+        }
+        closed.sort_unstable();
+        assert_eq!(closed, ["large", "large", "lockfile"]);
+    }
+
     // M2-05, SR-31: positions outside the list are denied by the dispatcher.
     #[test]
     fn denies_positions_outside_the_list() {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let at = |after| RpcRequest::Manifest {
-            v: 3,
+            v: 4,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
             after,
         };
-        assert_eq!(read(&manager, &token, at(10))["files"][0]["id"], "f11");
-        for after in [11, 1999, 2000, u64::MAX] {
+        assert_eq!(read(&manager, &token, at(13))["files"][0]["id"], "f14");
+        for after in [14, 1999, 2000, u64::MAX] {
             let result = manager
                 .prepare_demo_rpc(token.clone(), at(after))
                 .and_then(DemoWork::run);

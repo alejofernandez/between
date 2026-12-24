@@ -35,10 +35,15 @@ impl std::fmt::Debug for CapturedContent<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct CapturedEntry {
     path: Vec<u8>,
     id: ObjectId,
     kind: CapturedEntryKind,
+    /// The recorded size while there are no bytes.
+    size: Option<u64>,
+    /// The content was wanted, but the retained content limit was used up.
+    deferred: bool,
     /// Shared by every entry, side and generation holding the same object.
     bytes: Option<Arc<[u8]>>,
 }
@@ -55,6 +60,8 @@ impl CapturedEntry {
             path: path.to_vec(),
             id,
             kind,
+            size: None,
+            deferred: false,
             bytes: content.map(Arc::from),
         }
     }
@@ -65,6 +72,8 @@ impl CapturedEntry {
             path,
             id,
             kind,
+            size: None,
+            deferred: false,
             bytes: None,
         }
     }
@@ -72,6 +81,16 @@ impl CapturedEntry {
     #[cfg(unix)]
     pub(super) fn set_bytes(&mut self, bytes: Arc<[u8]>) {
         self.bytes = Some(bytes);
+    }
+
+    #[cfg(any(unix, test))]
+    pub(crate) fn set_size(&mut self, size: u64) {
+        self.size = Some(size);
+    }
+
+    #[cfg(any(unix, test))]
+    pub(crate) fn defer(&mut self) {
+        self.deferred = true;
     }
 
     #[cfg(unix)]
@@ -89,6 +108,21 @@ impl CapturedEntry {
 
     pub fn kind(&self) -> CapturedEntryKind {
         self.kind
+    }
+
+    /// Bytes of content, or none for a gitlink or an unlisted comparison. Without
+    /// captured content, the size of a committed object is only what its header
+    /// declares.
+    pub fn size(&self) -> Option<u64> {
+        match &self.bytes {
+            Some(bytes) => Some(bytes.len() as u64),
+            None => self.size,
+        }
+    }
+
+    /// Whether the content was omitted only because the limit was used up.
+    pub(crate) fn deferred(&self) -> bool {
+        self.deferred && self.bytes.is_none()
     }
 
     pub fn content(&self) -> CapturedContent<'_> {

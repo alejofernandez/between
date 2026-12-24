@@ -9,6 +9,7 @@ const executable = fileURLToPath(new URL("../../target/debug/between", import.me
 const visual = process.argv.includes("--visual");
 const visualDirectory = new URL("../../test-results/us-017/", import.meta.url);
 const listDirectory = new URL("../../test-results/us-022/", import.meta.url);
+const closedDirectory = new URL("../../test-results/us-024/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -119,7 +120,7 @@ async function selectFile(frame, path, keyboard = false) {
 
 async function inspectDetails(frame, captureText, captureLink) {
   const selections = [];
-  check(await frame.locator(".file-button").count() === 11, "changed files visible");
+  check(await frame.locator(".file-button").count() === 14, "changed files visible");
   check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first sorted file selected");
   selections.push(await selectFile(frame,"src/greeting.ts"));
   check(await frame.locator(".hunk").count() === 2, "multiple computed hunks visible");
@@ -155,7 +156,53 @@ async function inspectDetails(frame, captureText, captureLink) {
   check(await frame.locator(".notice h3").textContent() === "Empty file", "empty file state");
   selections.push(await selectFile(frame,"assets/icon.bin"));
   check(await frame.locator(".notice h3").textContent() === "Binary file", "binary file state");
+  check((await frame.locator(".reference-values").textContent()).includes(`2 bytes${"0c".repeat(20)}`), "binary size and object ID");
   return selections;
+}
+
+// Closed files show their reason, sizes and IDs, and content only after a load.
+async function closedFiles(page, launch, engine) {
+  const details = [];
+  page.on("request", request => {
+    if (request.method() !== "POST" || new URL(request.url()).pathname !== "/api/rpc") return;
+    const call = request.postDataJSON();
+    if (call.op === "diff:detail") details.push(call.open);
+  });
+  const frame = await ready(page, launch);
+  const shot = name => visual && engine === "chromium" ? capture(page, name, closedDirectory) : undefined;
+  const kind = path => frame.locator(".file-button").filter({ hasText: path }).locator(".file-kind").textContent();
+  const load = frame.locator("#load");
+  check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first file that is not closed selected");
+  check(await kind("package-lock.json") === "Modified · Lockfile", "lockfile reason listed");
+  check(await kind("data/records.csv") === "Modified · Large file" && await kind("data/archive.csv") === "Modified · Large file", "large reason listed");
+  check(await kind("src/greeting.ts") === "Modified", "other files have no reason");
+
+  await selectFile(frame, "package-lock.json");
+  const described = await frame.locator("#closed-file").textContent();
+  check(described.includes("Diff not loaded") && described.includes("Lockfiles are not loaded automatically"), "lockfile described");
+  check(described.includes(" bytes" + "12".repeat(20)) && described.includes(" bytes" + "15".repeat(20)), "sizes and object IDs shown");
+  check(described.includes("Each size is the one recorded for this comparison."), "recorded size stated");
+  check(await frame.locator(".diff-row").count() === 0, "no content before a load");
+  await shot("closed-lockfile");
+  await load.press("Enter");
+  await frame.locator(".hunk").waitFor();
+  check((await frame.locator(".diff-row.addition").textContent()).includes("1.0.1"), "loaded lockfile diff");
+  check(await frame.locator("body").evaluate(() => document.activeElement?.id) === "file-content", "focus moves to the loaded diff");
+  await shot("opened-lockfile");
+
+  await frame.locator("#read").click();
+  await frame.locator("#closed-file").waitFor();
+  check((await frame.locator("#selected-path").textContent()) === "package-lock.json" && await frame.locator(".diff-row").count() === 0, "reading again closes the file");
+
+  await selectFile(frame, "data/records.csv");
+  await shot("closed-large");
+  await load.click();
+  await frame.locator(".hunk").waitFor();
+  check(await frame.locator(".diff-row.addition").count() === 1, "loaded large diff");
+  await selectFile(frame, "data/archive.csv");
+  check((await frame.locator("#closed-file").textContent()).includes("above the 4 MiB limit") && await load.count() === 0, "too large to load");
+  await shot("closed-above-limit");
+  check(details.join(",") === "false,false,true,false,false,true,false", "only a load opens a file");
 }
 
 // Generated RPC responses for lists the synthetic demo does not contain. The
@@ -163,7 +210,7 @@ async function inspectDetails(frame, captureText, captureLink) {
 const pageFiles = 700;
 function generatedFile(number) {
   const path = Buffer.from(`src/module-${String(Math.ceil(number / 100)).padStart(2, "0")}/file-${String(number).padStart(4, "0")}.ts`).toString("hex");
-  return { id: `f${number}`, change: "added", oldPath: null, oldMode: null, newPath: path, newMode: "100644" };
+  return { id: `f${number}`, change: "added", oldPath: null, oldMode: null, newPath: path, newMode: "100644", closed: null };
 }
 
 async function generatedBackend(page, total, listed) {
@@ -184,7 +231,7 @@ async function generatedBackend(page, total, listed) {
     }
     await backend.hold?.(call);
     backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 3, id: call.id, result }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 4, id: call.id, result }) });
   });
   return backend;
 }
@@ -337,7 +384,7 @@ async function main() {
         if (visual && name === "chromium") await capture(page, "binary-detail");
         check(diagnostics.length === 0, "no page errors or CSP diagnostics");
         check(operations.length === 4 + selections.length && operations.every(item => item.fromHost), "host-only requests");
-        check(operations.slice(3).every((item,i)=>item.call.op === "diff:detail" && item.call.resource === "demo-a" && item.call.generation === 1 && item.call.fileId === [initial,...selections][i]), "one generation-bound detail request per selection");
+        check(operations.slice(3).every((item,i)=>item.call.op === "diff:detail" && item.call.open === false && item.call.resource === "demo-a" && item.call.generation === 1 && item.call.fileId === [initial,...selections][i]), "one generation-bound detail request per selection");
         check(operations[0].path === "/api/session/redeem" &&
           operations.slice(1).every(item => item.path === "/api/rpc"), "operation order");
         console.log("  PASS " + stage);
@@ -358,7 +405,7 @@ async function main() {
       await demo.stop();
       demo = undefined;
 
-      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList]]) {
+      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList], ["closed files", closedFiles]]) {
         stage = title;
         demo = await startDemo();
         await context(browser, page => scenario(page, demo.launch, name));

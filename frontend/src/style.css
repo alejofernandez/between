@@ -59,6 +59,8 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .notice h2, .notice h3 { font-size: 15px; margin-bottom: 8px; }
 .notice p, .empty-list { color: #57606a; line-height: 1.5; }
 .reference-values { margin-top: 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; font-size: 12px; }
+.notice .reference-values + p, .notice .read-button { margin-top: 12px; }
+.detail-content:focus { outline: none; }
 .empty-list { padding: 16px; }
 .empty-detail { margin: 20px 24px; align-self: start; }
 .empty-detail p + p { margin-top: 8px; }

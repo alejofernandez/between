@@ -11,7 +11,7 @@ const demo = () => ({ id: "demo-a", text: "Synthetic comparison A", generation: 
 // One complete single-page list: the page rules plus the assembly rules.
 const valid = result => validPage(result, "demo-a", 1, 0) && createListAssembly().add(result);
 const detailReply = (file, detail = file.detail) => ({ id: "demo-a", generation: 1, fileId: file.id, detail });
-const goodDetail = (file, detail) => validDetail(detailReply(file, detail), "demo-a", 1, file);
+const goodDetail = (file, detail, open = false) => validDetail(detailReply(file, detail), "demo-a", 1, file, open);
 
 test("all synthetic detail variants, empty comparison and byte representations", () => {
   assert.ok(valid(demo()));
@@ -67,7 +67,7 @@ test("hunks must have correct ranges, changes, line numbers and final lines", ()
 });
 
 test("file, row, field and serialized response limits reject excess", () => {
-  const metadata = count => ({ ...demo(), total: count, files: Array.from({ length: count }, (_, index) => ({ id: `f${index + 1}`, change: "added", oldPath: null, oldMode: null, newPath: Buffer.from(`file-${index}`).toString("hex"), newMode: "100644" })) });
+  const metadata = count => ({ ...demo(), total: count, files: Array.from({ length: count }, (_, index) => ({ id: `f${index + 1}`, change: "added", oldPath: null, oldMode: null, newPath: Buffer.from(`file-${index}`).toString("hex"), newMode: "100644", closed: null })) });
   assert.ok(valid(metadata(limits.files)));
   assert.equal(valid(metadata(limits.files + 1)), false);
   const manyRows = count => ({ kind: "text", hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: count, rows: Array.from({ length: count }, (_, index) => ({ kind: "addition", old: null, new: index + 1, text: "x", ending: "lf" })) }] });
@@ -107,29 +107,104 @@ test("manifest/detail correlation, missing fields, scope-independent request sha
   const file = files[1];
   assert.ok(goodDetail(file, { kind: "text", hunks: [] }));
   assert.equal(goodDetail(files[0], { kind: "text", hunks: [] }), false);
-  assert.equal(validDetail({...detailReply(file), fileId: "f1"}, "demo-a", 1, file), false);
-  assert.equal(validDetail({...detailReply(file), generation: 2}, "demo-a", 1, file), false);
+  assert.equal(validDetail({...detailReply(file), fileId: "f1"}, "demo-a", 1, file, false), false);
+  assert.equal(validDetail({...detailReply(file), generation: 2}, "demo-a", 1, file, false), false);
   assert.equal(goodDetail(files[6], { kind: "symlink", old: "zz", new: "aa" }), false);
   assert.equal(goodDetail(files[7], { kind: "gitlink", old: "deadbeef", new: "aa" }), false);
-  assert.ok(validRequest({v:3, id:1, op:"session:read", resource:null}));
-  assert.equal(validRequest({v:3,id:1,op:"session:read"}), false);
-  assert.equal(validRequest({v:2,id:1,op:"session:read",resource:null}), false);
-  const manifest = {v:3,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0};
+  assert.ok(validRequest({v:4, id:1, op:"session:read", resource:null}));
+  assert.equal(validRequest({v:4,id:1,op:"session:read"}), false);
+  assert.equal(validRequest({v:3,id:1,op:"session:read",resource:null}), false);
+  const manifest = {v:4,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0};
   assert.ok(validRequest(manifest));
   assert.ok(validRequest({...manifest, after: 1999}));
   for (const after of [-1, 1.5, 2000, "0", undefined]) assert.equal(validRequest({...manifest, after}), false, `after ${after}`);
-  for (const fileId of ["f65", "f2000"]) assert.ok(validRequest({v:3,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId}));
-  assert.equal(validRequest({v:3,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f2001"}), false);
-  assert.ok(validRequest({v:3,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1"}));
-  assert.equal(validRequest({v:3,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f01"}), false);
+  for (const fileId of ["f65", "f2000"]) assert.ok(validRequest({v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId,open:false}));
+  assert.equal(validRequest({v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f2001",open:false}), false);
+  assert.ok(validRequest({v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false}));
+  assert.equal(validRequest({v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f01",open:false}), false);
 });
 
 
+const content = (size, byte = "ab") => ({ size, oid: byte.repeat(20) });
+const mib = 1024 * 1024;
+const closedFile = (closed, fields = {}) => ({ ...files[0], closed, ...fields });
+const closedDetail = (reason, old, next, openable = true) => ({ kind: "closed", reason, old, new: next, openable });
+
+test("a closed reason belongs only to a file whose detail needs content", () => {
+  const list = file => validPage({ ...demo(), total: 1, files: [file] }, "demo-a", 1, 0);
+  const file = ({ detail, ...rest }, closed) => ({ ...rest, id: "f1", closed });
+  const { detail, ...plain } = files[0];
+  for (const closed of ["lockfile", "large", "deferred", null]) assert.ok(list(file(plain, closed)), `${closed}`);
+  for (const closed of ["other", "", true, undefined]) assert.equal(list(file(plain, closed)), false, `${closed}`);
+  const { closed: _, ...missing } = file(plain, null);
+  assert.equal(list(missing), false);
+  for (const entry of files.filter(entry => ["renamed", "mode-changed", "type-changed"].includes(entry.change) || entry.newMode === "160000")) {
+    assert.ok(list(file(entry, null)), entry.change);
+    assert.equal(list(file(entry, "large")), false, entry.change);
+  }
+  const link = files.find(entry => entry.newMode === "120000" && entry.oldMode === "120000");
+  assert.ok(list(file(link, "deferred")));
+  assert.equal(list(file(link, "lockfile")), false);
+});
+
+test("a closed file is described until it is opened, and no other file is", () => {
+  const small = content(10), exact = content(mib / 2), large = content(mib / 2 + 1), top = content(4 * mib), above = content(4 * mib + 1);
+  const accepts = (reason, old, next, openable = true) => goodDetail(closedFile(reason), closedDetail(reason, old, next, openable));
+  assert.ok(accepts("lockfile", small, small));
+  assert.ok(accepts("lockfile", small, top));
+  assert.ok(accepts("lockfile", small, above, false));
+  assert.ok(accepts("large", large, small));
+  assert.ok(accepts("large", small, content(Number.MAX_SAFE_INTEGER), false));
+  assert.ok(accepts("deferred", exact, content(0)));
+  assert.equal(accepts("large", exact, exact), false, "large at the limit");
+  assert.equal(accepts("deferred", large, small), false, "deferred above the large limit");
+  assert.equal(accepts("large", small, above, true), false, "openable above the limit");
+  assert.equal(accepts("large", small, top, false), false, "not openable at the limit");
+  assert.equal(accepts("lockfile", null, small), false, "missing side");
+  for (const bad of [{ size: 1 }, { ...small, extra: 1 }, content(-1), content(1.5), content(Number.MAX_SAFE_INTEGER + 1), content(1, "AB"), content(1, "a")]) {
+    assert.equal(accepts("lockfile", small, bad), false, JSON.stringify(bad));
+  }
+  const file = closedFile("lockfile"), detail = closedDetail("lockfile", small, small);
+  const { detail: text } = files[0];
+  assert.equal(goodDetail(file, detail, true), false, "closed reply to an open");
+  assert.equal(goodDetail(closedFile("large"), closedDetail("deferred", small, small)), false, "other reason");
+  assert.equal(goodDetail(closedFile(null), detail), false, "closed reply for another file");
+  assert.equal(goodDetail(file, text), false, "content without an open");
+  assert.ok(goodDetail(file, text, true));
+  assert.equal(goodDetail(closedFile(null), text, true), false, "open for another file");
+  assert.equal(goodDetail(file, { kind: "metadata" }, true), false, "an opened file is never only metadata");
+  const added = { ...files[1], closed: "large" };
+  assert.ok(goodDetail(added, closedDetail("large", null, large)));
+  assert.equal(goodDetail(added, closedDetail("large", large, large)), false, "absent side");
+});
+
+test("binary sides and unavailable reasons are exact", () => {
+  const file = files.find(entry => entry.detail.kind === "binary");
+  assert.ok(goodDetail(file, { kind: "binary", old: content(0), new: content(4 * mib) }));
+  assert.equal(goodDetail(file, { kind: "binary", old: content(0), new: content(4 * mib + 1) }), false);
+  assert.equal(goodDetail(file, { kind: "binary" }), false);
+  assert.equal(goodDetail(file, { kind: "binary", old: null, new: content(1) }), false);
+  const closed = closedFile("large");
+  for (const reason of ["limit", "changed", "unreadable"]) {
+    assert.ok(goodDetail(closed, { kind: "unavailable", reason }, true), reason);
+    assert.equal(goodDetail(closed, { kind: "unavailable", reason }), reason === "limit", `${reason} without an open`);
+  }
+  assert.equal(goodDetail(closed, { kind: "unavailable", reason: "other" }, true), false);
+  assert.equal(goodDetail(closed, { kind: "unavailable" }, true), false);
+});
+
+test("a detail request always says whether to open", () => {
+  const request = { v: 4, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1" };
+  for (const open of [true, false]) assert.ok(validRequest({ ...request, open }));
+  for (const open of [undefined, null, 1, "true"]) assert.equal(validRequest({ ...request, open }), false);
+  assert.equal(validRequest(request), false);
+});
+
 test("full validated RPC envelope at exact 256 KiB boundary", () => {
   const file = files[1];
-  const request = {v:3,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:file.id};
+  const request = {v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:file.id,open:false};
   const rows = Array.from({length:64}, (_,index) => ({kind:"addition",old:null,new:index+1,text:"a".repeat(3900),ending:"lf"}));
-  const reply = {v:3,id:2,result:detailReply(file,{kind:"text",hunks:[{oldStart:0,oldCount:0,newStart:1,newCount:64,rows}]})};
+  const reply = {v:4,id:2,result:detailReply(file,{kind:"text",hunks:[{oldStart:0,oldCount:0,newStart:1,newCount:64,rows}]})};
   let remaining = limits.responseBytes - Buffer.byteLength(JSON.stringify(reply));
   for (const row of rows) {
     const append = Math.min(remaining, 4095 - row.text.length);
@@ -145,7 +220,7 @@ test("full validated RPC envelope at exact 256 KiB boundary", () => {
 
 const hex = text => Buffer.from(text).toString("hex");
 const added = (number, path = `file-${String(number).padStart(5, "0")}`) =>
-  ({ id: `f${number}`, change: "added", oldPath: null, oldMode: null, newPath: hex(path), newMode: "100644" });
+  ({ id: `f${number}`, change: "added", oldPath: null, oldMode: null, newPath: hex(path), newMode: "100644", closed: null });
 const page = (after, count, total, extra = {}) => ({ id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total, after,
   files: Array.from({ length: count }, (_, index) => added(after + index + 1)), ...extra });
 const unlisted = (total, extra = {}) => page(0, 0, total, { listed: false, ...extra });
@@ -219,7 +294,7 @@ test("inconsistent page sequences are rejected", () => {
     ["duplicate new path", second({ files: [added(3, "file-00001"), added(4)] })],
   ]) assert.equal(assemble(first(), value)[1], false, name);
   assert.equal(assemble(second())[0], false, "a later page first");
-  const removed = (number, path) => ({ id: `f${number}`, change: "deleted", oldPath: hex(path), oldMode: "100644", newPath: null, newMode: null });
+  const removed = (number, path) => ({ id: `f${number}`, change: "deleted", oldPath: hex(path), oldMode: "100644", newPath: null, newMode: null, closed: null });
   assert.equal(assemble(page(0, 1, 2, { files: [removed(1, "same")] }), page(1, 1, 2, { files: [removed(2, "same")] }))[1], false, "duplicate old path");
   assert.equal(assemble(page(0, 2, 2, { files: [removed(1, "same"), removed(2, "same")] }))[0], false, "duplicate within a page");
 });

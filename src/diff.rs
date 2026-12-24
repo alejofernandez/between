@@ -25,6 +25,37 @@ pub(crate) const MAX_LISTED_FILES: usize = 2000;
 const MAX_ENTRIES: usize = 2 * MAX_SIDE_FILES;
 const MAX_PATH_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+/// Content above this size is neither captured nor shown until requested.
+pub(crate) const LARGE_FILE_BYTES: u64 = 512 * 1024;
+/// Files that a tool generates. Only these exact names count, and nothing in a
+/// repository can add to them, so its content cannot hide another file.
+const LOCKFILES: [&[u8]; 25] = [
+    b"package-lock.json",
+    b"npm-shrinkwrap.json",
+    b"yarn.lock",
+    b"pnpm-lock.yaml",
+    b"bun.lock",
+    b"bun.lockb",
+    b"deno.lock",
+    b"Cargo.lock",
+    b"Gemfile.lock",
+    b"poetry.lock",
+    b"Pipfile.lock",
+    b"uv.lock",
+    b"pdm.lock",
+    b"pixi.lock",
+    b"composer.lock",
+    b"go.sum",
+    b"mix.lock",
+    b"pubspec.lock",
+    b"Podfile.lock",
+    b"Package.resolved",
+    b"flake.lock",
+    b"packages.lock.json",
+    b"gradle.lockfile",
+    b".terraform.lock.hcl",
+    b"MODULE.bazel.lock",
+];
 const CONTEXT_LINES: usize = 3;
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -162,6 +193,27 @@ impl EntryFamily {
     }
 }
 
+/// Whether this side is a regular file named like a lockfile. Its content is
+/// never needed until the file is opened: without a change of content, an exact
+/// rename, a mode change and a type change are described without it.
+pub(crate) fn is_lockfile(path: &[u8], kind: CapturedEntryKind) -> bool {
+    matches!(
+        kind,
+        CapturedEntryKind::Regular | CapturedEntryKind::Executable
+    ) && path
+        .rsplit(|&byte| byte == b'/')
+        .next()
+        .is_some_and(|name| LOCKFILES.contains(&name))
+}
+
+/// Why a file is listed without opening its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosedReason {
+    Lockfile,
+    Large,
+    Deferred,
+}
+
 pub struct FileChange<'a> {
     kind: FileChangeKind,
     base: Option<&'a CapturedEntry>,
@@ -190,6 +242,67 @@ impl<'a> FileChange<'a> {
             (Some(base), Some(target)) => base.id() != target.id(),
             _ => true,
         }
+    }
+
+    fn sides(&self) -> impl Iterator<Item = &'a CapturedEntry> {
+        [self.base, self.target].into_iter().flatten()
+    }
+
+    /// Why this file stays closed until requested, if its detail needs content.
+    pub fn closed(&self) -> Option<ClosedReason> {
+        let gitlink = |entry| EntryFamily::of(entry) == EntryFamily::Gitlink;
+        if matches!(
+            self.kind,
+            FileChangeKind::TypeChanged | FileChangeKind::Renamed
+        ) || !self.content_changed()
+            || self.sides().any(gitlink)
+        {
+            return None;
+        }
+        let large =
+            |entry: &CapturedEntry| entry.size().is_some_and(|size| size > LARGE_FILE_BYTES);
+        if self.sides().any(|e| is_lockfile(e.path(), e.kind())) {
+            Some(ClosedReason::Lockfile)
+        } else if self.sides().any(large) {
+            Some(ClosedReason::Large)
+        } else if self.sides().any(CapturedEntry::deferred) {
+            Some(ClosedReason::Deferred)
+        } else {
+            None
+        }
+    }
+
+    /// Whether both sides are small enough to load on request.
+    pub fn openable(&self) -> bool {
+        self.sides().all(|entry| {
+            entry
+                .size()
+                .is_some_and(|size| size <= MAX_FILE_BYTES as u64)
+        })
+    }
+
+    /// The same change over entries that hold the content loaded on request.
+    pub(crate) fn with_content<'b>(
+        &self,
+        base: Option<&'b CapturedEntry>,
+        target: Option<&'b CapturedEntry>,
+    ) -> FileChange<'b> {
+        FileChange {
+            kind: self.kind,
+            base,
+            target,
+        }
+    }
+
+    /// Compute the detail within the usual limits and no later than `deadline`.
+    pub(crate) fn detail_by(
+        &self,
+        deadline: Instant,
+        cancelled: &AtomicBool,
+    ) -> Result<FileDetail<'a>, DiffError> {
+        let mut budget = Budget::new(cancelled);
+        budget.deadline = budget.deadline.min(deadline);
+        self.detail(&mut budget)
     }
 
     fn detail(&self, budget: &mut Budget<'_>) -> Result<FileDetail<'a>, DiffError> {

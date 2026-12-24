@@ -701,6 +701,7 @@ fn staged_refresh_expiry_preserves_both_sides_and_allows_retry() {
     }
 }
 
+mod open;
 mod oracle;
 mod scale;
 

@@ -28,6 +28,7 @@ impl RpcRequest {
                 resource,
                 generation,
                 file_id,
+                open,
                 ..
             } => (
                 resource,
@@ -36,6 +37,7 @@ impl RpcRequest {
                     generation: *generation,
                     request_id: *id,
                     file_id,
+                    open: *open,
                 },
             ),
         };

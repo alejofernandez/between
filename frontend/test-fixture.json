@@ -6,6 +6,7 @@
     "newPath": "7372632f6772656574696e672e7473",
     "oldMode": "100644",
     "newMode": "100644",
+    "closed": null,
     "detail": {
       "kind": "text",
       "hunks": [
@@ -105,6 +106,7 @@
     "newPath": "7372632f3c623e6c69746572616c3c2f623e262271756f746573222dff2e7473",
     "oldMode": null,
     "newMode": "100644",
+    "closed": null,
     "detail": {
       "kind": "text",
       "hunks": [
@@ -140,6 +142,7 @@
     "newPath": null,
     "oldMode": "100644",
     "newMode": null,
+    "closed": null,
     "detail": {
       "kind": "text",
       "hunks": [
@@ -168,6 +171,7 @@
     "newPath": "646f63732f6f766572766965772e6d64",
     "oldMode": "100644",
     "newMode": "100644",
+    "closed": null,
     "detail": {
       "kind": "metadata"
     }
@@ -179,8 +183,17 @@
     "newPath": "6173736574732f69636f6e2e62696e",
     "oldMode": "100644",
     "newMode": "100644",
+    "closed": null,
     "detail": {
-      "kind": "binary"
+      "kind": "binary",
+      "old": {
+        "size": 2,
+        "oid": "0202020202020202020202020202020202020202"
+      },
+      "new": {
+        "size": 3,
+        "oid": "0303030303030303030303030303030303030303"
+      }
     }
   },
   {
@@ -190,6 +203,7 @@
     "newPath": "736372697074732f636865636b2e7368",
     "oldMode": "100644",
     "newMode": "100755",
+    "closed": null,
     "detail": {
       "kind": "metadata"
     }
@@ -201,6 +215,7 @@
     "newPath": "63757272656e74",
     "oldMode": "120000",
     "newMode": "120000",
+    "closed": null,
     "detail": {
       "kind": "symlink",
       "old": "66697874757265732f6f6c64",
@@ -214,6 +229,7 @@
     "newPath": "76656e646f722f6578616d706c65",
     "oldMode": "160000",
     "newMode": "160000",
+    "closed": null,
     "detail": {
       "kind": "gitlink",
       "old": "1111111111111111111111111111111111111111",
@@ -227,6 +243,7 @@
     "newPath": "636f6e666967",
     "oldMode": "100644",
     "newMode": "120000",
+    "closed": null,
     "detail": {
       "kind": "metadata"
     }
@@ -238,8 +255,10 @@
     "newPath": "67656e6572617465642f6c617267652e747874",
     "oldMode": "100644",
     "newMode": "100644",
+    "closed": null,
     "detail": {
-      "kind": "unavailable"
+      "kind": "unavailable",
+      "reason": "limit"
     }
   }
 ]

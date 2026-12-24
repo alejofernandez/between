@@ -1,24 +1,32 @@
-// US-022 protocol v3. Keep independent of UI and transport.
+// US-024 protocol v4. Keep independent of UI and transport.
 export type ComparisonId = "demo-a" | "demo-b";
 export type Mode = "100644" | "100755" | "120000" | "160000";
 export type Change = "added" | "deleted" | "modified" | "renamed" | "mode-changed" | "type-changed";
 export type Row = { kind: "context" | "addition" | "deletion"; old: number | null; new: number | null; text: string; ending: "lf" | "crlf" | "none" };
 export type Hunk = { oldStart: number; oldCount: number; newStart: number; newCount: number; rows: Row[] };
-export type Detail = { kind: "text"; hunks: Hunk[] } | { kind: "binary" | "metadata" | "unavailable" } | { kind: "symlink" | "gitlink"; old: string | null; new: string | null };
-export type FileChange = { id: string; change: Change; oldPath: string | null; newPath: string | null; oldMode: Mode | null; newMode: Mode | null };
+export type ClosedReason = "lockfile" | "large" | "deferred";
+// The recorded size and object ID of one side.
+export type Content = { size: number; oid: string };
+export type Detail = { kind: "text"; hunks: Hunk[] } | { kind: "metadata" } |
+  { kind: "binary"; old: Content | null; new: Content | null } |
+  { kind: "closed"; reason: ClosedReason; old: Content | null; new: Content | null; openable: boolean } |
+  { kind: "unavailable"; reason: "limit" | "changed" | "unreadable" } |
+  { kind: "symlink" | "gitlink"; old: string | null; new: string | null };
+export type FileChange = { id: string; change: Change; oldPath: string | null; newPath: string | null; oldMode: Mode | null; newMode: Mode | null; closed: ClosedReason | null };
 export type Comparison = { id: ComparisonId; text: string; generation: number; listed: boolean; total: number; files: FileChange[] };
 export type ListPage = Comparison & { after: number };
 export type Progress = { received: number; total: number };
 export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read")[] };
 export type DetailReply = { id: ComparisonId; generation: number; fileId: string; detail: Detail };
-export type Request = { v: 3; id: number; op: "session:read"; resource: null } |
-  { v: 3; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
-  { v: 3; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string };
+export type Request = { v: 4; id: number; op: "session:read"; resource: null } |
+  { v: 4; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
+  { v: 4; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean };
 
-export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 32768, field: 4096, path: 8192, generation: 2147483647 } as const;
+export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 32768, field: 4096, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
 const modes = ["100644", "100755", "120000", "160000"];
 const changes = ["added", "deleted", "modified", "renamed", "mode-changed", "type-changed"];
+const closedReasons = ["lockfile", "large", "deferred"];
 
 export function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
@@ -119,7 +127,7 @@ function validateHunks(value: unknown, budget: Budget, oldAbsent: boolean, newAb
 }
 
 function validateFile(value: unknown, budget: Budget): value is FileChange {
-  if (!exact(value, ["id", "change", "oldPath", "newPath", "oldMode", "newMode"]) ||
+  if (!exact(value, ["id", "change", "oldPath", "newPath", "oldMode", "newMode", "closed"]) ||
       !budget.text(value.id, 32) || !validFileId(value.id) || !oneOf(value.change, changes)) return false;
   const { oldPath, newPath, oldMode, newMode, change } = value;
   const oldAbsent = oldPath === null;
@@ -133,18 +141,50 @@ function validateFile(value: unknown, budget: Budget): value is FileChange {
         (change === "type-changed") !== (family(oldMode) !== family(newMode)) ||
         (change === "mode-changed" && oldMode === newMode)) return false;
   }
-  return true;
+  if (value.closed === null) return true;
+  // Only a detail that needs content can be closed, and only a file is a lockfile.
+  const kind = family(oldMode ?? newMode);
+  return oneOf(value.closed, closedReasons) && oneOf(change, ["added", "deleted", "modified"]) &&
+    (kind === "regular" || (kind === "120000" && value.closed !== "lockfile"));
 }
 
-function validateDetail(detail: unknown, file: FileChange, budget: Budget): detail is Detail {
+function validateOid(value: unknown, budget: Budget): value is string {
+  return budget.text(value, 40) && /^[0-9a-f]{40}$/.test(value);
+}
+
+function validateContent(value: unknown, absent: boolean, maximum: number, budget: Budget): value is Content | null {
+  if (absent) return value === null;
+  return exact(value, ["size", "oid"]) && integer(value.size, 0, maximum) && validateOid(value.oid, budget);
+}
+
+function validateClosed(detail: unknown, file: FileChange, budget: Budget): boolean {
+  if (!exact(detail, ["kind", "reason", "old", "new", "openable"]) || detail.kind !== "closed" || detail.reason !== file.closed ||
+      !validateContent(detail.old, file.oldPath === null, Number.MAX_SAFE_INTEGER, budget) ||
+      !validateContent(detail.new, file.newPath === null, Number.MAX_SAFE_INTEGER, budget)) return false;
+  const size = Math.max(detail.old?.size ?? 0, detail.new?.size ?? 0);
+  return detail.openable === (size <= limits.openBytes) &&
+    (file.closed === "lockfile" || (file.closed === "large") === (size > limits.largeBytes));
+}
+
+// A closed file is only described until it is opened, and no other file is opened.
+function validateDetail(detail: unknown, file: FileChange, open: boolean, budget: Budget): detail is Detail {
+  if (open && file.closed === null) return false;
   const { oldPath, newPath, oldMode, newMode, change } = file;
   const oldAbsent = oldPath === null;
   const newAbsent = newPath === null;
-  if (exact(detail, ["kind"]) && detail.kind === "unavailable") return true;
+  if (exact(detail, ["kind", "reason"]) && detail.kind === "unavailable") {
+    // Only opening a file reads the repository.
+    return detail.reason === "limit" || (open && oneOf(detail.reason, ["changed", "unreadable"]));
+  }
+  if (file.closed !== null && !open) return validateClosed(detail, file, budget);
   const kind = family(oldMode ?? newMode);
   if (change === "type-changed" || change === "mode-changed") return exact(detail, ["kind"]) && detail.kind === "metadata";
   if (kind === "regular") {
-    if (exact(detail, ["kind"]) && (detail.kind === "binary" || detail.kind === "metadata")) return true;
+    if (exact(detail, ["kind"]) && detail.kind === "metadata") return file.closed === null;
+    if (exact(detail, ["kind", "old", "new"])) {
+      return detail.kind === "binary" && validateContent(detail.old, oldAbsent, limits.openBytes, budget) &&
+        validateContent(detail.new, newAbsent, limits.openBytes, budget);
+    }
     return exact(detail, ["kind", "hunks"]) && detail.kind === "text" && validateHunks(detail.hunks, budget, oldAbsent, newAbsent);
   }
   if (!exact(detail, ["kind", "old", "new"])) return false;
@@ -153,7 +193,7 @@ function validateDetail(detail: unknown, file: FileChange, budget: Budget): deta
       (oldAbsent ? detail.old === null : budget.hex(detail.old, true)) &&
       (newAbsent ? detail.new === null : budget.hex(detail.new, true));
   }
-  const oid = (id: unknown) => budget.text(id, 40) && /^[0-9a-f]{40}$/.test(id);
+  const oid = (id: unknown) => validateOid(id, budget);
   return detail.kind === "gitlink" && (oldAbsent ? detail.old === null : oid(detail.old)) && (newAbsent ? detail.new === null : oid(detail.new));
 }
 
@@ -237,27 +277,27 @@ function validFileId(value: unknown): value is string {
 export function validRequest(value: unknown): value is Request {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as Record<string, unknown>;
-  if (request.v !== 3 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.v !== 4 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
   const keys = ["v", "id", "op", "resource", "generation"];
-  if (request.op === "diff:detail") keys.push("fileId");
+  if (request.op === "diff:detail") keys.push("fileId", "open");
   else if (request.op === "diff:manifest") keys.push("after");
   else return false;
   return exact(request, keys) && validComparisonId(request.resource) && integer(request.generation, 1, limits.generation) &&
     (request.op !== "diff:manifest" || integer(request.after, 0, limits.files - 1)) &&
-    (request.op !== "diff:detail" || validFileId(request.fileId));
+    (request.op !== "diff:detail" || (validFileId(request.fileId) && typeof request.open === "boolean"));
 }
 
-export function validDetail(value: unknown, expected: ComparisonId, generation: number, file: FileChange): value is DetailReply {
+export function validDetail(value: unknown, expected: ComparisonId, generation: number, file: FileChange, open: boolean): value is DetailReply {
   return exact(value, ["id", "generation", "fileId", "detail"]) && value.id === expected && value.generation === generation &&
-    value.fileId === file.id && validateDetail(value.detail, file, new Budget()) &&
+    value.fileId === file.id && validateDetail(value.detail, file, open, new Budget()) &&
     encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }
 
-export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 3, id: number, result: unknown} {
-  if (!exact(value, ["v", "id", "result"]) || value.v !== 3 || value.id !== request.id) return false;
+export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 4, id: number, result: unknown} {
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 4 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
-    file !== undefined && file.id === request.fileId && validDetail(value.result, request.resource, request.generation, file);
+    file !== undefined && file.id === request.fileId && validDetail(value.result, request.resource, request.generation, file, request.open);
   return valid && encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }

@@ -1,10 +1,23 @@
 import { render } from "preact";
-import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Hunk, type Detail, type DetailReply } from "./contract";
+import { useRef } from "preact/hooks";
+import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Hunk, type Content, type Detail, type DetailReply } from "./contract";
 import { createViewerChannel } from "./channel";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
 const rowMarks = { context: " ", addition: "+", deletion: "−" } as const;
 const modeLabels = { "100644": "Regular file", "100755": "Executable file", "120000": "Symbolic link", "160000": "Submodule" } as const;
+
+const closedLabels = { lockfile: "Lockfile", large: "Large file", deferred: "Not loaded" } as const;
+const closedReasons = {
+  lockfile: "Lockfiles are not loaded automatically.",
+  large: `Files above ${limits.largeBytes / 1024} KiB are not loaded automatically.`,
+  deferred: "This comparison reached its limit for loaded content before this file.",
+} as const;
+const unavailableReasons = {
+  limit: "This file’s diff exceeds the limits for reading or displaying one file.",
+  changed: "The working file no longer matches this comparison, or it cannot be read safely.",
+  unreadable: "A Git object of this file is missing, damaged or does not match its ID.",
+} as const;
 
 type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; session?: Session; comparison?: Comparison; selected?: string; detail?: DetailReply };
 
@@ -31,7 +44,27 @@ function TextHunk({ hunk }: { hunk: Hunk }) {
   </section>;
 }
 
-function FileDetail({ file, detail }: { file: FileChange; detail?: Detail }) {
+function Contents({ old, next }: { old: Content | null; next: Content | null }) {
+  const value = (content: Content | null) => content === null ? <dd>—</dd> :
+    <dd>{count(content.size)} bytes<br />{content.oid}</dd>;
+  return <dl class="reference-values"><dt>Old</dt>{value(old)}<dt>New</dt>{value(next)}</dl>;
+}
+
+function ClosedFile({ detail, load }: { detail: Extract<Detail, { kind: "closed" }>; load: () => void }) {
+  return <div class="notice" id="closed-file">
+    <h3>Diff not loaded</h3>
+    <p>{closedReasons[detail.reason]}</p>
+    <Contents old={detail.old} next={detail.new} />
+    <p>Each size is the one recorded for this comparison.</p>
+    {detail.openable ? <button id="load" class="read-button" type="button" onClick={load}>Load diff</button> :
+      <p>This file is above the {limits.openBytes / (1024 * 1024)} MiB limit, so its diff cannot be loaded.</p>}
+  </div>;
+}
+
+function FileDetail({ file, detail, load }: { file: FileChange; detail?: Detail; load: () => void }) {
+  const content = useRef<HTMLDivElement>(null);
+  // The button disappears while the diff is read, so keep the focus in its place.
+  const loadHere = () => { content.current?.focus(); load(); };
   return <article class="file-detail" aria-label="Selected file detail">
     <div class="detail-heading">
       <span class={`change-label ${file.change}`}>{labels[file.change]}</span>
@@ -43,18 +76,20 @@ function FileDetail({ file, detail }: { file: FileChange; detail?: Detail }) {
         <div><dt>New mode</dt><dd>{modeLabel(file.newMode)}</dd></div>
       </dl>
     </div>
-    <div class="detail-content" id="file-content">
+    <div class="detail-content" id="file-content" ref={content} tabIndex={-1}>
       {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? detail.hunks.length ? detail.hunks.map(hunk => <TextHunk key={`${hunk.oldStart}:${hunk.newStart}`} hunk={hunk} />) : <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><dd>{detail.old === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.old) : detail.old}</dd><dt>New</dt><dd>{detail.new === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.new) : detail.new}</dd></dl>
-        </div> : <div class="notice"><h3>{detail.kind === "binary" ? "Binary file" : detail.kind === "unavailable" ? "Diff unavailable" : "Metadata change"}</h3>
-          <p>{detail.kind === "binary" ? "No text diff is available for binary content." : detail.kind === "unavailable" ? "This file’s diff exceeds the available synthetic detail budget." : "Inspect the old and new paths and modes above."}</p></div>}
+        </div> : detail.kind === "closed" ? <ClosedFile detail={detail} load={loadHere} /> :
+        detail.kind === "binary" ? <div class="notice"><h3>Binary file</h3><p>No text diff is available for binary content.</p><Contents old={detail.old} next={detail.new} /></div> :
+        <div class="notice"><h3>{detail.kind === "unavailable" ? "Diff unavailable" : "Metadata change"}</h3>
+          <p>{detail.kind === "unavailable" ? unavailableReasons[detail.reason] : "Inspect the old and new paths and modes above."}</p></div>}
     </div>
   </article>;
 }
 
-function Workspace({ view, choose }: { view: View & { comparison: Comparison }; choose: (fileId: string) => void }) {
+function Workspace({ view, choose, load }: { view: View & { comparison: Comparison }; choose: (fileId: string) => void; load: () => void }) {
   const { comparison, detail, selected } = view;
   const loading = view.status !== "ready";
   const active = comparison.files.find(file => file.id === selected);
@@ -64,12 +99,12 @@ function Workspace({ view, choose }: { view: View & { comparison: Comparison }; 
       <ul class="file-list">{comparison.files.map(file => <li key={file.id}>
         <button type="button" class="file-button" data-file-id={file.id} aria-pressed={file === active} aria-disabled={loading} onClick={() => choose(file.id)}>
           <span class={`file-indicator ${file.change}`} aria-hidden="true">{labels[file.change][0]}</span>
-          <span class="file-caption"><span class="file-path">{filePath(file)}</span><span class="file-kind">{labels[file.change]}</span></span>
+          <span class="file-caption"><span class="file-path">{filePath(file)}</span><span class="file-kind">{labels[file.change]}{file.closed && ` · ${closedLabels[file.closed]}`}</span></span>
         </button>
       </li>)}</ul>
       {comparison.files.length === 0 && <p class="empty-list">No changed files.</p>}
     </nav>
-    {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
+    {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} load={load} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
   </div>;
 }
 
@@ -82,7 +117,7 @@ function Unlisted({ total }: { total: number }) {
   </div>;
 }
 
-function Viewer({ view, read, choose }: { view: View; read: () => void; choose: (fileId: string) => void }) {
+function Viewer({ view, read, choose, load }: { view: View; read: () => void; choose: (fileId: string) => void; load: () => void }) {
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
       <div><h1 id="diff">{view.comparison ? displayText(view.comparison.text) : "Synthetic comparison"}</h1>
@@ -91,7 +126,7 @@ function Viewer({ view, read, choose }: { view: View; read: () => void; choose: 
       <button id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>
     </header>
     <p id="status" class="viewer-status" role="status">{view.message}</p>
-    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} choose={choose} /> :
+    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} choose={choose} load={load} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
   </main>;
 }
@@ -103,5 +138,5 @@ const channel = createViewerChannel({
   ready(session, comparison, selected, detail) { view = { status: "ready", message: comparison.listed ? "Comparison ready" : "Changed files not listed", session, comparison, selected, detail }; update(); },
   closed(message) { view = { status: "closed", message }; update(); },
 });
-function update() { render(<Viewer view={view} read={channel.readComparison} choose={channel.selectFile} />, root); }
+function update() { render(<Viewer view={view} read={channel.readComparison} choose={channel.selectFile} load={channel.loadSelected} />, root); }
 update();

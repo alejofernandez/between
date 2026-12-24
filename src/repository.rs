@@ -91,9 +91,9 @@ pub(crate) use reader::valid_snapshot_path;
 #[cfg(unix)]
 pub use reader::{
     CommittedComparison, CommittedEndpoint, CommittedSnapshot, ComparisonMode, ComparisonSnapshot,
-    GitObject, IndexComparisonEndpoint, IndexComparisonSnapshot, LooseObject, ReaderError,
-    RepositoryReader, SnapshotComparison, SnapshotEndpoint, SnapshotError, SnapshotOwner,
-    SnapshotSide, WorkComparisonEndpoint, WorkComparisonSnapshot,
+    GitObject, IndexComparisonEndpoint, IndexComparisonSnapshot, LoadError, LooseObject,
+    ReaderError, RepositoryReader, SnapshotComparison, SnapshotEndpoint, SnapshotError,
+    SnapshotOwner, SnapshotSide, WorkComparisonEndpoint, WorkComparisonSnapshot,
 };
 
 #[cfg(all(test, unix))]

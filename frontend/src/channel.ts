@@ -16,6 +16,7 @@ export function createViewerChannel(events: ViewerEvents) {
   let comparison: Comparison | undefined;
   let list: ReturnType<typeof createListAssembly> | undefined;
   let selected: string | undefined;
+  let detail: DetailReply | undefined;
   let nextId = 0;
   let timer = window.setTimeout(() => close("Viewer initialization timed out."), 5000);
 
@@ -30,17 +31,18 @@ export function createViewerChannel(events: ViewerEvents) {
     comparison = undefined;
     list = undefined;
     selected = undefined;
+    detail = undefined;
     events.closed(message);
   }
 
-  function request(op: Request["op"], fileId?: string) {
+  function request(op: Request["op"], fileId?: string, open = false) {
     if (state !== "connected" || pending || !port) return;
     if (nextId >= Number.MAX_SAFE_INTEGER) { close("Viewer request denied."); return; }
-    const base = { v: 3 as const, id: ++nextId };
+    const base = { v: 4 as const, id: ++nextId };
     if (op === "session:read") pending = { ...base, op, resource: null };
     else if (!session) { close("Viewer request denied."); return; }
     else if (op === "diff:manifest") pending = { ...base, op, resource: session.comparison, generation: session.generation, after: list?.next() ?? 0 };
-    else if (fileId) pending = { ...base, op, resource: session.comparison, generation: session.generation, fileId };
+    else if (fileId) pending = { ...base, op, resource: session.comparison, generation: session.generation, fileId, open };
     else { close("Viewer request denied."); return; }
     timer = window.setTimeout(() => close("Backend unavailable. Start a new Between invocation."), 6000);
     port.postMessage(pending);
@@ -53,10 +55,20 @@ export function createViewerChannel(events: ViewerEvents) {
   }
 
   function selectFile(fileId: string) {
+    readDetail(fileId, false);
+  }
+
+  /** Load the content of the selected file, if it is closed and small enough. */
+  function loadSelected() {
+    if (selected && detail?.fileId === selected && detail.detail.kind === "closed" && detail.detail.openable) readDetail(selected, true);
+  }
+
+  function readDetail(fileId: string, open: boolean) {
     if (state !== "connected" || pending || !session || !comparison || !comparison.files.some(file => file.id === fileId)) return;
     selected = fileId;
+    detail = undefined;
     events.loading(session, comparison, selected);
-    request("diff:detail", fileId);
+    request("diff:detail", fileId, open);
   }
 
   function onReply(event: MessageEvent) {
@@ -93,11 +105,13 @@ export function createViewerChannel(events: ViewerEvents) {
         request("diff:manifest");
         return;
       }
-      const next = comparison.files.find(file => file.id === selected) ?? comparison.files[0];
+      const next = comparison.files.find(file => file.id === selected) ??
+        comparison.files.find(file => file.closed === null) ?? comparison.files[0];
       if (next) selectFile(next.id);
       else { selected = undefined; events.ready(session, comparison); }
     } else if (operation.op === "diff:detail" && session && comparison && selected === operation.fileId) {
-      events.ready(session, comparison, selected, data.result as DetailReply);
+      detail = data.result as DetailReply;
+      events.ready(session, comparison, selected, detail);
     } else close("Viewer response invalid.");
   }
 
@@ -125,5 +139,5 @@ export function createViewerChannel(events: ViewerEvents) {
     if (event.source === parent) close("Viewer initialization denied.");
   });
   window.addEventListener("pagehide", () => close("Viewer closed."));
-  return { readComparison, selectFile };
+  return { readComparison, selectFile, loadSelected };
 }

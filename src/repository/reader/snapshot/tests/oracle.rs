@@ -6,7 +6,7 @@
 //! with the standard library and a fixed model of the generated ignore rules.
 use super::*;
 use crate::{
-    diff::{DiffError, DiffManifest, FileDetail},
+    diff::{ClosedReason, DiffError, DiffManifest, FileChangeKind, FileDetail},
     repository::CapturedContent,
 };
 use std::{
@@ -33,14 +33,25 @@ impl Random {
     }
 }
 
+const LARGE: usize = 512 * 1024;
+
 type Kind_ = CapturedEntryKind;
 /// Path to kind and bytes. The bytes of a gitlink are its commit ID.
 type Files = BTreeMap<Vec<u8>, (Kind_, Vec<u8>)>;
 
 // Names whose raw order differs from Git's directory order, and names that the
 // fixed ignore rules match.
-const NAMES: [&[u8]; 9] = [
-    b"a", b"a.c", b"a-b", b"a0", b"b", b"dir", b"skip", b"x.ign", b"z",
+const NAMES: [&[u8]; 10] = [
+    b"Cargo.lock",
+    b"a",
+    b"a.c",
+    b"a-b",
+    b"a0",
+    b"b",
+    b"dir",
+    b"skip",
+    b"x.ign",
+    b"z",
 ];
 const RULES: &[u8] = b"*.ign\nskip/\n";
 
@@ -51,6 +62,12 @@ fn random_path(random: &mut Random) -> Vec<u8> {
 }
 
 fn random_bytes(random: &mut Random) -> Vec<u8> {
+    // Rare, because every one is hashed and compared several times.
+    if random.chance(6) {
+        let mut text = b"x\n".to_vec();
+        text.resize(LARGE + random.below(2), b'x');
+        return text;
+    }
     match random.below(8) {
         0 => Vec::new(),
         1 => b"binary\0\xff".to_vec(),
@@ -414,14 +431,17 @@ fn render(detail: FileDetail<'_>) -> String {
 
 type Sides = (Vec<CapturedEntry>, Vec<CapturedEntry>);
 
-/// The manifests must be equal, and every detail equal or explicitly missing.
-/// Returns the number of changes, and of details that were not captured.
-fn assert_equal(
-    base: &[CapturedEntry],
-    target: &[CapturedEntry],
-    complete: &Sides,
-    limit: usize,
-) -> (usize, usize) {
+/// Whether only a closed lockfile would need the content of this entry.
+fn is_lockfile(entry: &CapturedEntry) -> bool {
+    matches!(entry.kind(), Kind_::Regular | Kind_::Executable)
+        && entry.path().rsplit(|&byte| byte == b'/').next() == Some(b"Cargo.lock")
+}
+
+/// The manifests must be equal, and every detail equal or closed. Opening a
+/// closed file must then give the same detail as the complete capture. Returns
+/// the number of changes and how often each reason closed one.
+fn assert_equal(owner: &SnapshotOwner, complete: &Sides, limit: usize) -> Counts {
+    let (base, target) = (owner.current().base(), owner.current().target());
     let cancelled = AtomicBool::new(false);
     let actual = DiffManifest::from_entries(1, base, target, &cancelled).unwrap();
     let expected = DiffManifest::from_entries(1, &complete.0, &complete.1, &cancelled).unwrap();
@@ -453,7 +473,7 @@ fn assert_equal(
     let mut total = 0;
     for (_, entry) in &entries {
         if let CapturedContent::Bytes(bytes) = entry.content() {
-            if kept.contains(&entry.id()) {
+            if kept.contains(&entry.id()) || is_lockfile(entry) || bytes.len() > LARGE {
                 continue;
             }
             total += bytes.len();
@@ -476,19 +496,53 @@ fn assert_equal(
             CapturedContent::NotCaptured
         };
         assert!(entry.content() == content, "captured content differs");
+        let size = expected.bytes().map(|bytes| bytes.len() as u64);
+        assert_eq!(entry.size(), size, "recorded size");
     }
 
-    let mut missing = 0;
-    for n in 0..expected.changes().len() {
-        let complete = render(expected.detail(n, &cancelled).unwrap());
-        match actual.detail(n, &cancelled) {
-            Ok(detail) => assert_eq!(render(detail), complete, "detail {n}"),
-            Err(DiffError::NotCaptured) => missing += 1,
-            Err(error) => panic!("detail {n}: {error}"),
+    let mut counts = [expected.changes().len(), 0, 0, 0];
+    for (n, change) in actual.changes().iter().enumerate() {
+        let full = &expected.changes()[n];
+        let sides: Vec<_> = [full.base(), full.target()].into_iter().flatten().collect();
+        let needs_content = full.kind() != FileChangeKind::TypeChanged
+            && full.content_changed()
+            && sides[0].kind() != Kind_::Gitlink;
+        let bytes = |entry: &CapturedEntry| entry.bytes().map_or(0, <[u8]>::len);
+        let reason = if !needs_content {
+            None
+        } else if sides.iter().any(|entry| is_lockfile(entry)) {
+            Some(ClosedReason::Lockfile)
+        } else if sides.iter().any(|entry| bytes(entry) > LARGE) {
+            Some(ClosedReason::Large)
+        } else if sides.iter().any(|entry| !kept.contains(&entry.id())) {
+            Some(ClosedReason::Deferred)
+        } else {
+            None
+        };
+        assert_eq!(change.closed(), reason, "reason {n}");
+        let complete = expected.detail(n, &cancelled).map(render);
+        match reason {
+            None => match actual.detail(n, &cancelled).map(render) {
+                // An exact rename of a symlink shows its target.
+                Err(DiffError::NotCaptured) => assert!(sides[0].kind() == Kind_::Symlink),
+                detail => assert_eq!(detail, complete, "detail {n}"),
+            },
+            Some(reason) => {
+                counts[1 + reason as usize] += 1;
+                assert!(change.openable());
+                let [base, target] = owner.load(change, &cancelled).unwrap();
+                let opened = change.with_content(base.as_ref(), target.as_ref());
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let detail = opened.detail_by(deadline, &cancelled).map(render);
+                assert_eq!(detail, complete, "opened {n}");
+            }
         }
     }
-    (expected.changes().len(), missing)
+    counts
 }
+
+/// Changes, then lockfiles, large and deferred files.
+type Counts = [usize; 4];
 
 struct World {
     repo: Repo,
@@ -563,15 +617,14 @@ impl World {
         }
     }
 
-    fn compare(&self, owner: &SnapshotOwner, limit: usize) -> (usize, usize) {
+    fn compare(&self, owner: &SnapshotOwner, limit: usize) -> Counts {
         let comparison = owner.current().comparison();
         let reader = self.repo.open().unwrap();
         let complete = (
             self.complete(&reader, comparison.effective_base),
             self.complete(&reader, comparison.target),
         );
-        let snapshot = owner.current();
-        assert_equal(snapshot.base(), snapshot.target(), &complete, limit)
+        assert_equal(owner, &complete, limit)
     }
 
     /// Damage every object that a comparison must not need, then repeat it.
@@ -604,12 +657,11 @@ impl World {
         for (bytes, path) in unread {
             fs::write(path, bytes).unwrap();
         }
-        let snapshot = owner.current();
-        assert_equal(snapshot.base(), snapshot.target(), &complete, usize::MAX);
+        assert_equal(&owner, &complete, usize::MAX);
     }
 }
 
-fn check(seed: u64) -> (usize, usize) {
+fn check(seed: u64) -> Counts {
     const FULL: usize = 64 * 1024 * 1024;
     let mut random = Random(seed);
     let mut world = World::new(&mut random);
@@ -617,10 +669,11 @@ fn check(seed: u64) -> (usize, usize) {
     let [first, second] = world.commits.map(|endpoint| endpoint.commit.to_string());
     let (first, second) = (first.as_bytes(), second.as_bytes());
     let endpoints: [&[u8]; 4] = [first, second, b"INDEX", b"WORK"];
-    let mut counts = (0, 0);
-    let mut add = |(changes, missing)| {
-        counts.0 += changes;
-        counts.1 += missing;
+    let mut counts = Counts::default();
+    let mut add = |more: Counts| {
+        for (count, more) in counts.iter_mut().zip(more) {
+            *count += more;
+        }
     };
     let mut owners = Vec::new();
     for base in endpoints {
@@ -683,7 +736,7 @@ fn captures_equal_a_complete_capture() {
         None => 0..number("BETWEEN_ORACLE_SEEDS").unwrap_or(24),
     };
     let next = std::sync::atomic::AtomicU64::new(seeds.start);
-    let totals = std::sync::Mutex::new((0, 0));
+    let totals = std::sync::Mutex::new(Counts::default());
     let many = seeds.end - seeds.start >= 24;
     std::thread::scope(|scope| {
         for _ in 0..4 {
@@ -695,10 +748,11 @@ fn captures_equal_a_complete_capture() {
                     }
                     let run = std::panic::AssertUnwindSafe(|| check(seed));
                     match std::panic::catch_unwind(run) {
-                        Ok((changes, missing)) => {
+                        Ok(counts) => {
                             let mut totals = totals.lock().unwrap();
-                            totals.0 += changes;
-                            totals.1 += missing;
+                            for (total, count) in totals.iter_mut().zip(counts) {
+                                *total += count;
+                            }
                         }
                         Err(panic) => {
                             eprintln!("oracle failed: rerun with BETWEEN_ORACLE_SEED={seed}");
@@ -709,8 +763,8 @@ fn captures_equal_a_complete_capture() {
             });
         }
     });
-    let (changes, missing) = totals.into_inner().unwrap();
-    println!("{changes} changes compared, {missing} without captured content");
-    // The generator must keep exercising both outcomes.
-    assert!(!many || (changes > 1000 && missing > 100));
+    let [changes, closed @ ..] = totals.into_inner().unwrap();
+    println!("{changes} changes compared, closed for each reason: {closed:?}");
+    // The generator must keep exercising every outcome.
+    assert!(!many || (changes > 1000 && closed.iter().all(|&count| count > 30)));
 }

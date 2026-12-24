@@ -109,7 +109,7 @@ import { exact, validRequest, validReply, createListAssembly, limits } from "./c
       }
     }
     const file = request.op === "diff:detail" && list?.comparison()?.files.find(file => file.id === request.fileId);
-    if (request.op === "diff:detail" && !file) {
+    if (request.op === "diff:detail" && (!file || (request.open && file.closed === null))) {
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
     }

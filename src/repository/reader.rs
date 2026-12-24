@@ -126,18 +126,19 @@ impl GitObject {
 }
 
 /// The outcome of looking up one object. Being too large is a result rather than
-/// an error, so that no failure can be mistaken for it. The kind comes from the
-/// object's header; its content was not read or verified.
+/// an error, so that no failure can be mistaken for it. The kind and size come
+/// from the object's header; its content was not read or verified. The size can
+/// be small when the object needs a delta base above `OBJECT_LIMIT`.
 enum Located {
     Object(GitObject),
-    TooLarge(Kind),
+    TooLarge { kind: Kind, size: u64 },
 }
 
 impl Located {
     fn into_object(self) -> Result<GitObject, ReaderError> {
         match self {
             Self::Object(object) => Ok(object),
-            Self::TooLarge(_) => Err(ReaderError::ObjectTooLarge),
+            Self::TooLarge { .. } => Err(ReaderError::ObjectTooLarge),
         }
     }
 }
@@ -224,20 +225,24 @@ impl RepositoryReader {
         cancelled: &AtomicBool,
         budget: &mut ReadBudget,
     ) -> Result<GitObject, ReaderError> {
-        self.locate(id, cancelled, budget)?.into_object()
+        self.locate(id, OBJECT_LIMIT, cancelled, budget)?
+            .into_object()
     }
 
+    /// Look up one object, and read its content only up to `limit` bytes. With a
+    /// limit of 0 this learns the kind and size without inflating any content.
     fn locate(
         &self,
         id: ObjectId,
+        limit: usize,
         cancelled: &AtomicBool,
         budget: &mut ReadBudget,
     ) -> Result<Located, ReaderError> {
         budget.check(cancelled)?;
         ReadBudget::charge(&mut budget.lookups, 1)?;
-        match self.locate_loose(id, cancelled, budget) {
+        match self.locate_loose(id, limit, cancelled, budget) {
             Err(ReaderError::MissingOrPackedObject) => {
-                pack::read(&self.objects, id, cancelled, budget)
+                pack::read(&self.objects, id, limit, cancelled, budget)
             }
             result => result,
         }
@@ -249,13 +254,14 @@ impl RepositoryReader {
         id: ObjectId,
         cancelled: &AtomicBool,
     ) -> Result<LooseObject, ReaderError> {
-        self.locate_loose(id, cancelled, &mut ReadBudget::unlimited())?
+        self.locate_loose(id, OBJECT_LIMIT, cancelled, &mut ReadBudget::unlimited())?
             .into_object()
     }
 
     fn locate_loose(
         &self,
         id: ObjectId,
+        limit: usize,
         cancelled: &AtomicBool,
         budget: &mut ReadBudget,
     ) -> Result<Located, ReaderError> {
@@ -280,16 +286,22 @@ impl RepositoryReader {
         }
         let prefix = file.prefix(LOOSE_PREFIX)?;
         let (kind, size, offset) = loose_header(&prefix)?;
-        if size > OBJECT_LIMIT || stored > OBJECT_LIMIT {
+        if size > limit || stored > OBJECT_LIMIT {
             // An incompressible object is stored slightly larger than its content.
             // Anything beyond that is not an honest encoding of the declared size.
-            if size <= OBJECT_LIMIT && stored > size + size / 1024 + 2 * HEADER_LIMIT {
+            if size <= OBJECT_LIMIT
+                && stored > OBJECT_LIMIT
+                && stored > size + size / 1024 + 2 * HEADER_LIMIT
+            {
                 return Err(ReaderError::LimitExceeded);
             }
             ReadBudget::charge(&mut budget.files, prefix.len())?;
             file.verify()?;
             budget.check(cancelled)?;
-            return Ok(Located::TooLarge(kind));
+            return Ok(Located::TooLarge {
+                kind,
+                size: size as u64,
+            });
         }
         let compressed = file.read(OBJECT_LIMIT.min(budget.files))?;
         ReadBudget::charge(&mut budget.files, compressed.len())?;
@@ -532,6 +544,15 @@ impl ReadBudget {
             packs: Default::default(),
         }
     }
+    /// Both sides of one file that is loaded on request. The deadline leaves time
+    /// to compute and deliver the diff before the viewer gives up.
+    fn load() -> Self {
+        Self {
+            lookups: 2,
+            deadline: Some(capture_time() + Duration::from_secs(3)),
+            ..Self::comparison()
+        }
+    }
     fn check(&self, cancelled: &AtomicBool) -> Result<(), ReaderError> {
         check_capture(self.deadline, cancelled)
     }
@@ -581,8 +602,8 @@ mod work;
 pub use index::{IndexComparisonEndpoint, IndexComparisonSnapshot};
 pub use revision::{CommittedComparison, CommittedEndpoint, ComparisonMode};
 pub use snapshot::{
-    ComparisonSnapshot, SnapshotComparison, SnapshotEndpoint, SnapshotError, SnapshotOwner,
-    SnapshotSide,
+    ComparisonSnapshot, LoadError, SnapshotComparison, SnapshotEndpoint, SnapshotError,
+    SnapshotOwner, SnapshotSide,
 };
 pub use tree::CommittedSnapshot;
 pub(crate) use tree::valid_snapshot_path;
@@ -594,5 +615,5 @@ mod tests;
 #[cfg(test)]
 pub(crate) mod session_fixtures {
     pub(crate) use super::index::tests::index;
-    pub(crate) use super::tests::{Repo, commit, with_capture_clock, write_ref};
+    pub(crate) use super::tests::{Repo, commit, with_capture_clock, with_interrupt, write_ref};
 }

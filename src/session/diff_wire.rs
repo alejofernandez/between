@@ -1,6 +1,6 @@
 //! Bounded wire conversion of a computed manifest or a single selected detail.
 use crate::diff::{
-    DiffError, DiffManifest, FileChange, FileChangeKind, FileDetail, Hunk, LineKind,
+    ClosedReason, DiffError, DiffManifest, FileChange, FileChangeKind, FileDetail, Hunk, LineKind,
     MAX_LISTED_FILES as MAX_FILES,
 };
 use crate::repository::{CapturedEntry, CapturedEntryKind};
@@ -11,8 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 3;
-const MAX_REQUEST_ID: u64 = 9_007_199_254_740_991;
+pub(super) const VERSION: u32 = 4;
+/// The largest integer that the viewer can represent exactly.
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const MAX_REQUEST_ID: u64 = MAX_SAFE_INTEGER;
 
 pub(super) fn valid_request_id(id: u64) -> bool {
     (1..=MAX_REQUEST_ID).contains(&id)
@@ -52,10 +54,19 @@ const MAX_ROWS: usize = 2048;
 const MAX_FIELD: usize = 4096;
 const MAX_RESPONSE: usize = 256 * 1024;
 const MAX_LINE: usize = 32768;
+/// The host and the connection both give up after five seconds, so a limit
+/// reached here can still be reported.
+const DEADLINE: Duration = Duration::from_millis(4500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ConversionError {
     Limit,
+    /// A working file no longer matches the snapshot.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Changed,
+    /// A Git object could not be read and verified.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Unreadable,
     Cancelled,
     Invalid,
     Selection,
@@ -84,7 +95,7 @@ impl<'a> Budget<'a> {
     pub(super) fn new(cancelled: &'a AtomicBool) -> Self {
         Self {
             cancelled,
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: Instant::now() + DEADLINE,
             text: MAX_RESPONSE,
         }
     }
@@ -130,6 +141,7 @@ struct File {
     new_path: Option<String>,
     old_mode: Option<&'static str>,
     new_mode: Option<&'static str>,
+    closed: Option<&'static str>,
 }
 
 fn mode(entry: &CapturedEntry) -> &'static str {
@@ -138,6 +150,14 @@ fn mode(entry: &CapturedEntry) -> &'static str {
         CapturedEntryKind::Executable => "100755",
         CapturedEntryKind::Symlink => "120000",
         CapturedEntryKind::Gitlink => "160000",
+    }
+}
+
+fn closed_reason(reason: ClosedReason) -> &'static str {
+    match reason {
+        ClosedReason::Lockfile => "lockfile",
+        ClosedReason::Large => "large",
+        ClosedReason::Deferred => "deferred",
     }
 }
 
@@ -164,6 +184,7 @@ fn file(
         new_path: new.map(|entry| budget.path(entry.path())).transpose()?,
         old_mode: old.map(mode),
         new_mode: new.map(mode),
+        closed: change.closed().map(closed_reason),
     })
 }
 
@@ -186,9 +207,20 @@ enum Detail<'a> {
     Text {
         hunks: Vec<WireHunk<'a>>,
     },
-    Binary,
+    Binary {
+        old: Option<Content>,
+        new: Option<Content>,
+    },
     Metadata,
-    Unavailable,
+    Closed {
+        reason: &'static str,
+        old: Option<Content>,
+        new: Option<Content>,
+        openable: bool,
+    },
+    Unavailable {
+        reason: &'static str,
+    },
     Symlink {
         old: Option<String>,
         new: Option<String>,
@@ -197,6 +229,31 @@ enum Detail<'a> {
         old: Option<String>,
         new: Option<String>,
     },
+}
+
+/// The recorded size and object ID of one side.
+#[derive(Serialize)]
+struct Content {
+    size: u64,
+    oid: String,
+}
+
+fn contents(change: &FileChange<'_>) -> Result<[Option<Content>; 2], ConversionError> {
+    let content = |entry: &CapturedEntry| {
+        Ok::<_, ConversionError>(Content {
+            // A malformed object can declare any size. The file must stay
+            // listed, so report the largest value that the viewer accepts.
+            size: entry
+                .size()
+                .ok_or(ConversionError::Invalid)?
+                .min(MAX_SAFE_INTEGER),
+            oid: entry.id().to_string(),
+        })
+    };
+    Ok([
+        change.base().map(content).transpose()?,
+        change.target().map(content).transpose()?,
+    ])
 }
 
 #[derive(Serialize)]
@@ -274,13 +331,17 @@ fn text_hunks<'a>(
 }
 
 fn detail<'a>(
+    change: &FileChange<'_>,
     value: FileDetail<'a>,
     budget: &mut Budget<'_>,
 ) -> Result<Detail<'a>, ConversionError> {
     budget.check()?;
     Ok(match value {
         FileDetail::MetadataOnly | FileDetail::TypeChanged => Detail::Metadata,
-        FileDetail::Binary { .. } => Detail::Binary,
+        FileDetail::Binary { .. } => {
+            let [old, new] = contents(change)?;
+            Detail::Binary { old, new }
+        }
         FileDetail::Symlink { base, target } => Detail::Symlink {
             old: base.map(|bytes| budget.hex(bytes)).transpose()?,
             new: target.map(|bytes| budget.hex(bytes)).transpose()?,
@@ -449,66 +510,97 @@ pub(super) fn manifest_reply(
     encode(request_id, result, budget)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DetailResult<'a> {
+    id: &'a str,
+    generation: u64,
+    file_id: &'a str,
+    detail: Detail<'a>,
+}
+
+/// Both sides of one change, holding their content.
+pub(super) type LoadedSides = [Option<CapturedEntry>; 2];
+
 pub(super) struct DetailReply {
     pub(super) bytes: Vec<u8>,
     pub(super) unavailable: bool,
 }
 
-/// Resolve a selection only within a comparison that can be listed. A selected
-/// file may independently exceed the detail budget.
+/// Resolve a selection only within a comparison that can be listed. A closed
+/// file is described unless `open` is set, and only then may `load` read what
+/// the snapshot omitted. A selected file may independently exceed its budget.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn detail_reply(
     request_id: u64,
     comparison_id: &str,
     value: &DiffManifest<'_>,
     file_id: &str,
+    open: bool,
+    load: impl FnOnce(&FileChange<'_>) -> Result<LoadedSides, ConversionError>,
     budget: &mut Budget<'_>,
 ) -> Result<DetailReply, ConversionError> {
-    let index = selection(file_id).ok_or(ConversionError::Selection)?;
-    if !listable(value.changes()) || index >= value.changes().len() {
+    let change = selection(file_id)
+        .filter(|_| listable(value.changes()))
+        .and_then(|index| value.changes().get(index))
+        .ok_or(ConversionError::Selection)?;
+    let closed = change.closed();
+    if open && (closed.is_none() || !change.openable()) {
         return Err(ConversionError::Selection);
     }
     if !valid_request_id(request_id) {
         return Err(ConversionError::Invalid);
     }
 
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Result<'a> {
-        id: &'a str,
-        generation: u64,
-        file_id: &'a str,
-        detail: Detail<'a>,
-    }
-    let result = |detail| Result {
-        id: comparison_id,
-        generation: value.generation(),
-        file_id,
-        detail,
+    let reply = |detail: Detail<'_>, budget: &Budget<'_>| {
+        let result = DetailResult {
+            id: comparison_id,
+            generation: value.generation(),
+            file_id,
+            detail,
+        };
+        encode(request_id, result, budget)
     };
-    let encoded = value
-        .detail(index, budget.cancelled)
-        .map_err(ConversionError::from)
-        .and_then(|value| detail(value, budget))
-        .and_then(|detail| encode(request_id, result(detail), budget));
-    match encoded {
-        Ok(bytes) => Ok(DetailReply {
-            bytes,
-            unavailable: false,
+    let compute = |change: &FileChange<'_>, budget: &mut Budget<'_>| {
+        let value = change.detail_by(budget.deadline, budget.cancelled)?;
+        reply(detail(change, value, budget)?, budget)
+    };
+    let encoded = match closed {
+        None => compute(change, budget),
+        Some(_) if open => load(change).and_then(|[base, target]| {
+            compute(&change.with_content(base.as_ref(), target.as_ref()), budget)
         }),
-        Err(ConversionError::Limit) => {
-            // No partial rows or metadata survive an exhausted detail budget.
-            let bytes = encode(
-                request_id,
-                result(Detail::Unavailable),
-                &Budget::new(budget.cancelled),
-            )?;
-            Ok(DetailReply {
+        Some(reason) => contents(change).and_then(|[old, new]| {
+            let detail = Detail::Closed {
+                reason: closed_reason(reason),
+                old,
+                new,
+                openable: change.openable(),
+            };
+            reply(detail, budget)
+        }),
+    };
+    let reason = match encoded {
+        Ok(bytes) => {
+            return Ok(DetailReply {
                 bytes,
-                unavailable: true,
-            })
+                unavailable: false,
+            });
         }
-        Err(error) => Err(error),
-    }
+        Err(ConversionError::Limit) => "limit",
+        Err(ConversionError::Changed) => "changed",
+        Err(ConversionError::Unreadable) => "unreadable",
+        Err(error) => return Err(error),
+    };
+    // No partial rows or metadata survive a failed or exhausted detail.
+    let bytes = reply(
+        Detail::Unavailable { reason },
+        &Budget::new(budget.cancelled),
+    )?;
+    Ok(DetailReply {
+        bytes,
+        unavailable: true,
+    })
 }
 
 #[cfg(test)]
@@ -582,7 +674,9 @@ mod tests {
 
     fn selected(value: &DiffManifest<'_>, file: &str) -> Result<DetailReply, ConversionError> {
         let cancelled = AtomicBool::new(false);
-        detail_reply(1, CMP, value, file, &mut Budget::new(&cancelled))
+        let load = |_: &FileChange<'_>| panic!("not opened");
+        let mut budget = Budget::new(&cancelled);
+        detail_reply(1, CMP, value, file, false, load, &mut budget)
     }
 
     fn decoded(bytes: &[u8]) -> serde_json::Value {
@@ -626,7 +720,7 @@ mod tests {
                 assert_eq!(sizes.iter().sum::<usize>(), count);
                 // Short paths fill far more than 64 entries in one page.
                 if count == 2000 {
-                    assert!(sizes.len() > 1 && sizes[0] > 1000, "{sizes:?}");
+                    assert!(sizes.len() > 1 && sizes[0] > 900, "{sizes:?}");
                 } else {
                     assert_eq!(sizes, [count]);
                 }
@@ -779,6 +873,24 @@ mod tests {
         });
     }
 
+    // SR-31: a malformed object can declare any size and must stay listed. The
+    // viewer accepts only integers that it can represent.
+    #[test]
+    fn declared_sizes_are_bounded_on_the_wire() {
+        let (base, mut target) = modified(&[1]);
+        target[0] =
+            CapturedEntry::synthetic(target[0].path(), target[0].id(), target[0].kind(), None);
+        target[0].set_size(u64::MAX);
+        with_manifest((base, target), |manifest| {
+            let reply = selected(manifest, "f1").unwrap();
+            assert!(!reply.unavailable);
+            let detail = &decoded(&reply.bytes)["detail"];
+            assert_eq!(detail["kind"], "closed");
+            assert_eq!(detail["openable"], false);
+            assert_eq!(detail["new"]["size"], MAX_SAFE_INTEGER);
+        });
+    }
+
     #[test]
     fn detail_needs_a_valid_request_id() {
         with_manifest(modified(&[8]), |manifest| {
@@ -786,7 +898,15 @@ mod tests {
             for id in [0, MAX_REQUEST_ID + 1] {
                 let mut budget = Budget::new(&cancelled);
                 assert!(matches!(
-                    detail_reply(id, CMP, manifest, "f1", &mut budget),
+                    detail_reply(
+                        id,
+                        CMP,
+                        manifest,
+                        "f1",
+                        false,
+                        |_| panic!("not opened"),
+                        &mut budget
+                    ),
                     Err(ConversionError::Invalid)
                 ));
             }

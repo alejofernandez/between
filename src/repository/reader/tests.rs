@@ -497,11 +497,16 @@ fn comparison_budget_has_shared_deadline_and_cancellation_precedence() {
 // deadline at a chosen checkpoint, independently of other test threads.
 thread_local! {
     static CLOCK: std::cell::Cell<Option<(Instant, usize, usize)>> = const { std::cell::Cell::new(None) };
+    static INTERRUPT: Interrupt = const { std::cell::RefCell::new(None) };
 }
+type Interrupt = std::cell::RefCell<Option<(usize, Box<dyn FnOnce()>)>>;
 
 pub(super) fn clock_time() -> Option<Instant> {
     let (start, reads, expires_at) = CLOCK.get()?;
     CLOCK.set(Some((start, reads + 1, expires_at)));
+    if let Some((_, act)) = INTERRUPT.with_borrow_mut(|next| next.take_if(|(at, _)| *at == reads)) {
+        act();
+    }
     Some(if reads < expires_at {
         start
     } else {
@@ -521,6 +526,18 @@ pub(crate) fn with_capture_clock<T>(expires_at: usize, run: impl FnOnce() -> T) 
     let _reset = Reset;
     let result = run();
     (result, CLOCK.get().unwrap().1)
+}
+
+/// Act at a chosen checkpoint of `run`, as another process or thread could.
+pub(crate) fn with_interrupt<T>(
+    at: usize,
+    act: impl FnOnce() + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    INTERRUPT.set(Some((at, Box::new(act))));
+    let (result, _) = with_capture_clock(usize::MAX, run);
+    assert!(INTERRUPT.take().is_none(), "the checkpoint was not reached");
+    result
 }
 
 // SR-31, SR-32, T-11: expiration must apply both during individual
@@ -607,20 +624,43 @@ fn oversized_loose_objects_are_recognised_from_their_header() {
     budget.files = config + LOOSE_PREFIX;
     budget.work = 0;
     assert!(matches!(
-        reader.locate(large, &cancelled, &mut budget),
-        Ok(Located::TooLarge(Kind::Blob))
+        reader.locate(large, OBJECT_LIMIT, &cancelled, &mut budget),
+        Ok(Located::TooLarge {
+            kind: Kind::Blob,
+            ..
+        })
     ));
     assert_eq!(budget.files, 0);
     let mut budget = ReadBudget::comparison();
     budget.files = config + LOOSE_PREFIX - 1;
     assert!(matches!(
-        reader.locate(large, &cancelled, &mut budget),
+        reader.locate(large, OBJECT_LIMIT, &cancelled, &mut budget),
         Err(ReaderError::LimitExceeded)
+    ));
+    // A lower limit has the same effect, exactly above it.
+    let ten = repo.write_object(Kind::Blob, b"ten bytes.");
+    for limit in [0, 9] {
+        let mut budget = ReadBudget::comparison();
+        budget.work = 0;
+        assert!(matches!(
+            reader.locate(ten, limit, &cancelled, &mut budget),
+            Ok(Located::TooLarge {
+                kind: Kind::Blob,
+                size: 10
+            })
+        ));
+    }
+    assert!(matches!(
+        reader.locate(ten, 10, &cancelled, &mut ReadBudget::comparison()),
+        Ok(Located::Object(_))
     ));
     let tag = repo.write_object(Kind::Tag, &vec![b'x'; OBJECT_LIMIT + 1]);
     assert!(matches!(
-        reader.locate(tag, &cancelled, &mut ReadBudget::comparison()),
-        Ok(Located::TooLarge(Kind::Tag))
+        reader.locate(tag, OBJECT_LIMIT, &cancelled, &mut ReadBudget::comparison()),
+        Ok(Located::TooLarge {
+            kind: Kind::Tag,
+            ..
+        })
     ));
 
     // An object at the limit that does not compress is stored above it.
@@ -651,7 +691,7 @@ fn oversized_loose_objects_are_recognised_from_their_header() {
     let mut budget = ReadBudget::comparison();
     budget.work = 512;
     assert!(matches!(
-        reader.locate(id, &cancelled, &mut budget),
+        reader.locate(id, OBJECT_LIMIT, &cancelled, &mut budget),
         Err(ReaderError::InvalidObject)
     ));
     // An exhausted work budget is not an oversized object.
@@ -659,7 +699,7 @@ fn oversized_loose_objects_are_recognised_from_their_header() {
     let mut budget = ReadBudget::comparison();
     budget.work = 5;
     assert!(matches!(
-        reader.locate(small, &cancelled, &mut budget),
+        reader.locate(small, OBJECT_LIMIT, &cancelled, &mut budget),
         Err(ReaderError::LimitExceeded)
     ));
 }

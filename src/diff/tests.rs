@@ -424,3 +424,185 @@ fn symlink_detail_counts_both_referenced_targets() {
     );
     assert_eq!(budget.remaining.output_bytes, 0);
 }
+
+fn listed(path: &[u8], id: u8, kind: CapturedEntryKind, size: u64) -> CapturedEntry {
+    let id = ObjectId::from_bytes_or_panic(&[id; 20]);
+    let mut entry = CapturedEntry::synthetic(path, id, kind, None);
+    entry.set_size(size);
+    entry
+}
+
+/// The only change between two sides: its kind, reason and whether it can open.
+fn only_change(
+    base: Option<CapturedEntry>,
+    target: Option<CapturedEntry>,
+) -> (FileChangeKind, Option<ClosedReason>, bool) {
+    let (base, target): (Vec<_>, Vec<_>) =
+        (base.into_iter().collect(), target.into_iter().collect());
+    let cancelled = AtomicBool::new(false);
+    let manifest = DiffManifest::from_entries(1, &base, &target, &cancelled).unwrap();
+    assert_eq!(manifest.changes().len(), 1);
+    let change = &manifest.changes()[0];
+    (change.kind(), change.closed(), change.openable())
+}
+
+// ADR 0022, T-14: only these exact names close a file.
+#[test]
+fn lockfiles_are_closed_by_their_exact_base_name() {
+    use CapturedEntryKind::*;
+    const NAMES: [&str; 25] = [
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lock",
+        "bun.lockb",
+        "deno.lock",
+        "Cargo.lock",
+        "Gemfile.lock",
+        "poetry.lock",
+        "Pipfile.lock",
+        "uv.lock",
+        "pdm.lock",
+        "pixi.lock",
+        "composer.lock",
+        "go.sum",
+        "mix.lock",
+        "pubspec.lock",
+        "Podfile.lock",
+        "Package.resolved",
+        "flake.lock",
+        "packages.lock.json",
+        "gradle.lockfile",
+        ".terraform.lock.hcl",
+        "MODULE.bazel.lock",
+    ];
+    let reason = |path: &str, kind| {
+        let file = |id| Some(listed(path.as_bytes(), id, kind, 1));
+        let (_, modified, _) = only_change(file(1), file(2));
+        assert_eq!(only_change(None, file(2)).1, modified, "added {path}");
+        assert_eq!(only_change(file(1), None).1, modified, "deleted {path}");
+        modified
+    };
+    for name in NAMES {
+        for path in [name.to_owned(), format!("a/b/{name}")] {
+            for kind in [Regular, Executable] {
+                assert_eq!(reason(&path, kind), Some(ClosedReason::Lockfile), "{path}");
+            }
+            for kind in [Symlink, Gitlink] {
+                assert_eq!(reason(&path, kind), None, "{path}");
+            }
+        }
+        let swapped: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
+            .collect();
+        for path in [
+            swapped,
+            format!("{name}.txt"),
+            format!("x{name}"),
+            format!("{name} "),
+            format!("{name}/file"),
+            name[1..].to_owned(),
+        ] {
+            assert_eq!(reason(&path, Regular), None, "{path}");
+        }
+    }
+    let raw = listed(b"yarn\xff.lock", 1, Regular, 1);
+    assert_eq!(only_change(None, Some(raw)).1, None);
+}
+
+// Exact boundaries, and the first reason that applies.
+#[test]
+fn large_and_deferred_files_are_closed_in_order_of_precedence() {
+    use CapturedEntryKind::*;
+    let limit = 512 * 1024;
+    let file = |id, size| Some(listed(b"file", id, Regular, size));
+    let closed = |base, target| only_change(base, target).1;
+    assert_eq!(closed(file(1, limit), file(2, limit)), None);
+    for (old, new) in [(limit + 1, 1), (1, limit + 1)] {
+        assert_eq!(
+            closed(file(1, old), file(2, new)),
+            Some(ClosedReason::Large)
+        );
+    }
+    assert_eq!(closed(None, file(2, limit + 1)), Some(ClosedReason::Large));
+    assert_eq!(closed(file(1, limit + 1), None), Some(ClosedReason::Large));
+    let link = Some(listed(b"file", 1, Symlink, limit + 1));
+    assert_eq!(closed(None, link), Some(ClosedReason::Large));
+
+    let deferred = |path: &[u8], id, size| {
+        let mut entry = listed(path, id, Regular, size);
+        entry.defer();
+        Some(entry)
+    };
+    let reason = Some(ClosedReason::Deferred);
+    assert_eq!(closed(file(1, 1), deferred(b"file", 2, 1)), reason);
+    assert_eq!(closed(deferred(b"file", 1, 1), file(2, 1)), reason);
+    let large = closed(deferred(b"file", 1, 1), file(2, limit + 1));
+    assert_eq!(large, Some(ClosedReason::Large));
+    let lockfile = closed(None, deferred(b"go.sum", 1, limit + 1));
+    assert_eq!(lockfile, Some(ClosedReason::Lockfile));
+
+    let openable = |old, new| only_change(file(1, old), file(2, new)).2;
+    let limit = 4 * 1024 * 1024;
+    assert!(openable(limit, limit));
+    assert!(!openable(limit + 1, 1) && !openable(1, limit + 1));
+}
+
+// A result that needs no content is never closed.
+#[test]
+fn changes_without_content_are_never_closed() {
+    use CapturedEntryKind::*;
+    let huge = 64 * 1024 * 1024;
+    let file = |path: &[u8], id, kind| {
+        let mut entry = listed(path, id, kind, huge);
+        entry.defer();
+        Some(entry)
+    };
+    for (base, target, kind) in [
+        (
+            file(b"yarn.lock", 1, Regular),
+            file(b"yarn.lock", 1, Executable),
+            FileChangeKind::Modified,
+        ),
+        (
+            file(b"yarn.lock", 1, Regular),
+            file(b"a/yarn.lock", 1, Regular),
+            FileChangeKind::Renamed,
+        ),
+        (
+            file(b"yarn.lock", 1, Regular),
+            file(b"yarn.lock", 2, Symlink),
+            FileChangeKind::TypeChanged,
+        ),
+        (
+            file(b"yarn.lock", 1, Gitlink),
+            file(b"yarn.lock", 2, Gitlink),
+            FileChangeKind::Modified,
+        ),
+    ] {
+        let (actual, closed, _) = only_change(base, target);
+        assert_eq!((actual, closed), (kind, None));
+    }
+}
+
+// SR-32: a request can shorten the deadline of a diff, never extend it.
+#[test]
+fn detail_observes_the_request_deadline() {
+    let kind = CapturedEntryKind::Regular;
+    let id = ObjectId::from_bytes_or_panic(&[1; 20]);
+    let target = [CapturedEntry::synthetic(b"file", id, kind, Some(b"text\n"))];
+    let cancelled = AtomicBool::new(false);
+    let manifest = DiffManifest::from_entries(1, &[], &target, &cancelled).unwrap();
+    let detail = |deadline| manifest.changes()[0].detail_by(deadline, &cancelled);
+    let now = Instant::now();
+    assert!(detail(now + Duration::from_secs(60)).is_ok());
+    assert_eq!(detail(now).unwrap_err(), DiffError::DeadlineExceeded);
+}

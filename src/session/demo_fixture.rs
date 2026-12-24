@@ -24,6 +24,20 @@ fn file(path: &[u8], identity: u8, bytes: &[u8]) -> CapturedEntry {
     entry(path, Kind::Regular, identity, Some(bytes))
 }
 
+/// A generated table with one line changed near its end.
+fn records(lines: usize, changed: &str) -> Vec<u8> {
+    let mut text = String::from("id,name,value\n");
+    for n in 1..=lines {
+        let value = if n == lines - 5 { changed } else { "0" };
+        text += &format!("{n:06},synthetic record for the demo,{value}\n");
+    }
+    text.into_bytes()
+}
+
+fn lockfile(version: &str) -> Vec<u8> {
+    format!("{{\n  \"name\": \"demo\",\n  \"lockfileVersion\": 3,\n  \"packages\": {{\n    \"node_modules/example\": {{\n      \"version\": \"{version}\"\n    }}\n  }}\n}}\n").into_bytes()
+}
+
 impl DemoSnapshot {
     pub(super) fn new(comparison: super::ComparisonId) -> Self {
         if comparison == super::ComparisonId::DemoB {
@@ -34,7 +48,12 @@ impl DemoSnapshot {
         }
         let old = b"export function greet(name: string) {\n  const prefix = \"Hello\";\n  return prefix + name;\r\n}\n\n// Demonstration\n// Unchanged one\n// Unchanged two\n// Unchanged three\n// Unchanged four\n// Unchanged five\n// Display example\nconsole.log(greet(\"world\"));";
         let new = b"export function greet(name: string) {\n  const prefix = \"Hello\";\n  const message = `<em>literal markup</em> & \"quotes\"`;\r\n  return `${prefix}, ${name}!`;\n}\n\n// Demonstration\n// Unchanged one\n// Unchanged two\n// Unchanged three\n// Unchanged four\n// Unchanged five\n// Display example\nconsole.log(greet(\"Between\"));";
+        let table = [records(16_000, "10"), records(16_000, "11")];
+        let archive = [records(110_000, "10"), records(110_000, "11")];
         let mut base = vec![
+            file(b"package-lock.json", 18, &lockfile("1.0.0")),
+            file(b"data/records.csv", 19, &table[0]),
+            file(b"data/archive.csv", 20, &archive[0]),
             file(b"src/greeting.ts", 1, old),
             file(b"src/legacy.ts", 2, b"export const legacy = true;\n"),
             file(b"docs/intro.md", 3, b"# Overview\n"),
@@ -47,6 +66,9 @@ impl DemoSnapshot {
         ];
         let long = vec![b'x'; 4097];
         let mut target = vec![
+            file(b"package-lock.json", 21, &lockfile("1.0.1")),
+            file(b"data/records.csv", 22, &table[1]),
+            file(b"data/archive.csv", 23, &archive[1]),
             file(b"src/greeting.ts", 10, new),
             file(
                 b"src/<b>literal</b>&\"quotes\"-\xff.ts",

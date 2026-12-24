@@ -2,7 +2,7 @@
 use super::*;
 use crate::repository::{
     ComparisonMode, ReaderError,
-    session_fixtures::{Repo, commit, index, with_capture_clock, write_ref},
+    session_fixtures::{Repo, commit, index, with_capture_clock, with_interrupt, write_ref},
 };
 use gix_object::Kind;
 use std::{
@@ -360,9 +360,9 @@ fn entry_reads_changed_paths_modes_and_raw_bytes() {
 
 // SR-31: response ownership is limited to one bounded captured object.
 #[test]
-fn reads_one_entry_at_object_size_limit() {
+fn reads_one_entry_at_captured_size_limit() {
     let repo = Repo::new();
-    let bytes = vec![b'x'; 4 * 1024 * 1024];
+    let bytes = vec![b'x'; 512 * 1024];
     fs::write(root(&repo).join("large"), &bytes).unwrap();
     fs::write(root(&repo).join("other"), b"other-fixture").unwrap();
     let (manager, token, _) = redeemed(owner(&repo, b"INDEX", b"WORK"), SCOPES, limits(), 1);
@@ -926,6 +926,7 @@ fn poisoned_owner_or_lifecycle_lock_fails_closed() {
 
 mod changed;
 mod diff;
+mod open;
 
 // SR-08, SR-31, SR-40: a deadline-limited refresh must not renew inactivity.
 #[test]

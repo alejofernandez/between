@@ -198,6 +198,7 @@ fn parse_index(
 pub(super) fn read(
     objects: &AuthorizedDirectory,
     id: ObjectId,
+    limit: usize,
     cancelled: &AtomicBool,
     capture: &mut ReadBudget,
 ) -> Result<Located, ReaderError> {
@@ -205,7 +206,7 @@ pub(super) fn read(
     let directory = objects
         .optional_pack_directory()?
         .ok_or(ReaderError::MissingObject)?;
-    read_from_directory_budgeted(&directory, id, cancelled, capture)
+    read_from_directory_budgeted(&directory, id, limit, cancelled, capture)
 }
 
 #[cfg(test)]
@@ -214,19 +215,26 @@ pub(super) fn read_from_directory(
     id: ObjectId,
     cancelled: &AtomicBool,
 ) -> Result<GitObject, ReaderError> {
-    read_from_directory_budgeted(directory, id, cancelled, &mut ReadBudget::unlimited())?
-        .into_object()
+    read_from_directory_budgeted(
+        directory,
+        id,
+        OBJECT_LIMIT,
+        cancelled,
+        &mut ReadBudget::unlimited(),
+    )?
+    .into_object()
 }
 
 fn read_from_directory_budgeted(
     directory: &AuthorizedDirectory,
     id: ObjectId,
+    limit: usize,
     cancelled: &AtomicBool,
     capture: &mut ReadBudget,
 ) -> Result<Located, ReaderError> {
     // Detach the cache so that loading can charge the budget which owns it.
     let mut packs = std::mem::take(&mut capture.packs);
-    let result = packs.read(directory, id, cancelled, capture);
+    let result = packs.read(directory, id, limit, cancelled, capture);
     capture.packs = packs;
     result
 }
@@ -261,6 +269,7 @@ impl PackCache {
         &mut self,
         directory: &AuthorizedDirectory,
         id: ObjectId,
+        limit: usize,
         cancelled: &AtomicBool,
         capture: &mut ReadBudget,
     ) -> Result<Located, ReaderError> {
@@ -281,7 +290,7 @@ impl PackCache {
                     Ok(()) => {
                         let pack = &self.packs[position];
                         let data = pack.data.as_ref().ok_or(ReaderError::PackUnavailable)?;
-                        return reconstruct(data, &pack.index, offset, cancelled, capture);
+                        return reconstruct(data, &pack.index, offset, limit, cancelled, capture);
                     }
                 }
             } else if rescanned {
@@ -509,14 +518,19 @@ fn reconstruct(
     pack: &data::File<Vec<u8>>,
     index: &PackIndex,
     offset: u64,
+    limit: usize,
     cancelled: &AtomicBool,
     capture: &mut ReadBudget,
 ) -> Result<Located, ReaderError> {
     let (chain, kind) = chain(pack, index, offset, cancelled, capture)?;
     // The result decides. A larger base also makes this one object unavailable,
     // because rebuilding it would need a member above the same limit.
-    if chain.iter().any(|item| item.result_size > OBJECT_LIMIT) {
-        return Ok(Located::TooLarge(kind));
+    let size = chain.first().ok_or(ReaderError::InvalidPack)?.result_size;
+    if size > limit || chain.iter().any(|item| item.result_size > OBJECT_LIMIT) {
+        return Ok(Located::TooLarge {
+            kind,
+            size: size as u64,
+        });
     }
     let mut instruction_bytes = 0;
     let mut work = 0;

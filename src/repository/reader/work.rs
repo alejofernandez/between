@@ -321,6 +321,67 @@ pub(super) fn list(
     Ok(walk.files)
 }
 
+/// Read one listed file again from the retained worktree, one path component at
+/// a time and under the checks of the capture. Only bytes with the recorded ID
+/// are returned, so any other content is an error.
+pub(super) fn read(
+    reader: &RepositoryReader,
+    entry: &CapturedEntry,
+    cancelled: &AtomicBool,
+    budget: &mut ReadBudget,
+) -> Result<Vec<u8>, ReaderError> {
+    let changed = || ReaderError::from(LayoutError::Unavailable);
+    let mut names: Vec<_> = entry.path().split(|&byte| byte == b'/').collect();
+    let name = OsStr::from_bytes(names.pop().ok_or_else(changed)?);
+    // Every opened directory, with the stamp its parent had for it.
+    let mut opened: Vec<(&OsStr, Stat, AuthorizedDirectory)> = Vec::new();
+    for name in names {
+        budget.check(cancelled)?;
+        let name = OsStr::from_bytes(name);
+        let parent = parent(reader, &opened);
+        let stamp = parent.work_stat(name)?;
+        let child = parent.work_child(name, &stamp)?;
+        opened.push((name, stamp, child));
+    }
+    budget.check(cancelled)?;
+    let directory = parent(reader, &opened);
+    let stamp = directory.work_stat(name)?;
+    // A symlink whose target equals the content of a file has the same ID.
+    let limit = match (FileType::from_raw_mode(stamp.st_mode), entry.kind()) {
+        (FileType::RegularFile, CapturedEntryKind::Regular | CapturedEntryKind::Executable) => {
+            OBJECT_LIMIT
+        }
+        (FileType::Symlink, CapturedEntryKind::Symlink) => LINK_LIMIT,
+        _ => return Err(changed()),
+    };
+    budget.check(cancelled)?;
+    let data = directory.work_file(name, &stamp, limit.min(budget.files))?;
+    ReadBudget::charge(&mut budget.files, data.len())?;
+    budget.check(cancelled)?;
+    // The path must still lead to the directories that were read, and none of
+    // them may belong to another repository.
+    while let Some((name, stamp, directory)) = opened.pop() {
+        if directory.work_nested_marker()? {
+            return Err(ReaderError::NestedRepository);
+        }
+        parent(reader, &opened).work_verify(name, &stamp)?;
+        budget.check(cancelled)?;
+    }
+    if blob_id(&data)? != entry.id() {
+        return Err(changed());
+    }
+    Ok(data)
+}
+
+fn parent<'a>(
+    reader: &'a RepositoryReader,
+    opened: &'a [(&OsStr, Stat, AuthorizedDirectory)],
+) -> &'a AuthorizedDirectory {
+    opened
+        .last()
+        .map_or(reader.layout.worktree(), |(_, _, directory)| directory)
+}
+
 #[cfg(test)]
 fn capture_all(
     reader: &RepositoryReader,
@@ -637,13 +698,10 @@ impl Walker<'_, '_> {
                 kind: entry_kind,
             };
             if !content::contains(self.other, &entry) {
-                match data {
-                    Some(data) => {
-                        self.store
-                            .insert((entry.path.clone(), self.side), entry.id, data);
-                    }
-                    None => self.store.reject(entry.id),
-                }
+                let size = data
+                    .as_ref()
+                    .map_or(info.st_size as u64, |d| d.len() as u64);
+                self.store.offer(&entry, self.side, size, data);
             }
             self.push(entry)?;
         }
