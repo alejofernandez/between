@@ -35,7 +35,7 @@ impl From<IndexComparisonEndpoint> for SnapshotEndpoint {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SnapshotSide {
     Base,
     Target,
@@ -46,6 +46,8 @@ pub enum SnapshotError {
     Read(ReaderError),
     StaleGeneration,
     MissingEntry,
+    /// The entry differs, but the comparison holds no content for it.
+    ContentNotCaptured,
     CommittedOnly,
     GenerationOverflow,
 }
@@ -64,6 +66,7 @@ impl std::fmt::Display for SnapshotError {
                 f.write_str("comparison snapshot generation is no longer current")
             }
             Self::MissingEntry => f.write_str("entry is absent from the comparison snapshot"),
+            Self::ContentNotCaptured => f.write_str("entry content was not captured"),
             Self::CommittedOnly => f.write_str("committed comparisons cannot be refreshed"),
             Self::GenerationOverflow => f.write_str("comparison snapshot generation limit reached"),
         }
@@ -71,7 +74,8 @@ impl std::fmt::Display for SnapshotError {
 }
 impl std::error::Error for SnapshotError {}
 
-/// The current immutable data, borrowed from its owner by consumers.
+/// The current immutable data, borrowed from its owner by consumers. Each side
+/// holds only entries that differ from the other one.
 pub struct ComparisonSnapshot {
     comparison: SnapshotComparison,
     generation: u64,
@@ -125,6 +129,9 @@ impl ComparisonSnapshot {
 pub struct SnapshotOwner {
     reader: RepositoryReader,
     snapshot: ComparisonSnapshot,
+    /// Every file of the pinned commit compared with a mutable side. A refresh
+    /// needs it to notice files that did not differ before.
+    pinned: Option<Vec<content::Identity>>,
 }
 
 impl std::fmt::Debug for SnapshotOwner {
@@ -146,13 +153,14 @@ impl SnapshotOwner {
         let budget = ReadBudget::comparison();
         let deadline = budget.deadline;
         let entries = tree::TreeBudget::new();
-        let (comparison, base, target) = if base == b"WORK" || target == b"WORK" {
+        let (comparison, base, target, pinned) = if base == b"WORK" || target == b"WORK" {
             let capture =
                 reader.capture_work_budgeted(base, target, mode, cancelled, budget, entries)?;
             (
                 SnapshotComparison::direct(capture.base_endpoint(), capture.target_endpoint()),
                 capture.base,
                 capture.target,
+                capture.pinned,
             )
         } else if base == b"INDEX" || target == b"INDEX" {
             let capture =
@@ -164,6 +172,7 @@ impl SnapshotOwner {
                 ),
                 capture.base,
                 capture.target,
+                Some(capture.pinned),
             )
         } else {
             let capture =
@@ -178,6 +187,7 @@ impl SnapshotOwner {
                 },
                 capture.base,
                 capture.target,
+                None,
             )
         };
         check_capture(deadline, cancelled)?;
@@ -189,6 +199,7 @@ impl SnapshotOwner {
                 base,
                 target,
             },
+            pinned,
         })
     }
 
@@ -246,67 +257,33 @@ impl SnapshotOwner {
             .ok_or(SnapshotError::GenerationOverflow)?;
         budget.check(cancelled)?;
 
-        // The published generation retains its verified committed bytes. Count
-        // them against the candidate's caps without re-reading any tree objects.
-        for (endpoint, side) in [
-            (comparison.effective_base, &self.snapshot.base),
-            (comparison.target, &self.snapshot.target),
-        ] {
-            if matches!(endpoint, SnapshotEndpoint::Committed(_)) {
-                ReadBudget::charge(&mut entries.entries, side.len())?;
-                for entry in side {
-                    budget.check(cancelled)?;
-                    ReadBudget::charge(&mut entries.path_bytes, entry.path().len())?;
-                    ReadBudget::charge(
-                        &mut entries.content_bytes,
-                        entry.content().map_or(0, <[u8]>::len),
-                    )?;
-                }
+        // The listing of a pinned commit counts against the candidate's caps
+        // without reading any tree object again.
+        if let Some(pinned) = &self.pinned {
+            ReadBudget::charge(&mut entries.entries, pinned.len())?;
+            for entry in pinned {
+                budget.check(cancelled)?;
+                ReadBudget::charge(&mut entries.path_bytes, entry.path.len())?;
             }
         }
         self.reader.validate_metadata(&mut budget, cancelled)?;
-        let index_bytes = index::read_index(&self.reader, cancelled, &mut budget)?;
-        let plan = index::plan(index_bytes.as_deref(), cancelled, &budget, &mut entries)?;
-        budget.check(cancelled)?;
-        let work = if includes_work {
-            Some(work::capture(
-                &self.reader,
-                &plan,
-                cancelled,
-                &mut budget,
-                &mut entries,
-            )?)
+        let local_is_base = if includes_work {
+            comparison.effective_base == SnapshotEndpoint::Work
         } else {
-            None
+            comparison.effective_base == SnapshotEndpoint::Index
         };
-        let index = if includes_index {
-            Some(index::materialize(
-                &self.reader,
-                &plan,
-                cancelled,
-                &mut budget,
-                &mut entries,
-            )?)
-        } else {
-            None
-        };
+        let (base, target) = content::LocalCapture {
+            pinned: self.pinned.as_deref(),
+            work: includes_work,
+            local_is_base,
+            previous: Some(&self.snapshot),
+        }
+        .capture(&self.reader, cancelled, &mut budget, &mut entries)?;
         budget.check(cancelled)?;
 
         // Both candidate sides have completed. No fallible operation follows.
-        if let Some(work) = work {
-            if comparison.effective_base == SnapshotEndpoint::Work {
-                self.snapshot.base = work;
-            } else {
-                self.snapshot.target = work;
-            }
-        }
-        if let Some(index) = index {
-            if comparison.effective_base == SnapshotEndpoint::Index {
-                self.snapshot.base = index;
-            } else {
-                self.snapshot.target = index;
-            }
-        }
+        self.snapshot.base = base;
+        self.snapshot.target = target;
         self.snapshot.generation = next_generation;
         Ok(next_generation)
     }

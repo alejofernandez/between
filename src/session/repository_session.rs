@@ -2,8 +2,8 @@
 use super::{diff_wire as wire, *};
 use crate::diff::DiffManifest;
 use crate::repository::{
-    CapturedEntryKind, SnapshotComparison, SnapshotEndpoint, SnapshotError, SnapshotOwner,
-    SnapshotSide, valid_snapshot_path,
+    CapturedContent, CapturedEntryKind, SnapshotComparison, SnapshotEndpoint, SnapshotError,
+    SnapshotOwner, SnapshotSide, valid_snapshot_path,
 };
 use gix_hash::ObjectId;
 use std::sync::TryLockError;
@@ -65,6 +65,7 @@ pub enum RepositoryResponse {
         side: SnapshotSide,
         kind: CapturedEntryKind,
         id: ObjectId,
+        /// Raw bytes, or none for a gitlink. Content that was not captured is an error.
         content: Option<Vec<u8>>,
     },
     /// Fully encoded, bounded RPC v2 envelope.
@@ -414,12 +415,19 @@ impl RepositorySessionManager {
                     Ok(_) | Err(SnapshotError::MissingEntry) => (),
                     Err(error) => return Err(error.into()),
                 }
+                let content = match entry.content() {
+                    CapturedContent::Bytes(bytes) => Some(bytes.to_vec()),
+                    CapturedContent::Gitlink => None,
+                    CapturedContent::NotCaptured => {
+                        return Err(SnapshotError::ContentNotCaptured.into());
+                    }
+                };
                 Ok(RepositoryResponse::Entry {
                     generation,
                     side,
                     kind: entry.kind(),
                     id: entry.id(),
-                    content: entry.content().map(<[u8]>::to_vec),
+                    content,
                 })
             }
             RepositoryRequest::Manifest {

@@ -924,6 +924,7 @@ fn poisoned_owner_or_lifecycle_lock_fails_closed() {
     assert!(manager.lifecycle.cancelled.load(Ordering::Acquire));
 }
 
+mod changed;
 mod diff;
 
 // SR-08, SR-31, SR-40: a deadline-limited refresh must not renew inactivity.

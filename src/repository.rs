@@ -81,7 +81,8 @@ impl RepositoryLayout {
 mod tests;
 
 mod captured;
-pub use captured::{CapturedEntry, CapturedEntryKind};
+pub(crate) use captured::MAX_SIDE_FILES;
+pub use captured::{CapturedContent, CapturedEntry, CapturedEntryKind};
 
 #[cfg(unix)]
 mod reader;

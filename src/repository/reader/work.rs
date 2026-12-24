@@ -34,6 +34,8 @@ pub struct WorkComparisonSnapshot {
     target_endpoint: WorkComparisonEndpoint,
     pub(super) base: Vec<CapturedEntry>,
     pub(super) target: Vec<CapturedEntry>,
+    /// The complete listing of a committed other side.
+    pub(super) pinned: Option<Vec<content::Identity>>,
 }
 impl std::fmt::Debug for WorkComparisonSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -64,16 +66,21 @@ impl WorkComparisonSnapshot {
 }
 
 impl RepositoryReader {
-    /// Capture working bytes classified using authorized repository-local ignore inputs.
-    pub fn capture_work(&self, cancelled: &AtomicBool) -> Result<Vec<CapturedEntry>, ReaderError> {
+    /// All working content, as if every entry had changed.
+    #[cfg(test)]
+    pub(super) fn capture_work(
+        &self,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<CapturedEntry>, ReaderError> {
         let mut budget = ReadBudget::comparison();
         self.validate_metadata(&mut budget, cancelled)?;
         let mut entries = tree::TreeBudget::new();
         let bytes = index::read_index(self, cancelled, &mut budget)?;
         let plan = index::plan(bytes.as_deref(), cancelled, &budget, &mut entries)?;
-        capture(self, &plan, cancelled, &mut budget, &mut entries)
+        capture_all(self, &plan, cancelled, &mut budget, &mut entries)
     }
 
+    /// Compare the working copy with a committed revision or the index.
     pub fn capture_work_comparison(
         &self,
         base: &[u8],
@@ -116,29 +123,36 @@ impl RepositoryReader {
             budget = remaining;
             WorkComparisonEndpoint::Committed(endpoint)
         };
-        let bytes = index::read_index(self, cancelled, &mut budget)?;
-        let plan = index::plan(bytes.as_deref(), cancelled, &budget, &mut entries)?;
-        let work = capture(self, &plan, cancelled, &mut budget, &mut entries)?;
-        let other = match endpoint {
-            WorkComparisonEndpoint::Index => {
-                index::materialize(self, &plan, cancelled, &mut budget, &mut entries)?
-            }
-            WorkComparisonEndpoint::Committed(endpoint) => {
-                tree::capture_single(self, endpoint.tree, cancelled, &mut budget, &mut entries)?
-            }
-            WorkComparisonEndpoint::Work => unreachable!(),
+        // The other side is listed before the walk, which decides for each file
+        // whether its bytes are worth keeping.
+        let pinned = match endpoint {
+            WorkComparisonEndpoint::Committed(endpoint) => Some(tree::list(
+                self,
+                endpoint.tree,
+                cancelled,
+                &mut budget,
+                &mut entries,
+            )?),
+            _ => None,
         };
-        budget.check(cancelled)?;
-        let (base_endpoint, target_endpoint, base, target) = if work_is_base {
-            (WorkComparisonEndpoint::Work, endpoint, work, other)
+        let (base, target) = content::LocalCapture {
+            pinned: pinned.as_deref(),
+            work: true,
+            local_is_base: work_is_base,
+            previous: None,
+        }
+        .capture(self, cancelled, &mut budget, &mut entries)?;
+        let (base_endpoint, target_endpoint) = if work_is_base {
+            (WorkComparisonEndpoint::Work, endpoint)
         } else {
-            (endpoint, WorkComparisonEndpoint::Work, other, work)
+            (endpoint, WorkComparisonEndpoint::Work)
         };
         Ok(WorkComparisonSnapshot {
             base_endpoint,
             target_endpoint,
             base,
             target,
+            pinned,
         })
     }
 }
@@ -228,6 +242,11 @@ fn settings(
     Ok(result)
 }
 
+fn blob_id(data: &[u8]) -> Result<ObjectId, ReaderError> {
+    gix_object::compute_hash(HashKind::Sha1, Kind::Blob, data)
+        .map_err(|_| ReaderError::InvalidObject)
+}
+
 struct Rule {
     pattern: Pattern,
     stars: u32,
@@ -238,6 +257,9 @@ struct Rules {
 }
 struct Walker<'a, 'b> {
     tracked: &'a [index::Entry<'b>],
+    other: &'a [content::Identity],
+    side: SnapshotSide,
+    store: &'a mut content::ContentStore,
     settings: Settings,
     cancelled: &'a AtomicBool,
     budget: &'a mut ReadBudget,
@@ -246,15 +268,22 @@ struct Walker<'a, 'b> {
     patterns: usize,
     match_work: usize,
     rules: Vec<Rules>,
-    captured: Vec<CapturedEntry>,
+    files: Vec<content::Identity>,
 }
-pub(super) fn capture(
+
+/// List every eligible working file by the hash of its current bytes. Offer the
+/// bytes to `store` only for files that `other` does not already contain.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn list(
     reader: &RepositoryReader,
     tracked: &[index::Entry<'_>],
+    other: &[content::Identity],
+    side: SnapshotSide,
+    store: &mut content::ContentStore,
     cancelled: &AtomicBool,
     budget: &mut ReadBudget,
     entries: &mut tree::TreeBudget,
-) -> Result<Vec<CapturedEntry>, ReaderError> {
+) -> Result<Vec<content::Identity>, ReaderError> {
     if tracked.iter().any(|entry| entry.skip_worktree) {
         return Err(ReaderError::UnsupportedWorktree);
     }
@@ -267,6 +296,9 @@ pub(super) fn capture(
     )?;
     let mut walk = Walker {
         tracked,
+        other,
+        side,
+        store,
         settings,
         cancelled,
         budget,
@@ -275,7 +307,7 @@ pub(super) fn capture(
         patterns: PATTERN_LIMIT,
         match_work: MATCH_TOTAL_LIMIT,
         rules: Vec::new(),
-        captured: Vec::new(),
+        files: Vec::new(),
     };
     if let Some(exclude) = exclude {
         walk.load_rules(&exclude, 0)?;
@@ -284,10 +316,32 @@ pub(super) fn capture(
     let stamp = root.work_stamp()?;
     walk.visit(root, &stamp, b"", 0, false)?;
     walk.budget.check(cancelled)?;
-    walk.captured
-        .sort_unstable_by(|a, b| a.path().cmp(b.path()));
+    walk.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     walk.budget.check(cancelled)?;
-    Ok(walk.captured)
+    Ok(walk.files)
+}
+
+#[cfg(test)]
+fn capture_all(
+    reader: &RepositoryReader,
+    tracked: &[index::Entry<'_>],
+    cancelled: &AtomicBool,
+    budget: &mut ReadBudget,
+    entries: &mut tree::TreeBudget,
+) -> Result<Vec<CapturedEntry>, ReaderError> {
+    let mut store = content::ContentStore::new(entries.content_bytes, None);
+    let side = SnapshotSide::Target;
+    let files = list(
+        reader,
+        tracked,
+        &[],
+        side,
+        &mut store,
+        cancelled,
+        budget,
+        entries,
+    )?;
+    content::load(reader, Vec::new(), files, store, cancelled, budget).map(|(_, work)| work)
 }
 
 impl Walker<'_, '_> {
@@ -397,6 +451,38 @@ impl Walker<'_, '_> {
         Ok(data)
     }
 
+    /// Hash a file of any size within the file budget, keeping only one chunk.
+    fn hash_file(
+        &mut self,
+        dir: &AuthorizedDirectory,
+        name: &OsStr,
+        stamp: &Stat,
+    ) -> Result<ObjectId, ReaderError> {
+        let size = u64::try_from(stamp.st_size).map_err(|_| ReaderError::LimitExceeded)?;
+        if size > self.budget.files as u64 {
+            return Err(ReaderError::LimitExceeded);
+        }
+        let mut hash = gix_hash::hasher(HashKind::Sha1);
+        hash.update(&gix_object::encode::loose_header(Kind::Blob, size));
+        dir.work_chunks(name, stamp, |chunk| {
+            self.budget.check(self.cancelled)?;
+            ReadBudget::charge(&mut self.budget.files, chunk.len())?;
+            hash.update(chunk);
+            Ok::<_, ReaderError>(())
+        })?;
+        self.budget.check(self.cancelled)?;
+        hash.try_finalize().map_err(|_| ReaderError::InvalidObject)
+    }
+
+    /// Add one file to the listing, which has the same limit as an index.
+    fn push(&mut self, entry: content::Identity) -> Result<(), ReaderError> {
+        if self.files.len() >= self.entries.side_files {
+            return Err(ReaderError::LimitExceeded);
+        }
+        self.files.push(entry);
+        Ok(())
+    }
+
     fn visit(
         &mut self,
         dir: &AuthorizedDirectory,
@@ -490,12 +576,11 @@ impl Walker<'_, '_> {
             if let Some((CapturedEntryKind::Gitlink, id)) = tracked {
                 if is_dir {
                     dir.work_verify(name, &info)?;
-                    self.captured.push(CapturedEntry {
+                    self.push(content::Identity {
                         path,
                         id,
                         kind: CapturedEntryKind::Gitlink,
-                        content: None,
-                    });
+                    })?;
                     continue;
                 }
             }
@@ -511,18 +596,25 @@ impl Walker<'_, '_> {
             if tracked.is_none() && ignored {
                 continue;
             }
-            let limit = match kind {
-                FileType::RegularFile => OBJECT_LIMIT,
-                FileType::Symlink => LINK_LIMIT,
-                _ => return Err(ReaderError::UnsupportedWorktree),
-            };
-            let content = if name == OsStr::new(".gitignore") && ignore_content.is_some() {
+            // The identity always comes from the bytes read here. The index and
+            // the file's size and times never decide whether it changed.
+            let (id, data) = if name == OsStr::new(".gitignore") && ignore_content.is_some() {
                 dir.work_verify(name, &info)?;
-                ignore_content.take().expect("cached rule bytes")
+                let data = ignore_content.take().expect("cached rule bytes");
+                (blob_id(&data)?, Some(data))
             } else {
-                self.read_file(dir, name, &info, limit.min(self.entries.content_bytes))?
+                let limit = match kind {
+                    FileType::RegularFile => OBJECT_LIMIT,
+                    FileType::Symlink => LINK_LIMIT,
+                    _ => return Err(ReaderError::UnsupportedWorktree),
+                };
+                if kind == FileType::RegularFile && info.st_size > OBJECT_LIMIT as i64 {
+                    (self.hash_file(dir, name, &info)?, None)
+                } else {
+                    let data = self.read_file(dir, name, &info, limit)?;
+                    (blob_id(&data)?, Some(data))
+                }
             };
-            ReadBudget::charge(&mut self.entries.content_bytes, content.len())?;
             let entry_kind = if kind == FileType::Symlink {
                 CapturedEntryKind::Symlink
             } else if !self.settings.filemode
@@ -539,14 +631,21 @@ impl Walker<'_, '_> {
             } else {
                 CapturedEntryKind::Regular
             };
-            let id = gix_object::compute_hash(HashKind::Sha1, Kind::Blob, &content)
-                .map_err(|_| ReaderError::InvalidObject)?;
-            self.captured.push(CapturedEntry {
+            let entry = content::Identity {
                 path,
                 id,
                 kind: entry_kind,
-                content: Some(content),
-            });
+            };
+            if !content::contains(self.other, &entry) {
+                match data {
+                    Some(data) => {
+                        self.store
+                            .insert((entry.path.clone(), self.side), entry.id, data);
+                    }
+                    None => self.store.reject(entry.id),
+                }
+            }
+            self.push(entry)?;
         }
         if let Some(stamp) = ignore_stamp {
             dir.work_verify(OsStr::new(".gitignore"), &stamp)?;

@@ -300,9 +300,12 @@ fn compressed_and_decoded_size_limits_and_cancellation() {
     let id = repo.write_object(Kind::Blob, &vec![0; OBJECT_LIMIT]);
     assert_eq!(read(&reader, id).unwrap().data().len(), OBJECT_LIMIT);
     let huge = repo.write_object(Kind::Blob, &vec![0; OBJECT_LIMIT + 1]);
-    assert_eq!(read(&reader, huge).unwrap_err(), ReaderError::LimitExceeded);
+    assert_eq!(
+        read(&reader, huge).unwrap_err(),
+        ReaderError::ObjectTooLarge
+    );
     repo.write_compressed(id, &vec![0; OBJECT_LIMIT + 1]);
-    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::LimitExceeded);
+    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::InvalidObject);
     assert_eq!(
         reader
             .read_loose_object(id, &AtomicBool::new(true))
@@ -396,7 +399,7 @@ fn repository_data_is_not_in_debug_or_error_messages() {
     assert!(!format!("{error:?} {error}").contains("synthetic-private-config-marker"));
 }
 
-mod packed;
+pub(crate) mod packed;
 
 // M1-03, SR-25, SR-32: endpoints resolve from authorized ref and object bytes.
 #[test]
@@ -457,17 +460,19 @@ fn captures_committed_comparison() {
     let mut body = b"100644 file\0".to_vec();
     body.extend_from_slice(blob.as_slice());
     let tree = repo.write_object(Kind::Tree, &body);
-    let tip = commit(&repo, tree, &[], "tip", 1);
-    let name = tip.to_string();
+    let base = commit(&repo, repo.write_object(Kind::Tree, b""), &[], "base", 1);
+    let tip = commit(&repo, tree, &[base], "tip", 1);
+    let (base, name) = (base.to_string(), tip.to_string());
     let captured = repo.open().unwrap().capture_committed_comparison(
-        name.as_bytes(),
+        base.as_bytes(),
         name.as_bytes(),
         None,
         &AtomicBool::new(false),
     );
     let captured = captured.unwrap();
-    assert_eq!(captured.base()[0].path(), b"file");
-    assert_eq!(captured.target()[0].content(), Some(b"fixture".as_slice()));
+    assert!(captured.base().is_empty());
+    assert_eq!(captured.target()[0].path(), b"file");
+    assert_eq!(captured.target()[0].bytes(), Some(b"fixture".as_slice()));
 }
 
 // SR-31, SR-32, T-11: the shared comparison budget has one 30-second
@@ -585,4 +590,76 @@ fn deadlines_cover_resolution_capture_and_snapshot_creation() {
         with_capture_clock(0, || repo.open().unwrap().read_object(blob, &cancelled));
     assert_eq!(object.unwrap().data(), b"committed");
     assert_eq!(reads, 0);
+}
+
+// ADR 0022, SR-31: a loose object declares its size in the first bytes, so an
+// oversized one is neither read nor inflated. The kind is still known.
+#[test]
+fn oversized_loose_objects_are_recognised_from_their_header() {
+    let repo = Repo::new();
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let large = repo.write_object(Kind::Blob, &vec![0; OBJECT_LIMIT + 1]);
+    let config = CONFIG.len();
+    let stored = fs::metadata(repo.loose_path(large)).unwrap().len() as usize;
+    assert!(stored > LOOSE_PREFIX);
+    let mut budget = ReadBudget::comparison();
+    budget.files = config + LOOSE_PREFIX;
+    budget.work = 0;
+    assert!(matches!(
+        reader.locate(large, &cancelled, &mut budget),
+        Ok(Located::TooLarge(Kind::Blob))
+    ));
+    assert_eq!(budget.files, 0);
+    let mut budget = ReadBudget::comparison();
+    budget.files = config + LOOSE_PREFIX - 1;
+    assert!(matches!(
+        reader.locate(large, &cancelled, &mut budget),
+        Err(ReaderError::LimitExceeded)
+    ));
+    let tag = repo.write_object(Kind::Tag, &vec![b'x'; OBJECT_LIMIT + 1]);
+    assert!(matches!(
+        reader.locate(tag, &cancelled, &mut ReadBudget::comparison()),
+        Ok(Located::TooLarge(Kind::Tag))
+    ));
+
+    // An object at the limit that does not compress is stored above it.
+    let mut state = 1u64;
+    let noise: Vec<u8> = (0..OBJECT_LIMIT)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 56) as u8
+        })
+        .collect();
+    let id = repo.write_object(Kind::Blob, &noise);
+    assert!(fs::metadata(repo.loose_path(id)).unwrap().len() as usize > OBJECT_LIMIT);
+    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::ObjectTooLarge);
+
+    // Anything else that is stored above the limit is not an honest encoding.
+    let mut padded = compress(b"blob 2\0ok");
+    padded.resize(OBJECT_LIMIT + 1, 0);
+    repo.write_compressed(id, &padded);
+    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::LimitExceeded);
+    // Only a canonical header can make an object too large.
+    repo.write_compressed(id, &compress(b"blob 04194305\0"));
+    assert_eq!(read(&reader, id).unwrap_err(), ReaderError::InvalidObject);
+    // A body longer than its declared size stops at that size, before it can
+    // use up a budget and look like an exhausted operation.
+    repo.write_compressed(id, &compress(&[b"blob 2\0", &[0; 1024][..]].concat()));
+    let mut budget = ReadBudget::comparison();
+    budget.work = 512;
+    assert!(matches!(
+        reader.locate(id, &cancelled, &mut budget),
+        Err(ReaderError::InvalidObject)
+    ));
+    // An exhausted work budget is not an oversized object.
+    let small = repo.write_object(Kind::Blob, b"small");
+    let mut budget = ReadBudget::comparison();
+    budget.work = 5;
+    assert!(matches!(
+        reader.locate(small, &cancelled, &mut budget),
+        Err(ReaderError::LimitExceeded)
+    ));
 }

@@ -1,6 +1,6 @@
 use super::super::tests::{Repo, commit, write_ref};
 use super::*;
-use crate::repository::{RepositoryGrants, tests::Fixture};
+use crate::repository::{CapturedContent, RepositoryGrants, tests::Fixture};
 use std::{fs, os::unix::fs::symlink};
 
 fn checksum(mut bytes: Vec<u8>) -> Vec<u8> {
@@ -50,7 +50,7 @@ fn captures_staged_blob() {
         .capture_index(&AtomicBool::new(false))
         .unwrap();
     assert_eq!(entries[0].path(), b"file");
-    assert_eq!(entries[0].content(), Some(b"staged".as_slice()));
+    assert_eq!(entries[0].bytes(), Some(b"staged".as_slice()));
 }
 
 fn capture_bytes(repo: &Repo, bytes: Vec<u8>) -> Result<Vec<CapturedEntry>, ReaderError> {
@@ -89,16 +89,16 @@ fn captures_modes_paths_and_optional_extensions() {
         assert_eq!(entry.path(), fixture.2);
         assert_eq!(entry.id(), fixture.1);
     }
-    assert_eq!(captured[0].content(), Some(b"binary\0\xff".as_slice()));
+    assert_eq!(captured[0].bytes(), Some(b"binary\0\xff".as_slice()));
     assert_eq!(captured[1].kind(), CapturedEntryKind::Executable);
-    assert_eq!(captured[1].content(), Some(b"".as_slice()));
+    assert_eq!(captured[1].bytes(), Some(b"".as_slice()));
     assert_eq!(captured[3].kind(), CapturedEntryKind::Symlink);
     assert_eq!(
-        captured[3].content(),
+        captured[3].bytes(),
         Some(b"../../outside-fixture".as_slice())
     );
     assert_eq!(captured[4].kind(), CapturedEntryKind::Gitlink);
-    assert_eq!(captured[4].content(), None);
+    assert_eq!(captured[4].bytes(), None);
     assert!(!format!("{:?}", captured[3]).contains("outside-fixture"));
 }
 
@@ -154,8 +154,8 @@ fn captures_both_direct_directions_and_pins_content() {
     write_ref(&repo, "HEAD", old.to_string().as_bytes());
     assert_eq!(forward.base()[0].path(), b"removed");
     assert_eq!(forward.target()[0].path(), b"added");
-    assert_eq!(forward.target()[0].content(), Some(b"staged".as_slice()));
-    assert_eq!(reverse.base()[0].content(), forward.target()[0].content());
+    assert_eq!(forward.target()[0].bytes(), Some(b"staged".as_slice()));
+    assert_eq!(reverse.base()[0].bytes(), forward.target()[0].bytes());
     assert!(!format!("{forward:?}").contains(&tip.to_string()));
     for (base, target, mode) in [
         (b"INDEX".as_slice(), b"INDEX".as_slice(), None),
@@ -449,14 +449,15 @@ fn comparison_shares_reduced_read_and_leaf_limits() {
         let mut b = tree::TreeBudget::new();
         b.entries = 2;
         b.path_bytes = 2;
-        b.content_bytes = 6;
+        b.content_bytes = 3;
         b
     };
     let mut reads = ReadBudget::comparison();
-    reads.lookups = 4;
+    // One commit, one tree and the only distinct blob, which was renamed.
+    reads.lookups = 3;
     assert!(capture_with(reads, exact()).is_ok());
     let mut reads = ReadBudget::comparison();
-    reads.lookups = 3;
+    reads.lookups = 2;
     assert_eq!(
         capture_with(reads, exact()).unwrap_err(),
         ReaderError::LimitExceeded
@@ -474,7 +475,7 @@ fn comparison_shares_reduced_read_and_leaf_limits() {
         },
         {
             let mut b = exact();
-            b.content_bytes = 5;
+            b.side_files = 0;
             b
         },
     ] {
@@ -484,8 +485,15 @@ fn comparison_shares_reduced_read_and_leaf_limits() {
         );
     }
     let tip_id = ObjectId::from_hex(tip.as_bytes()).unwrap();
-    let ids = [tip_id, blob, tree, blob];
-    let files_exact = 5 * fs::metadata(repo.git.join("config")).unwrap().len() as usize
+    // Retained content is a separate limit, which never fails the comparison.
+    let mut budget = exact();
+    budget.content_bytes = 2;
+    let captured = capture_with(ReadBudget::comparison(), budget).unwrap();
+    for entry in [&captured.base()[0], &captured.target()[0]] {
+        assert_eq!(entry.content(), CapturedContent::NotCaptured);
+    }
+    let ids = [tip_id, tree, blob];
+    let files_exact = 4 * fs::metadata(repo.git.join("config")).unwrap().len() as usize
         + fs::metadata(repo.git.join("index")).unwrap().len() as usize
         + ids
             .iter()

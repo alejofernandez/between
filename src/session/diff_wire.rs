@@ -1,6 +1,7 @@
 //! Bounded wire conversion of a computed manifest or a single selected detail.
 use crate::diff::{
     DiffError, DiffManifest, FileChange, FileChangeKind, FileDetail, Hunk, LineKind,
+    MAX_LISTED_FILES as MAX_FILES,
 };
 use crate::repository::{CapturedEntry, CapturedEntryKind};
 use serde::Serialize;
@@ -42,7 +43,6 @@ pub(super) fn selection(id: &str) -> Option<usize> {
         .filter(|n| *n < MAX_FILES)
 }
 
-const MAX_FILES: usize = 2000;
 /// Hexadecimal bytes in all old and new paths of one listed comparison.
 const MAX_PATH_TOTAL: usize = 2 * 1024 * 1024;
 /// Hexadecimal bytes of one path: the repository reader accepts 4096 raw bytes.
@@ -64,7 +64,9 @@ pub(super) enum ConversionError {
 impl From<DiffError> for ConversionError {
     fn from(error: DiffError) -> Self {
         match error {
-            DiffError::LimitExceeded(_) | DiffError::DeadlineExceeded => Self::Limit,
+            DiffError::LimitExceeded(_) | DiffError::DeadlineExceeded | DiffError::NotCaptured => {
+                Self::Limit
+            }
             DiffError::Cancelled => Self::Cancelled,
             DiffError::UnknownFile => Self::Selection,
             _ => Self::Invalid,

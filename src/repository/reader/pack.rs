@@ -1,6 +1,7 @@
 //! Bounded, descriptor-backed pack captures. Gitoxide only consumes in-memory bytes.
 use super::{
-    AuthorizedDirectory, GitObject, HashKind, OBJECT_LIMIT, ObjectId, ReadBudget, ReaderError,
+    AuthorizedDirectory, GitObject, HashKind, Kind, Located, OBJECT_LIMIT, ObjectId, ReadBudget,
+    ReaderError, inflate_prefix,
 };
 use gix_pack::data::entry::Header;
 use gix_pack::{data, index};
@@ -23,6 +24,8 @@ const INSTRUCTION_LIMIT: usize = 16 * 1024 * 1024;
 const ALLOCATION_LIMIT: usize = 24 * 1024 * 1024;
 const WORK_LIMIT: usize = 128 * 1024 * 1024;
 const HASH_LEN: usize = 20;
+/// Two sizes in the variable-length encoding that starts every delta.
+const MAX_DELTA_HEADER: usize = 20;
 
 fn budget(total: &mut usize, amount: usize, limit: usize) -> Result<(), ReaderError> {
     *total = total
@@ -197,7 +200,7 @@ pub(super) fn read(
     id: ObjectId,
     cancelled: &AtomicBool,
     capture: &mut ReadBudget,
-) -> Result<GitObject, ReaderError> {
+) -> Result<Located, ReaderError> {
     capture.check(cancelled)?;
     let directory = objects
         .optional_pack_directory()?
@@ -211,7 +214,8 @@ pub(super) fn read_from_directory(
     id: ObjectId,
     cancelled: &AtomicBool,
 ) -> Result<GitObject, ReaderError> {
-    read_from_directory_budgeted(directory, id, cancelled, &mut ReadBudget::unlimited())
+    read_from_directory_budgeted(directory, id, cancelled, &mut ReadBudget::unlimited())?
+        .into_object()
 }
 
 fn read_from_directory_budgeted(
@@ -219,7 +223,7 @@ fn read_from_directory_budgeted(
     id: ObjectId,
     cancelled: &AtomicBool,
     capture: &mut ReadBudget,
-) -> Result<GitObject, ReaderError> {
+) -> Result<Located, ReaderError> {
     // Detach the cache so that loading can charge the budget which owns it.
     let mut packs = std::mem::take(&mut capture.packs);
     let result = packs.read(directory, id, cancelled, capture);
@@ -259,7 +263,7 @@ impl PackCache {
         id: ObjectId,
         cancelled: &AtomicBool,
         capture: &mut ReadBudget,
-    ) -> Result<GitObject, ReaderError> {
+    ) -> Result<Located, ReaderError> {
         // Another process may repack during the operation. Rescan once when the
         // known packs lack the object or its pack is no longer readable.
         let mut rescanned = false;
@@ -391,73 +395,69 @@ impl PackCache {
 struct ChainEntry {
     id: ObjectId,
     entry: data::Entry,
+    end: u64,
     result_size: usize,
     base_size: Option<usize>,
 }
 
-fn reconstruct(
+/// Validate one indexed entry's range, checksum and canonical header.
+fn entry_at<'a>(
+    pack: &'a data::File<Vec<u8>>,
+    index: &PackIndex,
+    offset: u64,
+) -> Result<(ObjectId, data::Entry, &'a [u8]), ReaderError> {
+    let &(id, crc) = index
+        .by_offset
+        .get(&offset)
+        .ok_or(ReaderError::InvalidPack)?;
+    let end = index
+        .by_offset
+        .range((
+            std::ops::Bound::Excluded(offset),
+            std::ops::Bound::Unbounded,
+        ))
+        .next()
+        .map_or(pack.pack_end() as u64, |(offset, _)| *offset);
+    let bytes = pack
+        .entry_slice(offset..end)
+        .ok_or(ReaderError::InvalidPack)?;
+    if pack.entry_crc32(offset, bytes.len()) != crc {
+        return Err(ReaderError::InvalidPack);
+    }
+    let entry = data::Entry::from_bytes(bytes, offset, HashKind::Sha1)
+        .map_err(|_| ReaderError::InvalidPack)?;
+    let mut canonical = Vec::new();
+    entry
+        .header
+        .write_to(entry.decompressed_size, &mut canonical)
+        .map_err(|_| ReaderError::InvalidPack)?;
+    if bytes.get(..entry.header_size()) != Some(canonical.as_slice()) || entry.data_offset >= end {
+        return Err(ReaderError::InvalidPack);
+    }
+    let compressed = &bytes[entry.header_size()..];
+    Ok((id, entry, compressed))
+}
+
+/// Follow a delta chain to its base object using only headers and the two sizes
+/// that start each delta. No complete object or instruction payload is inflated,
+/// so the size of the result is known before any work that depends on it.
+fn chain(
     pack: &data::File<Vec<u8>>,
     index: &PackIndex,
     mut offset: u64,
     cancelled: &AtomicBool,
-    capture: &mut ReadBudget,
-) -> Result<GitObject, ReaderError> {
+    capture: &ReadBudget,
+) -> Result<(Vec<ChainEntry>, Kind), ReaderError> {
     let mut chain = Vec::<ChainEntry>::new();
     let mut visited = BTreeSet::new();
-    let mut instruction_bytes = 0;
-    let mut work = 0;
-    let mut inflater = gix_zlib::Inflate::default();
     loop {
         capture.check(cancelled)?;
         if !visited.insert(offset) {
             return Err(ReaderError::InvalidPack);
         }
-        let &(id, crc) = index
-            .by_offset
-            .get(&offset)
-            .ok_or(ReaderError::InvalidPack)?;
-        let end = index
-            .by_offset
-            .range((
-                std::ops::Bound::Excluded(offset),
-                std::ops::Bound::Unbounded,
-            ))
-            .next()
-            .map_or(pack.pack_end() as u64, |(offset, _)| *offset);
-        let bytes = pack
-            .entry_slice(offset..end)
-            .ok_or(ReaderError::InvalidPack)?;
-        if pack.entry_crc32(offset, bytes.len()) != crc {
-            return Err(ReaderError::InvalidPack);
-        }
+        let (id, entry, compressed) = entry_at(pack, index, offset)?;
         capture.check(cancelled)?;
-        let entry = data::Entry::from_bytes(bytes, offset, HashKind::Sha1)
-            .map_err(|_| ReaderError::InvalidPack)?;
-        let mut canonical = Vec::new();
-        entry
-            .header
-            .write_to(entry.decompressed_size, &mut canonical)
-            .map_err(|_| ReaderError::InvalidPack)?;
-        if bytes.get(..entry.header_size()) != Some(canonical.as_slice())
-            || entry.data_offset >= end
-        {
-            return Err(ReaderError::InvalidPack);
-        }
-        let size =
-            usize::try_from(entry.decompressed_size).map_err(|_| ReaderError::LimitExceeded)?;
-        if size > OBJECT_LIMIT {
-            return Err(ReaderError::LimitExceeded);
-        }
-        budget(&mut work, size, WORK_LIMIT)?;
-        capture.work(size, cancelled)?;
-        let mut payload = vec![0; size];
-        let consumed = pack
-            .decompress_entry(&entry, &mut inflater, &mut payload)
-            .map_err(|_| ReaderError::InvalidPack)?;
-        if entry.data_offset.checked_add(consumed as u64) != Some(end) {
-            return Err(ReaderError::InvalidPack);
-        }
-        capture.check(cancelled)?;
+        let end = entry.data_offset + compressed.len() as u64;
         let base = match entry.header {
             Header::OfsDelta { base_distance } => Some(
                 entry
@@ -474,25 +474,75 @@ fn reconstruct(
             if chain.len() >= DELTA_LIMIT {
                 return Err(ReaderError::LimitExceeded);
             }
-            budget(&mut instruction_bytes, size, INSTRUCTION_LIMIT)?;
-            let (base_size, result_size) = validate_delta(&payload, cancelled, capture)?;
-            (Some(base_size), result_size)
+            let mut sizes = [0; MAX_DELTA_HEADER];
+            let mut sizes =
+                inflate_prefix(compressed, &mut sizes).ok_or(ReaderError::InvalidPack)?;
+            (Some(read_size(&mut sizes)?), read_size(&mut sizes)?)
         } else {
+            let size =
+                usize::try_from(entry.decompressed_size).map_err(|_| ReaderError::LimitExceeded)?;
             (None, size)
         };
+        if chain
+            .last()
+            .is_some_and(|child| child.base_size != Some(result_size))
+        {
+            return Err(ReaderError::InvalidPack);
+        }
+        let kind = entry.header.as_kind();
         chain.push(ChainEntry {
             id,
             entry,
+            end,
             result_size,
             base_size,
         });
-        match base {
-            Some(base) => offset = base,
-            None => break,
+        match (base, kind) {
+            (Some(base), _) => offset = base,
+            (None, Some(kind)) => return Ok((chain, kind)),
+            (None, None) => return Err(ReaderError::InvalidPack),
         }
     }
-    // Check declared base/result sizes from oldest to newest before handing the chain to Gitoxide.
-    let mut previous_size = None;
+}
+
+fn reconstruct(
+    pack: &data::File<Vec<u8>>,
+    index: &PackIndex,
+    offset: u64,
+    cancelled: &AtomicBool,
+    capture: &mut ReadBudget,
+) -> Result<Located, ReaderError> {
+    let (chain, kind) = chain(pack, index, offset, cancelled, capture)?;
+    // The result decides. A larger base also makes this one object unavailable,
+    // because rebuilding it would need a member above the same limit.
+    if chain.iter().any(|item| item.result_size > OBJECT_LIMIT) {
+        return Ok(Located::TooLarge(kind));
+    }
+    let mut instruction_bytes = 0;
+    let mut work = 0;
+    let mut inflater = gix_zlib::Inflate::default();
+    for item in &chain {
+        capture.check(cancelled)?;
+        let size = usize::try_from(item.entry.decompressed_size)
+            .ok()
+            .filter(|size| *size <= OBJECT_LIMIT)
+            .ok_or(ReaderError::LimitExceeded)?;
+        budget(&mut work, size, WORK_LIMIT)?;
+        capture.work(size, cancelled)?;
+        let mut payload = vec![0; size];
+        let consumed = pack
+            .decompress_entry(&item.entry, &mut inflater, &mut payload)
+            .map_err(|_| ReaderError::InvalidPack)?;
+        if item.entry.data_offset.checked_add(consumed as u64) != Some(item.end) {
+            return Err(ReaderError::InvalidPack);
+        }
+        capture.check(cancelled)?;
+        if item.base_size.is_some() {
+            budget(&mut instruction_bytes, size, INSTRUCTION_LIMIT)?;
+            validate_delta(&payload, cancelled, capture)?;
+        }
+    }
+    // Bound the reconstruction work before handing the chain to Gitoxide.
     let mut cumulative = 0;
     let mut decoded = Vec::new();
     let largest = chain
@@ -519,10 +569,6 @@ fn reconstruct(
     };
     for item in chain.iter().rev() {
         capture.check(cancelled)?;
-        if item.base_size != previous_size {
-            return Err(ReaderError::InvalidPack);
-        }
-        previous_size = Some(item.result_size);
         // Each decode may repeat its prefix. Charge all inflated and reconstructed bytes.
         budget(
             &mut cumulative,
@@ -571,7 +617,7 @@ fn reconstruct(
         data: decoded.into_boxed_slice().into_vec(),
     };
     capture.check(cancelled)?;
-    Ok(object)
+    Ok(Located::Object(object))
 }
 
 fn read_size(bytes: &mut &[u8]) -> Result<usize, ReaderError> {
@@ -584,11 +630,7 @@ fn read_size(bytes: &mut &[u8]) -> Result<usize, ReaderError> {
         }
         value |= low << shift;
         if byte & 128 == 0 {
-            return if value <= OBJECT_LIMIT {
-                Ok(value)
-            } else {
-                Err(ReaderError::LimitExceeded)
-            };
+            return Ok(value);
         }
     }
     Err(ReaderError::InvalidPack)
@@ -605,7 +647,7 @@ fn validate_delta(
     mut bytes: &[u8],
     cancelled: &AtomicBool,
     capture: &ReadBudget,
-) -> Result<(usize, usize), ReaderError> {
+) -> Result<(), ReaderError> {
     let base_size = read_size(&mut bytes)?;
     let result_size = read_size(&mut bytes)?;
     let mut written = 0usize;
@@ -649,5 +691,5 @@ fn validate_delta(
         return Err(ReaderError::InvalidPack);
     }
     capture.check(cancelled)?;
-    Ok((base_size, result_size))
+    Ok(())
 }

@@ -4,7 +4,7 @@
 //! its generation. These operations only inspect data already captured in it.
 #[cfg(unix)]
 use crate::repository::ComparisonSnapshot;
-use crate::repository::{CapturedEntry, CapturedEntryKind};
+use crate::repository::{CapturedContent, CapturedEntry, CapturedEntryKind, MAX_SIDE_FILES};
 use gix_hash::ObjectId;
 use std::{
     cmp::Ordering,
@@ -18,7 +18,11 @@ mod lines;
 
 pub use lines::{DiffLine, Hunk, LineKind, LineRange};
 
-const MAX_ENTRIES: usize = 32768;
+/// The most changed files that a comparison can list and open. Above it, capture
+/// loads no content and the viewer receives only the total.
+pub(crate) const MAX_LISTED_FILES: usize = 2000;
+/// Every file on both sides can differ, and the total must still be exact.
+const MAX_ENTRIES: usize = 2 * MAX_SIDE_FILES;
 const MAX_PATH_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 const CONTEXT_LINES: usize = 3;
@@ -45,6 +49,8 @@ pub enum DiffError {
     UnknownFile,
     InvalidSnapshot,
     InconsistentEdit,
+    /// A selected side has no captured content, so no diff can be computed.
+    NotCaptured,
 }
 
 impl fmt::Display for DiffError {
@@ -56,6 +62,7 @@ impl fmt::Display for DiffError {
             Self::UnknownFile => f.write_str("unknown changed file"),
             Self::InvalidSnapshot => f.write_str("invalid comparison snapshot entry"),
             Self::InconsistentEdit => f.write_str("inconsistent line edit"),
+            Self::NotCaptured => f.write_str("file content was not captured"),
         }
     }
 }
@@ -194,9 +201,14 @@ impl<'a> FileChange<'a> {
             .target
             .or(self.base)
             .ok_or(DiffError::InvalidSnapshot)?;
+        let family = EntryFamily::of(entry);
+        // Equal identities need no content, so this result survives its absence.
+        if family == EntryFamily::Regular && !self.content_changed() {
+            return Ok(FileDetail::MetadataOnly);
+        }
         let base = body(self.base, budget)?;
         let target = body(self.target, budget)?;
-        let detail = match EntryFamily::of(entry) {
+        let detail = match family {
             EntryFamily::Gitlink => FileDetail::Gitlink {
                 base: self.base.map(CapturedEntry::id),
                 target: self.target.map(CapturedEntry::id),
@@ -211,7 +223,6 @@ impl<'a> FileChange<'a> {
                 }
                 FileDetail::Symlink { base, target }
             }
-            EntryFamily::Regular if !self.content_changed() => FileDetail::MetadataOnly,
             EntryFamily::Regular => {
                 let old = base.unwrap_or_default();
                 let new = target.unwrap_or_default();
@@ -248,12 +259,15 @@ fn body<'a>(
 ) -> Result<Option<&'a [u8]>, DiffError> {
     let Some(entry) = entry else { return Ok(None) };
     match (entry.kind(), entry.content()) {
-        (CapturedEntryKind::Gitlink, None) => Ok(None),
-        (CapturedEntryKind::Gitlink, Some(_)) | (_, None) => Err(DiffError::InvalidSnapshot),
-        (_, Some(bytes)) if bytes.len() > budget.remaining.file_bytes => {
+        (CapturedEntryKind::Gitlink, CapturedContent::Gitlink) => Ok(None),
+        (CapturedEntryKind::Gitlink, _) | (_, CapturedContent::Gitlink) => {
+            Err(DiffError::InvalidSnapshot)
+        }
+        (_, CapturedContent::NotCaptured) => Err(DiffError::NotCaptured),
+        (_, CapturedContent::Bytes(bytes)) if bytes.len() > budget.remaining.file_bytes => {
             Err(DiffError::LimitExceeded(DiffLimit::InputBytes))
         }
-        (_, Some(bytes)) => Ok(Some(bytes)),
+        (_, CapturedContent::Bytes(bytes)) => Ok(Some(bytes)),
     }
 }
 

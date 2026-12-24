@@ -29,9 +29,11 @@ fn capture_ids(
     )
 }
 
-fn capture_tree(repo: &Repo, tree: ObjectId) -> Result<CommittedSnapshot, ReaderError> {
-    let tip = commit(repo, tree, &[], "tip", 1);
-    capture_ids(&repo.open().unwrap(), tip, tip, None)
+/// Compare a tree with an empty one, so that all of its entries differ.
+fn capture_tree(repo: &Repo, root: ObjectId) -> Result<CommittedSnapshot, ReaderError> {
+    let base = commit(repo, tree(repo, &[]), &[], "base", 1);
+    let tip = commit(repo, root, &[base], "tip", 1);
+    capture_ids(&repo.open().unwrap(), base, tip, None)
 }
 
 // SR-28, SR-29, SR-30: only content addresses are read, never logical paths.
@@ -60,6 +62,15 @@ fn raw_paths_modes_and_content_are_captured() {
         ],
     );
     let result = capture_tree(&repo, root).unwrap();
+    let comparison = result.comparison();
+    let reverse = capture_ids(
+        &repo.open().unwrap(),
+        comparison.target.commit,
+        comparison.effective_base.commit,
+        Some(ComparisonMode::Direct),
+    )
+    .unwrap();
+    assert!(result.base().is_empty() && reverse.target().is_empty());
     let expected = [
         (
             b"a/script".as_slice(),
@@ -95,13 +106,13 @@ fn raw_paths_modes_and_content_are_captured() {
             None,
         ),
     ];
-    for entries in [result.base(), result.target()] {
+    for entries in [result.target(), reverse.base()] {
         assert_eq!(entries.len(), expected.len());
         for (entry, (path, kind, id, bytes)) in entries.iter().zip(expected) {
             assert_eq!(entry.path(), path);
             assert_eq!(entry.kind(), kind);
             assert_eq!(entry.id(), id);
-            assert_eq!(entry.content(), bytes);
+            assert_eq!(entry.bytes(), bytes);
         }
     }
     assert!(capture_tree(&repo, empty_tree).unwrap().target().is_empty());
@@ -143,7 +154,7 @@ fn merge_base_capture_uses_only_effective_tree_and_pins_content() {
     write_ref(&repo, "HEAD", root.to_string().as_bytes());
     fs::remove_file(repo.loose_path(new)).unwrap();
     assert_eq!(
-        snapshot.target()[0].content(),
+        snapshot.target()[0].bytes(),
         Some(b"new-fixture".as_slice())
     );
     assert_eq!(snapshot.comparison().target.commit, tip);
@@ -305,34 +316,49 @@ fn path_and_depth_limits_are_exact() {
 #[test]
 fn tree_limits_and_read_budget_are_shared_across_both_sides() {
     let repo = Repo::new();
+    // Each side repeats one subtree, and all four files hold the same object.
     let blob = repo.write_object(Kind::Blob, b"abc");
-    let child = tree(&repo, &[(b"100644", b"f", blob)]);
-    let root = tree(&repo, &[(b"40000", b"a", child), (b"40000", b"b", child)]);
-    let tip = commit(&repo, root, &[], "tip", 1).to_string();
+    let side = |mode: &[u8], parents: &[ObjectId]| {
+        let child = tree(&repo, &[(mode, b"f", blob)]);
+        let root = tree(&repo, &[(b"40000", b"a", child), (b"40000", b"b", child)]);
+        (root, child, commit(&repo, root, parents, "tip", 1))
+    };
+    let (root, child, base) = side(b"100644", &[]);
+    let (_, _, tip) = side(b"100755", &[]);
+    let (base, tip) = (base.to_string(), tip.to_string());
     let reader = repo.open().unwrap();
     let cancel = AtomicBool::new(false);
     let capture_with = |read_budget, tree_budget| {
         reader.capture_budgeted(
+            base.as_bytes(),
             tip.as_bytes(),
-            tip.as_bytes(),
-            None,
+            Some(ComparisonMode::Direct),
             &cancel,
             read_budget,
             tree_budget,
         )
     };
-    let active = reader.read_object(root, &cancel).unwrap().data().len()
-        + reader.read_object(child, &cancel).unwrap().data().len();
+    // Both trees at one path are open together, on every level.
+    let active = 2
+        * (reader.read_object(root, &cancel).unwrap().data().len()
+            + reader.read_object(child, &cancel).unwrap().data().len());
     let exact = || TreeBudget {
         entries: 8,
         path_bytes: 16,
-        content_bytes: 12,
+        content_bytes: 3,
+        side_files: 2,
         active_tree_bytes: active,
     };
     let mut reads = ReadBudget::comparison();
-    // One cached commit and five distinct reads per side, including repeated subtree/blob occurrences.
-    reads.lookups = 11;
-    assert!(capture_with(reads, exact()).is_ok());
+    // Two commits, three tree reads per side including the repeated subtree, and
+    // the only distinct blob once.
+    reads.lookups = 9;
+    // The executable bit makes the last mode digit differ, not the tree sizes.
+    let captured = capture_with(reads, exact()).unwrap();
+    assert_eq!((captured.base().len(), captured.target().len()), (2, 2));
+    for entry in captured.base().iter().chain(captured.target()) {
+        assert_eq!(entry.bytes(), Some(b"abc".as_slice()));
+    }
     for tree_budget in [
         TreeBudget {
             entries: 7,
@@ -343,7 +369,7 @@ fn tree_limits_and_read_budget_are_shared_across_both_sides() {
             ..exact()
         },
         TreeBudget {
-            content_bytes: 11,
+            side_files: 1,
             ..exact()
         },
         TreeBudget {
@@ -357,7 +383,7 @@ fn tree_limits_and_read_budget_are_shared_across_both_sides() {
         );
     }
     let mut reads = ReadBudget::comparison();
-    reads.lookups = 10;
+    reads.lookups = 8;
     assert_eq!(
         capture_with(reads, exact()).unwrap_err(),
         ReaderError::LimitExceeded
@@ -374,6 +400,7 @@ fn linked_layout_captures_common_tree_objects() {
     let repo = Repo::new();
     let file = repo.write_object(Kind::Blob, b"shared-fixture");
     let root = tree(&repo, &[(b"100644", b"file", file)]);
+    let base = commit(&repo, tree(&repo, &[]), &[], "base", 1).to_string();
     let main = commit(&repo, root, &[], "main", 1);
     let worktree = Fixture::new();
     let git = repo.git.join("worktrees/linked");
@@ -400,10 +427,15 @@ fn linked_layout_captures_common_tree_objects() {
     )
     .unwrap();
     let result = reader
-        .capture_committed_comparison(b"HEAD", b"HEAD", None, &AtomicBool::new(false))
+        .capture_committed_comparison(
+            base.as_bytes(),
+            b"HEAD",
+            Some(ComparisonMode::Direct),
+            &AtomicBool::new(false),
+        )
         .unwrap();
     assert_eq!(
-        result.target()[0].content(),
+        result.target()[0].bytes(),
         Some(b"shared-fixture".as_slice())
     );
 }
@@ -414,8 +446,51 @@ fn snapshot_diagnostics_redact_paths_ids_and_content() {
     let file = repo.write_object(Kind::Blob, b"fixture-private-content");
     let root = tree(&repo, &[(b"100644", b"fixture-private-path", file)]);
     let result = capture_tree(&repo, root).unwrap();
-    for debug in [format!("{result:?}"), format!("{:?}", result.base()[0])] {
+    for debug in [format!("{result:?}"), format!("{:?}", result.target()[0])] {
         assert!(!debug.contains("fixture-private"));
         assert!(!debug.contains(&file.to_string()));
     }
+}
+
+// SR-31: every occurrence of a subtree is one lookup, up to the operation limit.
+#[test]
+fn object_lookups_are_bounded_per_operation() {
+    let repo = Repo::new();
+    let blob = repo.write_object(Kind::Blob, b"file");
+    let child = tree(&repo, &[(b"100644", b"f", blob)]);
+    // Two commits and two roots also need a lookup.
+    for (directories, accepted) in [(16_380, true), (16_381, false)] {
+        let names: Vec<_> = (0..directories).map(|n| format!("d{n:05}")).collect();
+        let entries: Vec<_> = names
+            .iter()
+            .map(|name| (b"40000".as_slice(), name.as_bytes(), child))
+            .collect();
+        let result = capture_tree(&repo, tree(&repo, &entries));
+        match result {
+            Ok(result) => assert!(accepted && result.target().len() == directories),
+            Err(error) => assert!(!accepted && error == ReaderError::LimitExceeded),
+        }
+    }
+}
+
+// SR-28, T-14: equal but invalid roots are not equal content, and a blob is not
+// a directory even when its bytes would parse as one.
+#[test]
+fn equal_null_roots_and_disguised_trees_are_rejected() {
+    let repo = Repo::new();
+    let null = ObjectId::null(HashKind::Sha1);
+    let base = commit(&repo, null, &[], "base", 1);
+    let tip = commit(&repo, null, &[base], "tip", 1);
+    assert_eq!(
+        capture_ids(&repo.open().unwrap(), base, tip, None).unwrap_err(),
+        ReaderError::InvalidObject
+    );
+    let blob = repo.write_object(Kind::Blob, b"file");
+    let bytes = [b"100644 f\0".as_slice(), blob.as_slice()].concat();
+    let disguised = repo.write_object(Kind::Blob, &bytes);
+    let root = tree(&repo, &[(b"40000", b"dir", disguised)]);
+    assert_eq!(
+        capture_tree(&repo, root).unwrap_err(),
+        ReaderError::InvalidObject
+    );
 }

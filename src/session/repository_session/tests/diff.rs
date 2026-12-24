@@ -63,7 +63,7 @@ fn computed_manifest_and_detail_from_authorized_capture() {
         && row["ending"] == "none"));
 }
 
-fn manifest(id: &str, generation: u64) -> RepositoryRequest<'_> {
+pub(super) fn manifest(id: &str, generation: u64) -> RepositoryRequest<'_> {
     RepositoryRequest::Manifest {
         comparison_id: id,
         generation,
@@ -72,7 +72,11 @@ fn manifest(id: &str, generation: u64) -> RepositoryRequest<'_> {
     }
 }
 
-fn detail<'a>(id: &'a str, generation: u64, selection: &'a str) -> RepositoryRequest<'a> {
+pub(super) fn detail<'a>(
+    id: &'a str,
+    generation: u64,
+    selection: &'a str,
+) -> RepositoryRequest<'a> {
     RepositoryRequest::Detail {
         comparison_id: id,
         generation,
@@ -81,7 +85,7 @@ fn detail<'a>(id: &'a str, generation: u64, selection: &'a str) -> RepositoryReq
     }
 }
 
-fn json_response(response: RepositoryResponse) -> Value {
+pub(super) fn json_response(response: RepositoryResponse) -> Value {
     let (generation, bytes) = match response {
         RepositoryResponse::Manifest { generation, bytes }
         | RepositoryResponse::Detail {
@@ -96,14 +100,19 @@ fn json_response(response: RepositoryResponse) -> Value {
     json
 }
 
-fn files(manager: &RepositorySessionManager, token: &str, id: &str, generation: u64) -> Value {
+pub(super) fn files(
+    manager: &RepositorySessionManager,
+    token: &str,
+    id: &str,
+    generation: u64,
+) -> Value {
     let result = json_response(manager.dispatch(token, manifest(id, generation)).unwrap());
     assert_eq!(result["id"], 17);
     assert_eq!(result["result"]["id"], id);
     result["result"]["files"].clone()
 }
 
-fn file<'a>(files: &'a Value, path: &[u8]) -> &'a Value {
+pub(super) fn file<'a>(files: &'a Value, path: &[u8]) -> &'a Value {
     let hex = encode_hex(path);
     files
         .as_array()
@@ -113,11 +122,11 @@ fn file<'a>(files: &'a Value, path: &[u8]) -> &'a Value {
         .expect("changed file")
 }
 
-fn selection<'a>(files: &'a Value, path: &[u8]) -> &'a str {
+pub(super) fn selection<'a>(files: &'a Value, path: &[u8]) -> &'a str {
     file(files, path)["id"].as_str().unwrap()
 }
 
-fn selected_detail(
+pub(super) fn selected_detail(
     manager: &RepositorySessionManager,
     token: &str,
     id: &str,
@@ -135,7 +144,7 @@ fn selected_detail(
     result["result"]["detail"].clone()
 }
 
-fn reconstructed(detail: &Value, side: &str) -> Vec<u8> {
+pub(super) fn reconstructed(detail: &Value, side: &str) -> Vec<u8> {
     let mut result = Vec::new();
     for hunk in detail["hunks"].as_array().unwrap() {
         for row in hunk["rows"].as_array().unwrap() {
@@ -454,7 +463,7 @@ fn merge_base_computed_diff_pins_original_committed_content() {
     assert_eq!(manager.dispatch(&token, refresh(&id, 1)), Err(DENIED));
 }
 
-fn page(id: &str, generation: u64, after: u64) -> RepositoryRequest<'_> {
+pub(super) fn page(id: &str, generation: u64, after: u64) -> RepositoryRequest<'_> {
     RepositoryRequest::Manifest {
         comparison_id: id,
         generation,

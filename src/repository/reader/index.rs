@@ -3,7 +3,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 const INDEX_LIMIT: usize = 8 * 1024 * 1024;
-const ENTRY_LIMIT: usize = 32768;
+const ENTRY_LIMIT: usize = MAX_SIDE_FILES;
 const EXTENSION_LIMIT: usize = 1024;
 const HASH_LEN: usize = 20;
 const ENTRY_HEADER: usize = 62;
@@ -28,6 +28,7 @@ pub struct IndexComparisonSnapshot {
     target_endpoint: IndexComparisonEndpoint,
     pub(super) base: Vec<CapturedEntry>,
     pub(super) target: Vec<CapturedEntry>,
+    pub(super) pinned: Vec<content::Identity>,
 }
 
 impl std::fmt::Debug for IndexComparisonSnapshot {
@@ -60,11 +61,20 @@ impl IndexComparisonSnapshot {
 }
 
 impl RepositoryReader {
-    /// Capture the full staged state of the selected worktree.
-    pub fn capture_index(&self, cancelled: &AtomicBool) -> Result<Vec<CapturedEntry>, ReaderError> {
+    /// The full staged state with content, as if every entry had changed.
+    #[cfg(test)]
+    pub(super) fn capture_index(
+        &self,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<CapturedEntry>, ReaderError> {
         let mut budget = ReadBudget::comparison();
         self.validate_metadata(&mut budget, cancelled)?;
-        capture(self, cancelled, &mut budget, &mut tree::TreeBudget::new())
+        let mut entries = tree::TreeBudget::new();
+        let bytes = read_index(self, cancelled, &mut budget)?;
+        let staged = identities(&plan(bytes.as_deref(), cancelled, &budget, &mut entries)?);
+        let store = content::ContentStore::new(entries.content_bytes, None);
+        content::load(self, Vec::new(), staged, store, cancelled, &mut budget)
+            .map(|(_, staged)| staged)
     }
 
     /// Capture a direct comparison between a committed revision and the index.
@@ -103,18 +113,23 @@ impl RepositoryReader {
             _ => return Err(ReaderError::UnsupportedComparison),
         };
         let (endpoint, mut budget) = revision::resolve_one(self, revision, cancelled, budget)?;
-        let index = capture(self, cancelled, &mut budget, &mut entry_budget)?;
-        let committed = tree::capture_single(
+        let pinned = tree::list(
             self,
             endpoint.tree,
             cancelled,
             &mut budget,
             &mut entry_budget,
         )?;
-        budget.check(cancelled)?;
-        let index = (IndexComparisonEndpoint::Index, index);
-        let committed = (IndexComparisonEndpoint::Committed(endpoint), committed);
-        let ((base_endpoint, base), (target_endpoint, target)) = if index_is_base {
+        let (base, target) = content::LocalCapture {
+            pinned: Some(&pinned),
+            work: false,
+            local_is_base: index_is_base,
+            previous: None,
+        }
+        .capture(self, cancelled, &mut budget, &mut entry_budget)?;
+        let index = IndexComparisonEndpoint::Index;
+        let committed = IndexComparisonEndpoint::Committed(endpoint);
+        let (base_endpoint, target_endpoint) = if index_is_base {
             (index, committed)
         } else {
             (committed, index)
@@ -124,6 +139,7 @@ impl RepositoryReader {
             target_endpoint,
             base,
             target,
+            pinned,
         })
     }
 }
@@ -133,17 +149,6 @@ pub(super) struct Entry<'a> {
     pub(super) id: ObjectId,
     pub(super) kind: CapturedEntryKind,
     pub(super) skip_worktree: bool,
-}
-
-fn capture(
-    reader: &RepositoryReader,
-    cancelled: &AtomicBool,
-    budget: &mut ReadBudget,
-    entry_budget: &mut tree::TreeBudget,
-) -> Result<Vec<CapturedEntry>, ReaderError> {
-    let bytes = read_index(reader, cancelled, budget)?;
-    let entries = plan(bytes.as_deref(), cancelled, budget, entry_budget)?;
-    materialize(reader, &entries, cancelled, budget, entry_budget)
 }
 
 pub(super) fn read_index(
@@ -172,28 +177,16 @@ pub(super) fn plan<'a>(
     }
 }
 
-pub(super) fn materialize(
-    reader: &RepositoryReader,
-    entries: &[Entry<'_>],
-    cancelled: &AtomicBool,
-    budget: &mut ReadBudget,
-    entry_budget: &mut tree::TreeBudget,
-) -> Result<Vec<CapturedEntry>, ReaderError> {
-    let mut captured = Vec::new();
-    for entry in entries {
-        budget.check(cancelled)?;
-        captured.push(tree::capture_leaf(
-            reader,
-            entry.path.to_vec(),
-            entry.id,
-            entry.kind,
-            cancelled,
-            budget,
-            entry_budget,
-        )?);
-    }
-    budget.check(cancelled)?;
-    Ok(captured)
+/// Index entries are validated as strictly sorted, so this is a sorted listing.
+pub(super) fn identities(entries: &[Entry<'_>]) -> Vec<content::Identity> {
+    entries
+        .iter()
+        .map(|entry| content::Identity {
+            path: entry.path.to_vec(),
+            id: entry.id,
+            kind: entry.kind,
+        })
+        .collect()
 }
 
 fn take<'a>(data: &mut &'a [u8], length: usize) -> Result<&'a [u8], ReaderError> {

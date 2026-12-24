@@ -1,5 +1,8 @@
 //! Byte-oriented Gitoxide integration. All filesystem access goes through the layout grant.
-use super::{AuthorizedDirectory, CapturedEntry, CapturedEntryKind, LayoutError, RepositoryLayout};
+use super::{
+    AuthorizedDirectory, CapturedEntry, CapturedEntryKind, LayoutError, MAX_SIDE_FILES,
+    RepositoryLayout,
+};
 use gix_hash::{Kind as HashKind, ObjectId};
 use gix_object::{Kind, ObjectRef};
 use std::{
@@ -13,6 +16,8 @@ const CONFIG_LIMIT: usize = 64 * 1024;
 const PACKED_REFS_LIMIT: usize = 1024 * 1024;
 const OBJECT_LIMIT: usize = 4 * 1024 * 1024;
 const HEADER_LIMIT: usize = 64;
+/// Compressed bytes examined to learn the size of a loose object.
+const LOOSE_PREFIX: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReaderError {
@@ -26,6 +31,8 @@ pub enum ReaderError {
     PackUnavailable,
     MissingObject,
     LimitExceeded,
+    /// One object is too large. Unlike `LimitExceeded`, no shared budget ran out.
+    ObjectTooLarge,
     Cancelled,
     InvalidRevision,
     MissingRevision,
@@ -67,6 +74,7 @@ impl std::fmt::Display for ReaderError {
             Self::MissingObject => f.write_str("Git object missing"),
             Self::InvalidObject => f.write_str("malformed or mismatched Git object"),
             Self::LimitExceeded => f.write_str("repository read exceeds its limit"),
+            Self::ObjectTooLarge => f.write_str("Git object exceeds the object size limit"),
             Self::Cancelled => f.write_str("repository read cancelled"),
             Self::InvalidRevision => f.write_str("invalid or unsupported revision"),
             Self::MissingRevision => f.write_str("revision missing or unborn"),
@@ -114,6 +122,23 @@ impl GitObject {
     }
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+}
+
+/// The outcome of looking up one object. Being too large is a result rather than
+/// an error, so that no failure can be mistaken for it. The kind comes from the
+/// object's header; its content was not read or verified.
+enum Located {
+    Object(GitObject),
+    TooLarge(Kind),
+}
+
+impl Located {
+    fn into_object(self) -> Result<GitObject, ReaderError> {
+        match self {
+            Self::Object(object) => Ok(object),
+            Self::TooLarge(_) => Err(ReaderError::ObjectTooLarge),
+        }
     }
 }
 
@@ -199,9 +224,18 @@ impl RepositoryReader {
         cancelled: &AtomicBool,
         budget: &mut ReadBudget,
     ) -> Result<GitObject, ReaderError> {
+        self.locate(id, cancelled, budget)?.into_object()
+    }
+
+    fn locate(
+        &self,
+        id: ObjectId,
+        cancelled: &AtomicBool,
+        budget: &mut ReadBudget,
+    ) -> Result<Located, ReaderError> {
         budget.check(cancelled)?;
         ReadBudget::charge(&mut budget.lookups, 1)?;
-        match self.read_loose_budgeted(id, cancelled, budget) {
+        match self.locate_loose(id, cancelled, budget) {
             Err(ReaderError::MissingOrPackedObject) => {
                 pack::read(&self.objects, id, cancelled, budget)
             }
@@ -215,15 +249,16 @@ impl RepositoryReader {
         id: ObjectId,
         cancelled: &AtomicBool,
     ) -> Result<LooseObject, ReaderError> {
-        self.read_loose_budgeted(id, cancelled, &mut ReadBudget::unlimited())
+        self.locate_loose(id, cancelled, &mut ReadBudget::unlimited())?
+            .into_object()
     }
 
-    fn read_loose_budgeted(
+    fn locate_loose(
         &self,
         id: ObjectId,
         cancelled: &AtomicBool,
         budget: &mut ReadBudget,
-    ) -> Result<LooseObject, ReaderError> {
+    ) -> Result<Located, ReaderError> {
         budget.check(cancelled)?;
         if id.kind() != HashKind::Sha1 {
             return Err(ReaderError::UnsupportedMetadata);
@@ -234,23 +269,38 @@ impl RepositoryReader {
         budget.check(cancelled)?;
         let hex = id.to_string();
         let path = Path::new(&hex[..2]).join(&hex[2..]);
-        let compressed = budget
-            .read(&self.objects, &path, OBJECT_LIMIT, cancelled)?
+        let file = self
+            .objects
+            .open_optional_file(&path)?
             .ok_or(ReaderError::MissingOrPackedObject)?;
-        let decoded = inflate_budgeted(&compressed, cancelled, budget)?;
-        budget.check(cancelled)?;
-        let (kind, size, offset) =
-            gix_object::decode::loose_header(&decoded[..decoded.len().min(HEADER_LIMIT)])
-                .map_err(|_| ReaderError::InvalidObject)?;
-        if size > OBJECT_LIMIT as u64 {
+        // Learn the declared size before reading or inflating the whole object.
+        let stored = file.size()?;
+        if stored.min(LOOSE_PREFIX) > budget.files {
             return Err(ReaderError::LimitExceeded);
         }
-        let data = &decoded[offset..];
-        if data.len() as u64 != size
-            || decoded[..offset] != *gix_object::encode::loose_header(kind, size)
+        let prefix = file.prefix(LOOSE_PREFIX)?;
+        let (kind, size, offset) = loose_header(&prefix)?;
+        if size > OBJECT_LIMIT || stored > OBJECT_LIMIT {
+            // An incompressible object is stored slightly larger than its content.
+            // Anything beyond that is not an honest encoding of the declared size.
+            if size <= OBJECT_LIMIT && stored > size + size / 1024 + 2 * HEADER_LIMIT {
+                return Err(ReaderError::LimitExceeded);
+            }
+            ReadBudget::charge(&mut budget.files, prefix.len())?;
+            file.verify()?;
+            budget.check(cancelled)?;
+            return Ok(Located::TooLarge(kind));
+        }
+        let compressed = file.read(OBJECT_LIMIT.min(budget.files))?;
+        ReadBudget::charge(&mut budget.files, compressed.len())?;
+        let decoded = inflate_budgeted(&compressed, offset + size, cancelled, budget)?;
+        budget.check(cancelled)?;
+        if decoded.len() != offset + size
+            || decoded[..offset] != *gix_object::encode::loose_header(kind, size as u64)
         {
             return Err(ReaderError::InvalidObject);
         }
+        let data = &decoded[offset..];
         budget.check(cancelled)?;
         if gix_object::compute_hash(HashKind::Sha1, kind, data)
             .map_err(|_| ReaderError::InvalidObject)?
@@ -268,7 +318,7 @@ impl RepositoryReader {
             data: data.to_vec(),
         };
         budget.check(cancelled)?;
-        Ok(object)
+        Ok(Located::Object(object))
     }
 }
 
@@ -371,11 +421,48 @@ fn check_capture(deadline: Option<Instant>, cancelled: &AtomicBool) -> Result<()
 
 #[cfg(test)]
 fn inflate(input: &[u8], cancelled: &AtomicBool) -> Result<Vec<u8>, ReaderError> {
-    inflate_budgeted(input, cancelled, &mut ReadBudget::unlimited())
+    inflate_budgeted(input, OBJECT_LIMIT, cancelled, &mut ReadBudget::unlimited())
 }
 
+/// Inflate at most `output.len()` leading bytes and return those produced.
+fn inflate_prefix<'a>(input: &[u8], output: &'a mut [u8]) -> Option<&'a [u8]> {
+    let mut decoder = gix_zlib::Decompress::new();
+    loop {
+        let (read, written) = (decoder.total_in() as usize, decoder.total_out() as usize);
+        let status = decoder
+            .decompress(
+                &input[read..],
+                &mut output[written..],
+                gix_zlib::FlushDecompress::None,
+            )
+            .ok()?;
+        let total = decoder.total_out() as usize;
+        if status == gix_zlib::Status::StreamEnd
+            || total == output.len()
+            || (total == written && decoder.total_in() as usize == read)
+        {
+            return Some(&output[..total]);
+        }
+    }
+}
+
+/// The kind, declared size and length of a canonical loose object header.
+fn loose_header(compressed: &[u8]) -> Result<(Kind, usize, usize), ReaderError> {
+    let mut output = [0; HEADER_LIMIT];
+    let decoded = inflate_prefix(compressed, &mut output).ok_or(ReaderError::InvalidObject)?;
+    let (kind, size, offset) =
+        gix_object::decode::loose_header(decoded).map_err(|_| ReaderError::InvalidObject)?;
+    if decoded.get(..offset) != Some(gix_object::encode::loose_header(kind, size).as_slice()) {
+        return Err(ReaderError::InvalidObject);
+    }
+    let size = usize::try_from(size).map_err(|_| ReaderError::LimitExceeded)?;
+    Ok((kind, size, offset))
+}
+
+/// Inflate a complete stream. Producing more than the `declared` size is malformed.
 fn inflate_budgeted(
     input: &[u8],
+    declared: usize,
     cancelled: &AtomicBool,
     budget: &mut ReadBudget,
 ) -> Result<Vec<u8>, ReaderError> {
@@ -397,14 +484,11 @@ fn inflate_budgeted(
             )
             .map_err(|_| ReaderError::InvalidObject)?;
         let written = decoder.total_out() as usize - before_out;
-        if result.len() + written > OBJECT_LIMIT + HEADER_LIMIT {
-            return Err(ReaderError::LimitExceeded);
+        if result.len() + written > declared {
+            return Err(ReaderError::InvalidObject);
         }
         budget.work(written, cancelled)?;
         result.extend_from_slice(&output[..written]);
-        if result.len() >= HEADER_LIMIT && !result[..HEADER_LIMIT].contains(&0) {
-            return Err(ReaderError::InvalidObject);
-        }
         if status == gix_zlib::Status::StreamEnd {
             if decoder.total_in() as usize != input.len() {
                 return Err(ReaderError::InvalidObject);
@@ -443,7 +527,7 @@ impl ReadBudget {
         Self {
             files: 512 * 1024 * 1024,
             work: 512 * 1024 * 1024,
-            lookups: 4096,
+            lookups: 16384,
             deadline: Some(capture_time() + Duration::from_secs(30)),
             packs: Default::default(),
         }
@@ -487,6 +571,7 @@ impl ReadBudget {
     }
 }
 
+mod content;
 mod index;
 mod pack;
 mod revision;

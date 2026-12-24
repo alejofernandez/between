@@ -7,7 +7,7 @@ use rustix::{
 use std::{
     ffi::OsStr,
     io::Read,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::FileExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -63,6 +63,15 @@ impl AuthorizedDirectory {
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, LayoutError> {
         self.read_components(&self.checked_components(relative)?, max_bytes)
+    }
+
+    /// Open a file under the same checks, so its size and first bytes can be
+    /// examined before deciding whether to read it.
+    pub(super) fn open_optional_file<'a>(
+        &self,
+        relative: &'a Path,
+    ) -> Result<Option<CheckedFile<'a>>, LayoutError> {
+        self.open_components(&self.checked_components(relative)?)
     }
 
     pub(super) fn entry_exists(&self, relative: &Path) -> Result<bool, LayoutError> {
@@ -211,6 +220,15 @@ impl AuthorizedDirectory {
         components: &[&OsStr],
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, LayoutError> {
+        self.open_components(components)?
+            .map(|file| file.read(max_bytes))
+            .transpose()
+    }
+
+    fn open_components<'a>(
+        &self,
+        components: &[&'a OsStr],
+    ) -> Result<Option<CheckedFile<'a>>, LayoutError> {
         let (name, parents) = components.split_last().ok_or(LayoutError::InvalidPath)?;
         let Some(parent) = self.open_directories_optional(parents)? else {
             return Ok(None);
@@ -246,7 +264,51 @@ impl AuthorizedDirectory {
         {
             return Err(LayoutError::Unavailable);
         }
-        let size = usize::try_from(after.st_size).map_err(|_| LayoutError::LimitExceeded)?;
+        Ok(Some(CheckedFile {
+            parent,
+            name,
+            stamp: after,
+            file: std::fs::File::from(fd),
+        }))
+    }
+}
+
+/// An opened regular file whose identity was verified. Consumers must finish
+/// with `read` or `verify` before trusting anything taken from it.
+pub(super) struct CheckedFile<'a> {
+    parent: OwnedFd,
+    name: &'a OsStr,
+    stamp: fs::Stat,
+    file: std::fs::File,
+}
+
+impl CheckedFile<'_> {
+    pub(super) fn size(&self) -> Result<usize, LayoutError> {
+        usize::try_from(self.stamp.st_size).map_err(|_| LayoutError::LimitExceeded)
+    }
+
+    /// Up to `limit` leading bytes. A later `read` still starts at the beginning.
+    pub(super) fn prefix(&self, limit: usize) -> Result<Vec<u8>, LayoutError> {
+        let mut result = vec![0; self.size()?.min(limit)];
+        self.file
+            .read_exact_at(&mut result, 0)
+            .map_err(|_| LayoutError::Unavailable)?;
+        Ok(result)
+    }
+
+    /// The file and its name are unchanged since it was opened.
+    pub(super) fn verify(&self) -> Result<(), LayoutError> {
+        let current = fs::fstat(&self.file).map_err(|_| LayoutError::Unavailable)?;
+        let named = fs::statat(&self.parent, self.name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| LayoutError::Unavailable)?;
+        if !same_stamp(&self.stamp, &current) || !same_stamp(&self.stamp, &named) {
+            return Err(LayoutError::Unavailable);
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(mut self, max_bytes: usize) -> Result<Vec<u8>, LayoutError> {
+        let size = self.size()?;
         if size > max_bytes {
             return Err(LayoutError::LimitExceeded);
         }
@@ -259,26 +321,18 @@ impl AuthorizedDirectory {
         result
             .try_reserve_exact(size)
             .map_err(|_| LayoutError::LimitExceeded)?;
-        let mut file = std::fs::File::from(fd);
-        (&mut file)
+        (&mut self.file)
             .take(ceiling)
             .read_to_end(&mut result)
             .map_err(|_| LayoutError::Unavailable)?;
         if result.len() > max_bytes {
             return Err(LayoutError::LimitExceeded);
         }
-        let after_read = fs::fstat(&file).map_err(|_| LayoutError::Unavailable)?;
-        if !same_stamp(&after, &after_read)
-            || result.len() != size
-            || !same_stamp(
-                &after,
-                &fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW)
-                    .map_err(|_| LayoutError::Unavailable)?,
-            )
-        {
+        if result.len() != size {
             return Err(LayoutError::Unavailable);
         }
-        Ok(Some(result))
+        self.verify()?;
+        Ok(result)
     }
 }
 
@@ -355,6 +409,66 @@ impl AuthorizedDirectory {
         })
     }
 
+    fn open_work_file(
+        &self,
+        name: &OsStr,
+        expected: &fs::Stat,
+    ) -> Result<std::fs::File, LayoutError> {
+        if expected.st_nlink != 1 {
+            return Err(LayoutError::Unavailable);
+        }
+        let fd = fs::openat(
+            &self.fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| LayoutError::Unavailable)?;
+        let opened = fs::fstat(&fd).map_err(|_| LayoutError::Unavailable)?;
+        if !same_stamp(expected, &opened) {
+            return Err(LayoutError::Unavailable);
+        }
+        Ok(std::fs::File::from(fd))
+    }
+
+    /// Pass a regular file to `consume` in chunks, under the checks of `work_file`.
+    /// The chunks are trustworthy only once this returns successfully.
+    pub(super) fn work_chunks<E: From<LayoutError>>(
+        &self,
+        name: &OsStr,
+        expected: &fs::Stat,
+        mut consume: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.work_verify(name, expected)?;
+        if FileType::from_raw_mode(expected.st_mode) != FileType::RegularFile {
+            return Err(LayoutError::Unavailable.into());
+        }
+        let mut file = self.open_work_file(name, expected)?;
+        let mut remaining =
+            u64::try_from(expected.st_size).map_err(|_| LayoutError::LimitExceeded)?;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = match file.read(&mut buffer) {
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(LayoutError::Unavailable.into()),
+            };
+            if read == 0 {
+                break;
+            }
+            remaining = remaining
+                .checked_sub(read as u64)
+                .ok_or(LayoutError::Unavailable)?;
+            consume(&buffer[..read])?;
+        }
+        let after = fs::fstat(&file).map_err(|_| LayoutError::Unavailable)?;
+        if remaining != 0 || !same_stamp(expected, &after) {
+            return Err(LayoutError::Unavailable.into());
+        }
+        self.work_verify(name, expected)?;
+        Ok(())
+    }
+
     pub(super) fn work_file(
         &self,
         name: &OsStr,
@@ -365,26 +479,12 @@ impl AuthorizedDirectory {
         let kind = FileType::from_raw_mode(expected.st_mode);
         let bytes = match kind {
             FileType::RegularFile => {
-                if expected.st_nlink != 1 {
-                    return Err(LayoutError::Unavailable);
-                }
                 let size =
                     usize::try_from(expected.st_size).map_err(|_| LayoutError::LimitExceeded)?;
                 if size > limit {
                     return Err(LayoutError::LimitExceeded);
                 }
-                let fd = fs::openat(
-                    &self.fd,
-                    name,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )
-                .map_err(|_| LayoutError::Unavailable)?;
-                let opened = fs::fstat(&fd).map_err(|_| LayoutError::Unavailable)?;
-                if !same_stamp(expected, &opened) {
-                    return Err(LayoutError::Unavailable);
-                }
-                let mut file = std::fs::File::from(fd);
+                let mut file = self.open_work_file(name, expected)?;
                 let mut data = Vec::new();
                 (&mut file)
                     .take((limit + 1) as u64)

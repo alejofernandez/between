@@ -3,6 +3,7 @@ use super::super::{
     tests::{Repo, commit, write_ref},
 };
 use super::*;
+use crate::repository::CapturedContent;
 use std::{
     fs,
     os::unix::{
@@ -33,7 +34,7 @@ fn captures_work_bytes() {
     put(&repo, "file", b"work");
     let entries = captured(&repo).unwrap();
     assert_eq!(entries[0].path(), b"file");
-    assert_eq!(entries[0].content(), Some(b"work".as_slice()));
+    assert_eq!(entries[0].bytes(), Some(b"work".as_slice()));
 }
 
 // SR-28, SR-39: repository-local precedence; ignored content including an oversized file is never opened.
@@ -86,7 +87,7 @@ fn ignore_precedence_and_tracked_descendants() {
             b"tracked.log"
         ]
     );
-    assert_eq!(entries[0].content(), Some(b"tracked".as_slice()));
+    assert_eq!(entries[0].bytes(), Some(b"tracked".as_slice()));
 }
 
 #[test]
@@ -138,12 +139,12 @@ fn working_modes_symlinks_gitlinks_and_raw_names() {
         ]
     );
     assert_eq!(entries[1].kind(), CapturedEntryKind::Executable);
-    assert_eq!(entries[1].content(), Some(b"\0\xff".as_slice()));
+    assert_eq!(entries[1].bytes(), Some(b"\0\xff".as_slice()));
     assert_eq!(entries[2].kind(), CapturedEntryKind::Symlink);
-    assert_eq!(entries[2].content(), Some(b"../outside".as_slice()));
+    assert_eq!(entries[2].bytes(), Some(b"../outside".as_slice()));
     assert_eq!(entries[3].kind(), CapturedEntryKind::Gitlink);
     assert_eq!(entries[3].id(), missing);
-    assert!(entries[3].content().is_none());
+    assert!(entries[3].bytes().is_none());
 }
 
 #[test]
@@ -173,9 +174,9 @@ fn compares_pinned_work_and_index_or_commit_both_directions() {
         assert_eq!(forward.mode(), ComparisonMode::Direct);
         assert_eq!(forward.target_endpoint(), WorkComparisonEndpoint::Work);
         assert_eq!(reverse.base_endpoint(), WorkComparisonEndpoint::Work);
-        assert_eq!(forward.base()[0].content(), Some(b"index".as_slice()));
+        assert_eq!(forward.base()[0].bytes(), Some(b"index".as_slice()));
         put(&repo, "file", b"changed");
-        assert_eq!(reverse.base()[0].content(), Some(b"work".as_slice()));
+        assert_eq!(reverse.base()[0].bytes(), Some(b"work".as_slice()));
         put(&repo, "file", b"work");
     }
     let missing = ObjectId::from_hex(b"3333333333333333333333333333333333333333").unwrap();
@@ -279,7 +280,20 @@ fn rejects_unsafe_or_changed_eligible_entries() {
         .unwrap()
         .set_len((OBJECT_LIMIT + 1) as u64)
         .unwrap();
-    assert_eq!(captured(&repo).unwrap_err(), ReaderError::LimitExceeded);
+    assert_eq!(
+        captured(&repo).unwrap()[0].content(),
+        CapturedContent::NotCaptured
+    );
+    // A large file passes the same link and identity checks while it is hashed.
+    let large = dir.work_stat(OsStr::new("large")).unwrap();
+    let chunks = |stamp| dir.work_chunks(OsStr::new("large"), stamp, |_| Ok::<_, LayoutError>(()));
+    assert_eq!(chunks(&large), Ok(()));
+    assert_eq!(chunks(&old), Err(LayoutError::Unavailable));
+    fs::hard_link(path(&repo, "large"), path(&repo, "large-alias")).unwrap();
+    assert_eq!(
+        captured(&repo).unwrap_err(),
+        ReaderError::Layout(LayoutError::Unavailable)
+    );
     assert_eq!(
         dir.work_stat(OsStr::new("a/b")).unwrap_err(),
         LayoutError::InvalidPath
@@ -290,7 +304,7 @@ fn rejects_unsafe_or_changed_eligible_entries() {
 fn cancellation_deadline_and_shared_capture_bounds() {
     let repo = Repo::new();
     put(&repo, "a", b"abc");
-    put(&repo, "b", b"abc");
+    put(&repo, "b", b"abd");
     let reader = repo.open().unwrap();
     let cancelled = AtomicBool::new(true);
     assert_eq!(
@@ -301,7 +315,7 @@ fn cancellation_deadline_and_shared_capture_bounds() {
     let mut budget = ReadBudget::comparison();
     budget.deadline = Some(Instant::now());
     assert_eq!(
-        capture(
+        capture_all(
             &reader,
             &[],
             &cancelled,
@@ -311,13 +325,13 @@ fn cancellation_deadline_and_shared_capture_bounds() {
         .unwrap_err(),
         ReaderError::DeadlineExceeded
     );
-    for (count, path_bytes, content_bytes) in [(2, 99, 99), (99, 2, 99), (99, 99, 5)] {
+    for (count, path_bytes, side_files) in [(2, 99, 99), (99, 2, 99), (99, 99, 1)] {
         let mut entries = tree::TreeBudget::new();
         entries.entries = count;
         entries.path_bytes = path_bytes;
-        entries.content_bytes = content_bytes;
+        entries.side_files = side_files;
         assert_eq!(
-            capture(
+            capture_all(
                 &reader,
                 &[],
                 &cancelled,
@@ -448,12 +462,12 @@ fn captures_tracked_type_changes_and_shared_comparison_budget() {
     );
     assert_eq!(result.target()[0].kind(), CapturedEntryKind::Executable);
     assert_eq!(result.target()[1].kind(), CapturedEntryKind::Symlink);
-    assert_eq!(result.target()[1].content(), Some(b"target".as_slice()));
-    // 2 staged entries + root metadata + directory + 2 working leaves; 6 staged
-    // bytes and 9 working bytes share a single content budget.
+    assert_eq!(result.target()[1].bytes(), Some(b"target".as_slice()));
+    // 2 staged entries + root metadata + directory + 2 working leaves; one staged
+    // object of 3 bytes and 9 working bytes share a single content budget.
     let mut budget = tree::TreeBudget::new();
     budget.entries = 6;
-    budget.content_bytes = 15;
+    budget.content_bytes = 12;
     assert!(
         reader
             .capture_work_budgeted(
@@ -468,23 +482,24 @@ fn captures_tracked_type_changes_and_shared_comparison_budget() {
     );
     let mut budget = tree::TreeBudget::new();
     budget.entries = 6;
-    budget.content_bytes = 14;
-    assert_eq!(
-        reader
-            .capture_work_budgeted(
-                b"INDEX",
-                b"WORK",
-                None,
-                &cancel,
-                ReadBudget::comparison(),
-                budget
-            )
-            .unwrap_err(),
-        ReaderError::LimitExceeded
-    );
+    budget.content_bytes = 11;
+    let limited = reader
+        .capture_work_budgeted(
+            b"INDEX",
+            b"WORK",
+            None,
+            &cancel,
+            ReadBudget::comparison(),
+            budget,
+        )
+        .unwrap();
+    // In path order only the larger link target no longer fits. The staged
+    // object of the last path is already stored.
+    assert_eq!(limited.target()[0].bytes(), Some(b"new".as_slice()));
+    assert_eq!(limited.target()[1].content(), CapturedContent::NotCaptured);
+    assert_eq!(limited.base()[1].bytes(), Some(b"old".as_slice()));
     let mut budget = tree::TreeBudget::new();
     budget.entries = 5;
-    budget.content_bytes = 15;
     assert_eq!(
         reader
             .capture_work_budgeted(
@@ -517,4 +532,51 @@ fn worktree_config_requires_explicit_activation() {
     put(&repo,".git/config",b"[core]\nrepositoryformatversion=1\nbare=false\nignorecase=false\n[extensions]\nworktreeConfig=true\n");
     let entries = captured(&repo).unwrap();
     assert_eq!(names(&entries), vec![b".gitignore".as_slice()]);
+}
+
+// SR-29, SR-31, T-11: a file that is hashed in chunks counts against the file
+// budget, and an edit while it is read is an error rather than a mixed identity.
+#[test]
+fn large_files_are_charged_and_verified_while_hashed() {
+    let repo = Repo::new();
+    let size = OBJECT_LIMIT + 1;
+    let (one, two) = (vec![b'1'; size], vec![b'2'; size]);
+    put(&repo, "one", &one);
+    put(&repo, "two", &two);
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let capture = |files| {
+        let mut budget = ReadBudget::comparison();
+        budget.files = files;
+        let mut entries = tree::TreeBudget::new();
+        capture_all(&reader, &[], &cancelled, &mut budget, &mut entries)
+            .map(|entries| (entries, budget.files))
+    };
+    // The configuration is read again before the walk.
+    let used = 1 << 30;
+    let used = used - capture(used).unwrap().1;
+    assert!(used >= 2 * size && used < 2 * size + 1024);
+    let (entries, left) = capture(used).unwrap();
+    assert_eq!(left, 0);
+    for (entry, bytes) in entries.iter().zip([&one, &two]) {
+        let id = gix_object::compute_hash(HashKind::Sha1, Kind::Blob, bytes).unwrap();
+        assert_eq!(entry.id(), id);
+        assert_eq!(entry.content(), CapturedContent::NotCaptured);
+    }
+    assert_eq!(capture(used - 1).unwrap_err(), ReaderError::LimitExceeded);
+
+    let dir = reader.layout.worktree();
+    let stamp = dir.work_stat(OsStr::new("one")).unwrap();
+    let mut chunks = 0;
+    let result = dir.work_chunks(OsStr::new("one"), &stamp, |_| {
+        chunks += 1;
+        if chunks == 1 {
+            // Same size, in a part that was already read.
+            let file = fs::File::options().write(true).open(path(&repo, "one"));
+            std::os::unix::fs::FileExt::write_all_at(&file.unwrap(), b"x", 0).unwrap();
+        }
+        Ok::<_, LayoutError>(())
+    });
+    assert!(chunks > 1);
+    assert_eq!(result, Err(LayoutError::Unavailable));
 }

@@ -386,7 +386,7 @@ fn manifest_generation_follows_owner_refresh() {
         std::fs::write(&path, b"second\n").unwrap();
         assert_eq!(manifest.generation(), 1);
         assert_eq!(
-            manifest.changes()[0].target().unwrap().content(),
+            manifest.changes()[0].target().unwrap().bytes(),
             Some(b"first\n".as_slice())
         );
     }
@@ -394,7 +394,7 @@ fn manifest_generation_follows_owner_refresh() {
     let manifest = DiffManifest::new(owner.current(), &cancel).unwrap();
     assert_eq!(manifest.generation(), 2);
     assert_eq!(
-        manifest.changes()[0].target().unwrap().content(),
+        manifest.changes()[0].target().unwrap().bytes(),
         Some(b"second\n".as_slice())
     );
 }

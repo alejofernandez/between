@@ -3,7 +3,7 @@ use super::super::{
     tests::{Repo, commit, write_ref},
 };
 use super::*;
-use crate::repository::{RepositoryGrants, tests::Fixture};
+use crate::repository::{CapturedContent, RepositoryGrants, tests::Fixture};
 use std::{fs, os::unix::fs::symlink, path::Path, time::Instant};
 
 fn file_commit(
@@ -40,7 +40,7 @@ fn content<'a>(
     owner
         .entry(generation, side, path)
         .unwrap()
-        .content()
+        .bytes()
         .unwrap()
 }
 
@@ -494,7 +494,7 @@ fn refresh_counts_immutable_leaves_paths_and_blob_bytes() {
     for id in [tip.commit, tip.tree, original_blob] {
         fs::remove_file(repo.loose_path(id)).unwrap();
     }
-    for (entry_count, path_bytes, content_bytes) in [(1, 9, 11), (2, 8, 11), (2, 9, 10)] {
+    for (entry_count, path_bytes, content_bytes) in [(1, 9, 11), (2, 8, 11)] {
         let mut budget = tree::TreeBudget::new();
         budget.entries = entry_count;
         budget.path_bytes = path_bytes;
@@ -516,6 +516,15 @@ fn refresh_counts_immutable_leaves_paths_and_blob_bytes() {
     assert_eq!(owner.refresh_budgeted(1, &cancel, reads, budget), Ok(2));
     assert_eq!(content(&owner, 2, SnapshotSide::Base, b"base"), b"original");
     assert_eq!(content(&owner, 2, SnapshotSide::Target, b"stage"), b"new");
+    // Reused bytes count too, and the later path is the one left out.
+    let mut budget = tree::TreeBudget::new();
+    budget.content_bytes = 10;
+    let mut reads = ReadBudget::comparison();
+    reads.lookups = 0;
+    assert_eq!(owner.refresh_budgeted(2, &cancel, reads, budget), Ok(3));
+    assert_eq!(content(&owner, 3, SnapshotSide::Base, b"base"), b"original");
+    let entry = owner.entry(3, SnapshotSide::Target, b"stage").unwrap();
+    assert_eq!(entry.content(), CapturedContent::NotCaptured);
 }
 
 #[test]
@@ -532,7 +541,7 @@ fn refresh_shares_mutable_limits_and_deadline() {
     let staged = repo.write_object(Kind::Blob, b"new");
     write_index(&repo.git, b"file", staged);
     // One staged entry, root metadata marker, one work leaf; path bytes 4+4+4.
-    for (entry_count, path_bytes, content_bytes) in [(2, 12, 7), (3, 11, 7), (3, 12, 6)] {
+    for (entry_count, path_bytes, content_bytes) in [(2, 12, 7), (3, 11, 7)] {
         let mut budget = tree::TreeBudget::new();
         budget.entries = entry_count;
         budget.path_bytes = path_bytes;
@@ -690,4 +699,95 @@ fn staged_refresh_expiry_preserves_both_sides_and_allows_retry() {
         assert_eq!(content(&owner, 2, pinned, b"file"), b"original");
         assert_eq!(content(&owner, 2, staged, b"file"), b"updated");
     }
+}
+
+mod oracle;
+mod scale;
+
+// ADR 0022, T-14: a damaged object or an exhausted budget is a failed refresh,
+// never missing content, and the published generation stays complete.
+#[test]
+fn failures_while_loading_changed_content_preserve_the_generation() {
+    let repo = Repo::new();
+    let (base, one) = file_commit(&repo, b"file", b"one", &[], "base");
+    let name = base.commit.to_string();
+    write_index(&repo.git, b"file", one);
+    let file = repo.git.parent().unwrap().join("file");
+    fs::write(&file, b"one").unwrap();
+    let cancel = AtomicBool::new(false);
+    let reader = repo.open().unwrap();
+    let mut owner = SnapshotOwner::new(reader, name.as_bytes(), b"WORK", None, &cancel).unwrap();
+    assert!(owner.current().base().is_empty() && owner.current().target().is_empty());
+
+    fs::write(&file, b"two").unwrap();
+    let object = fs::read(repo.loose_path(one)).unwrap();
+    fs::write(repo.loose_path(one), b"damaged").unwrap();
+    assert_eq!(
+        owner.refresh(1, &cancel),
+        Err(SnapshotError::Read(ReaderError::InvalidObject))
+    );
+    fs::write(repo.loose_path(one), object).unwrap();
+    for (lookups, work) in [(0, usize::MAX), (1, 0)] {
+        let mut budget = ReadBudget::comparison();
+        budget.lookups = lookups;
+        budget.work = work;
+        assert_eq!(
+            owner.refresh_budgeted(1, &cancel, budget, tree::TreeBudget::new()),
+            Err(SnapshotError::Read(ReaderError::LimitExceeded))
+        );
+    }
+    assert_eq!(owner.current().generation(), 1);
+    assert!(owner.current().base().is_empty() && owner.current().target().is_empty());
+    assert_eq!(owner.refresh(1, &cancel), Ok(2));
+    assert_eq!(content(&owner, 2, SnapshotSide::Base, b"file"), b"one");
+    assert_eq!(content(&owner, 2, SnapshotSide::Target, b"file"), b"two");
+}
+
+// SR-31: an index and a working listing share one per-side file limit.
+#[test]
+fn each_side_has_its_own_file_limit() {
+    let repo = Repo::new();
+    let (base, blob) = file_commit(&repo, b"a", b"one", &[], "base");
+    let name = base.commit.to_string();
+    write_index(&repo.git, b"a", blob);
+    let root = repo.git.parent().unwrap();
+    fs::write(root.join("a"), b"one").unwrap();
+    let capture = |files| {
+        let mut entries = tree::TreeBudget::new();
+        entries.side_files = files;
+        repo.open()
+            .unwrap()
+            .capture_work_budgeted(
+                name.as_bytes(),
+                b"WORK",
+                None,
+                &AtomicBool::new(false),
+                ReadBudget::comparison(),
+                entries,
+            )
+            .map(|_| ())
+    };
+    assert_eq!(capture(1), Ok(()));
+    fs::write(root.join("b"), b"two").unwrap();
+    assert_eq!(capture(1), Err(ReaderError::LimitExceeded));
+    assert_eq!(capture(2), Ok(()));
+}
+
+// SR-34: the state itself, not the path or object, appears in Debug output.
+#[test]
+fn uncaptured_entries_are_redacted() {
+    let id = ObjectId::from_bytes_or_panic(&[0xab; 20]);
+    let entry = CapturedEntry::not_captured(b"private".to_vec(), id, CapturedEntryKind::Regular);
+    let debug = format!("{entry:?} {:?}", entry.content());
+    assert!(debug.contains("NotCaptured"));
+    for secret in ["private", "abab", "112, 114"] {
+        assert!(!debug.contains(secret));
+    }
+    let secret = CapturedContent::Bytes(b"private");
+    assert_eq!(format!("{secret:?}"), "Bytes(7)");
+    assert!(
+        !ReaderError::ObjectTooLarge
+            .to_string()
+            .contains(char::is_numeric)
+    );
 }

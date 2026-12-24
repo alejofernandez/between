@@ -378,3 +378,32 @@ fn ordinary_nested_metadata_names_remain_accessible() {
         b"second"
     );
 }
+
+// SR-29, SR-30, T-14: a decision based on the first bytes of a file holds only
+// while the open file and its name are still the ones that were checked.
+#[test]
+fn opened_files_detect_changes_and_replacement() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("worktree");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let layout = authorize(&root).unwrap();
+    let path = root.join("file");
+    let open = || {
+        fs::write(&path, b"content").unwrap();
+        let file = layout.worktree().open_optional_file(Path::new("file"));
+        file.unwrap().unwrap()
+    };
+    let file = open();
+    assert_eq!(file.prefix(4).unwrap(), b"cont");
+    assert_eq!(file.prefix(99).unwrap(), b"content");
+    assert_eq!(file.verify(), Ok(()));
+    assert_eq!(file.read(7).unwrap(), b"content");
+
+    let file = open();
+    fs::write(&path, b"changed content").unwrap();
+    assert_eq!(file.verify(), Err(LayoutError::Unavailable));
+    let file = open();
+    fs::write(root.join("other"), b"content").unwrap();
+    fs::rename(root.join("other"), &path).unwrap();
+    assert_eq!(file.verify(), Err(LayoutError::Unavailable));
+}

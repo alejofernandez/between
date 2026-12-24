@@ -26,7 +26,11 @@ fn packed_header(kind: u8, size: usize, out: &mut Vec<u8>) {
     }
 }
 
-fn write_pack(repo: &Repo, pack: Vec<u8>, entries: &[(ObjectId, usize)]) -> (PathBuf, PathBuf) {
+pub(crate) fn write_pack(
+    repo: &Repo,
+    pack: Vec<u8>,
+    entries: &[(ObjectId, usize)],
+) -> (PathBuf, PathBuf) {
     let mut pack = pack;
     let pack_id = checksum(&pack);
     pack.extend_from_slice(pack_id.as_slice());
@@ -66,13 +70,13 @@ fn write_pack(repo: &Repo, pack: Vec<u8>, entries: &[(ObjectId, usize)]) -> (Pat
     (pack_path, idx_path)
 }
 
-fn start_pack(count: u32) -> Vec<u8> {
+pub(crate) fn start_pack(count: u32) -> Vec<u8> {
     let mut pack = b"PACK\0\0\0\x02".to_vec();
     pack.extend_from_slice(&count.to_be_bytes());
     pack
 }
 
-fn append_blob(pack: &mut Vec<u8>, data: &[u8]) -> (ObjectId, usize) {
+pub(crate) fn append_blob(pack: &mut Vec<u8>, data: &[u8]) -> (ObjectId, usize) {
     let offset = pack.len();
     packed_header(3, data.len(), pack);
     pack.extend_from_slice(&compress(data));
@@ -99,7 +103,7 @@ fn reads_packed_binary_blob() {
     assert_eq!(object.data(), body);
 }
 
-fn append_entry(
+pub(crate) fn append_entry(
     pack: &mut Vec<u8>,
     id: ObjectId,
     header: Header,
@@ -417,7 +421,7 @@ fn rejects_depth_size_and_cancelled_requests() {
     write_pack(&repo, pack, &[(id, offset)]);
     assert_eq!(
         read_packed(&repo, id).unwrap_err(),
-        ReaderError::LimitExceeded
+        ReaderError::ObjectTooLarge
     );
 }
 
@@ -764,20 +768,21 @@ fn captures_packed_tree_and_delta_blob() {
     let tree_id = gix_object::compute_hash(HashKind::Sha1, Kind::Tree, &tree).unwrap();
     let tree_entry = append_entry(&mut pack, tree_id, Header::Tree, &tree);
     write_pack(&repo, pack, &[base, result, tree_entry]);
-    let tip = commit(&repo, tree_id, &[], "packed", 1);
-    let name = tip.to_string();
+    let empty = commit(&repo, repo.write_object(Kind::Tree, b""), &[], "base", 1);
+    let tip = commit(&repo, tree_id, &[empty], "packed", 1);
+    let (empty, name) = (empty.to_string(), tip.to_string());
     let captured = repo
         .open()
         .unwrap()
         .capture_committed_comparison(
-            name.as_bytes(),
+            empty.as_bytes(),
             name.as_bytes(),
             None,
             &AtomicBool::new(false),
         )
         .unwrap();
-    assert_eq!(captured.target()[0].content(), Some(b"hello!".as_slice()));
-    assert_eq!(captured.base()[0].id(), result.0);
+    assert_eq!(captured.target()[0].bytes(), Some(b"hello!".as_slice()));
+    assert_eq!(captured.target()[0].id(), result.0);
 }
 
 #[test]
@@ -794,7 +799,7 @@ fn captures_packed_index_blob() {
         .unwrap()
         .capture_index(&AtomicBool::new(false))
         .unwrap();
-    assert_eq!(snapshot[0].content(), Some(body.as_slice()));
+    assert_eq!(snapshot[0].bytes(), Some(body.as_slice()));
     assert_eq!(snapshot[0].id(), entry.0);
 }
 
@@ -852,6 +857,7 @@ fn packed_comparison_captures_each_pack_once() {
     let tree_id = gix_object::compute_hash(HashKind::Sha1, Kind::Tree, &tree).unwrap();
     entries.push(append_entry(&mut bytes, tree_id, Header::Tree, &tree));
     let (pack_path, index_path) = write_pack(&repo, bytes, &entries);
+    let empty = commit(&repo, repo.write_object(Kind::Tree, b""), &[], "base", 1).to_string();
     let tip = commit(&repo, tree_id, &[], "packed", 1).to_string();
     let captured = fs::metadata(pack_path).unwrap().len() as usize
         + fs::metadata(index_path).unwrap().len() as usize;
@@ -861,7 +867,7 @@ fn packed_comparison_captures_each_pack_once() {
         let mut budget = ReadBudget::comparison();
         budget.files = files;
         reader.capture_budgeted(
-            tip.as_bytes(),
+            empty.as_bytes(),
             tip.as_bytes(),
             Some(ComparisonMode::Direct),
             &cancelled,
@@ -871,11 +877,9 @@ fn packed_comparison_captures_each_pack_once() {
     };
     // The slack covers repeated metadata and the loose commit, but not a second pack.
     let snapshot = capture(captured + captured / 2).unwrap();
-    for side in [snapshot.base(), snapshot.target()] {
-        assert_eq!(side.len(), FILES as usize);
-        for (n, entry) in side.iter().enumerate() {
-            assert_eq!(entry.content(), Some(noise(n as u32 + 1, 4096).as_slice()));
-        }
+    assert_eq!(snapshot.target().len(), FILES as usize);
+    for (n, entry) in snapshot.target().iter().enumerate() {
+        assert_eq!(entry.bytes(), Some(noise(n as u32 + 1, 4096).as_slice()));
     }
     assert_eq!(
         capture(captured - 1).unwrap_err(),
@@ -1089,4 +1093,110 @@ fn captured_files_allocate_only_their_size() {
         .unwrap()
         .unwrap();
     assert_eq!((bytes.len(), bytes.capacity()), (size, size));
+}
+
+/// A delta from a base of `base` bytes to a result of `result` equal bytes, using
+/// copies from the start of the base and at most one insertion.
+fn copy_delta(base: usize, result: usize, tail: Option<u8>) -> Vec<u8> {
+    let mut delta = Vec::new();
+    encode_size(base, &mut delta);
+    encode_size(result, &mut delta);
+    let mut left = result - usize::from(tail.is_some());
+    while left > 0 {
+        let size = left.min(0xff_ffff).min(base);
+        delta.push(0xf0);
+        delta.extend_from_slice(&(size as u32).to_le_bytes()[..3]);
+        left -= size;
+    }
+    if let Some(tail) = tail {
+        delta.extend_from_slice(&[1, tail]);
+    }
+    delta
+}
+
+// ADR 0022, SR-31: the size of the result decides before anything is inflated,
+// so an oversized object costs no work budget. The boundary itself is readable.
+#[test]
+fn oversized_packed_objects_have_their_own_result_and_cost_no_work() {
+    let base = vec![0; 1024 * 1024];
+    let mut bytes = start_pack(5);
+    let base_entry = append_blob(&mut bytes, &base);
+    let header = Header::RefDelta {
+        base_id: base_entry.0,
+    };
+    let exact = vec![0; OBJECT_LIMIT];
+    let over = vec![0; OBJECT_LIMIT + 1];
+    let delta = |size| copy_delta(base.len(), size, None);
+    let entries = [
+        base_entry,
+        append_entry(&mut bytes, blob_id(&exact), header, &delta(OBJECT_LIMIT)),
+        append_entry(&mut bytes, blob_id(&over), header, &delta(OBJECT_LIMIT + 1)),
+        {
+            let whole = vec![1; OBJECT_LIMIT + 1];
+            append_blob(&mut bytes, &whole)
+        },
+        // A small object stored against the oversized one cannot be rebuilt
+        // within the object limit either.
+        {
+            let base_id = blob_id(&vec![1; OBJECT_LIMIT + 1]);
+            let small = copy_delta(OBJECT_LIMIT + 1, 10, None);
+            let header = Header::RefDelta { base_id };
+            append_entry(&mut bytes, blob_id(&[1; 10]), header, &small)
+        },
+    ];
+    let repo = Repo::new();
+    write_pack(&repo, bytes, &entries);
+    let reader = repo.open().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let object = reader.read_object(entries[1].0, &cancelled).unwrap();
+    assert_eq!(object.data(), exact);
+    for (id, _) in &entries[2..] {
+        let mut budget = ReadBudget::comparison();
+        budget.work = 0;
+        assert!(matches!(
+            reader.locate(*id, &cancelled, &mut budget),
+            Ok(Located::TooLarge(Kind::Blob))
+        ));
+        assert_eq!(
+            reader.read_object(*id, &cancelled).unwrap_err(),
+            ReaderError::ObjectTooLarge
+        );
+    }
+    // A budget that runs out is still an operation failure for a normal object.
+    let mut budget = ReadBudget::comparison();
+    budget.work = OBJECT_LIMIT;
+    assert!(matches!(
+        reader.locate(entries[1].0, &cancelled, &mut budget),
+        Err(ReaderError::LimitExceeded)
+    ));
+}
+
+// T-14: damaged data must fail even when it claims to be oversized.
+#[test]
+fn corrupt_oversized_packed_objects_are_errors() {
+    let small = b"small";
+    for (base_size, corrupt_crc) in [(small.len() + 1, false), (small.len(), true)] {
+        let repo = Repo::new();
+        let mut bytes = start_pack(2);
+        let base = append_blob(&mut bytes, small);
+        let mut delta = Vec::new();
+        encode_size(base_size, &mut delta);
+        encode_size(OBJECT_LIMIT + 1, &mut delta);
+        let header = Header::RefDelta { base_id: base.0 };
+        let id = blob_id(b"claimed");
+        let entry = append_entry(&mut bytes, id, header, &delta);
+        let (_, index) = write_pack(&repo, bytes, &[base, entry]);
+        if corrupt_crc {
+            // Two object names, then their checksums.
+            rewrite_index(&index, |bytes| {
+                for at in [0, 4] {
+                    bytes[8 + 1024 + 40 + at] ^= 1;
+                }
+            });
+        }
+        assert_eq!(
+            read_packed(&repo, id).unwrap_err(),
+            ReaderError::InvalidPack
+        );
+    }
 }
