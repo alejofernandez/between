@@ -343,6 +343,31 @@ fn encode_with_limit<T: Serialize>(
     Ok(out.bytes)
 }
 
+pub(super) fn session_reply(
+    request_id: u64,
+    comparison_id: &str,
+    generation: u64,
+    scopes: &[super::Scope],
+    budget: &Budget<'_>,
+) -> Result<Vec<u8>, ConversionError> {
+    if !valid_generation(generation) || !valid_request_id(request_id) {
+        return Err(ConversionError::Invalid);
+    }
+    let scopes: Vec<_> = scopes
+        .iter()
+        .map(|scope| match scope {
+            super::Scope::SessionRead => "session:read",
+            super::Scope::DiffRead => "diff:read",
+            super::Scope::DiffRefresh => "diff:refresh",
+        })
+        .collect();
+    encode(
+        request_id,
+        serde_json::json!({"comparison": comparison_id, "generation": generation, "scopes": scopes}),
+        budget,
+    )
+}
+
 /// Encode the complete manifest within the same bound as the selected detail.
 pub(super) fn manifest_reply(
     request_id: u64,

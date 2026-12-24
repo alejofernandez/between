@@ -449,7 +449,8 @@ impl SessionManager {
 mod demo_fixture;
 mod demo_rpc;
 mod diff_wire;
-pub use demo_rpc::{DemoRpcRequest, DemoWork};
+pub(crate) use demo_rpc::RpcRequest;
+pub use demo_rpc::{DemoWork, RpcRequest as DemoRpcRequest};
 
 #[cfg(test)]
 #[path = "session_tests.rs"]

@@ -314,6 +314,21 @@ impl RepositorySessionManager {
             RepositoryRequest<'_>,
         ) -> Result<RepositoryResponse, RepositorySessionError>,
     ) -> Result<RepositoryResponse, RepositorySessionError> {
+        self.dispatch_mapped(presented, request, execute, Ok)
+    }
+
+    /// Keep the owner lock through conversion and final session revalidation.
+    /// A failed projection is a failed read and cannot renew idle time.
+    fn dispatch_mapped<T>(
+        &self,
+        presented: &str,
+        request: RepositoryRequest<'_>,
+        execute: impl FnOnce(
+            &mut SnapshotOwner,
+            RepositoryRequest<'_>,
+        ) -> Result<RepositoryResponse, RepositorySessionError>,
+        project: impl FnOnce(RepositoryResponse) -> Result<T, RepositorySessionError>,
+    ) -> Result<T, RepositorySessionError> {
         {
             let _state = self.lifecycle.authenticate(presented)?;
             self.authorize(request)?;
@@ -332,16 +347,17 @@ impl RepositorySessionManager {
         };
         drop(self.lifecycle.authenticate(presented)?);
         let outcome = execute(&mut owner, request);
-        // Keep the owner lock until the outcome has been authorized for delivery.
-        // A terminal transition can cancel work and does not wait for this lock.
-        let mut state = self.lifecycle.lock()?;
-        if matches!(
+        let unavailable = matches!(
             &outcome,
             Ok(RepositoryResponse::Detail {
                 unavailable: true,
                 ..
             })
-        ) {
+        );
+        let outcome = outcome.and_then(project);
+        // A terminal transition can cancel work and does not wait for this lock.
+        let mut state = self.lifecycle.lock()?;
+        if unavailable {
             // A correlated unavailable result can be delivered while active,
             // but exhausting a file budget is not successful session activity.
             self.lifecycle
@@ -451,5 +467,7 @@ impl RepositorySessionManager {
     }
 }
 
+#[cfg(test)]
+mod rpc;
 #[cfg(test)]
 mod tests;

@@ -1,6 +1,7 @@
 //! Standalone loopback transport. Authority remains in the session dispatcher.
-use crate::cli::DemoOptions;
-use between::session::{ComparisonId, DemoRpcRequest, EndReason, Policy, Scope, SessionManager};
+use crate::session::{
+    ComparisonId, EndReason, Policy, RpcRequest, Scope, SessionManager, TimeLimits,
+};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{
@@ -15,7 +16,10 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -35,22 +39,112 @@ const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none';
 
 type Reply = Response<Full<Bytes>>;
 
+enum Backend {
+    Demo(Arc<SessionManager>),
+    #[cfg(all(test, unix))]
+    Repository(Arc<crate::session::RepositorySessionManager>),
+}
+
+impl Backend {
+    fn redeem(&self, ticket: &str) -> Result<crate::session::Credential, crate::session::Error> {
+        match self {
+            Self::Demo(manager) => manager.redeem(ticket),
+            #[cfg(all(test, unix))]
+            Self::Repository(manager) => manager.redeem(ticket),
+        }
+    }
+
+    fn poll(&self) -> Result<Option<EndReason>, crate::session::Error> {
+        match self {
+            Self::Demo(manager) => manager.poll(),
+            #[cfg(all(test, unix))]
+            Self::Repository(manager) => manager.poll(),
+        }
+    }
+
+    fn revoke(&self) -> Result<EndReason, crate::session::Error> {
+        match self {
+            Self::Demo(manager) => manager.revoke(),
+            #[cfg(all(test, unix))]
+            Self::Repository(manager) => manager.revoke(),
+        }
+    }
+}
+
+// Keep the reservation until the worker and any response bytes have both
+// been dropped. A connection timeout must not free a still-running worker.
+struct Permit(Arc<AtomicBool>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct ProtectedReply {
+    bytes: Vec<u8>,
+    _permit: Permit,
+}
+
+impl AsRef<[u8]> for ProtectedReply {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+enum Work {
+    Demo(crate::session::DemoWork),
+    #[cfg(all(test, unix))]
+    Repository(
+        Arc<crate::session::RepositorySessionManager>,
+        String,
+        RpcRequest,
+    ),
+}
+
+struct AdmittedWork {
+    work: Work,
+    permit: Permit,
+}
+
+impl AdmittedWork {
+    fn run(self) -> Result<ProtectedReply, crate::session::Error> {
+        let bytes = match self.work {
+            Work::Demo(work) => work.run(),
+            #[cfg(all(test, unix))]
+            Work::Repository(manager, token, call) => manager.dispatch_rpc(&token, &call),
+        }?;
+        Ok(ProtectedReply {
+            bytes,
+            _permit: self.permit,
+        })
+    }
+}
+
 struct Server {
-    sessions: Arc<SessionManager>,
+    sessions: Backend,
+    busy: Arc<AtomicBool>,
     authority: String,
     origin: String,
 }
 
-pub fn run(options: DemoOptions) -> Result<&'static str, &'static str> {
+/// Run the standalone synthetic demo with the selected lifetime and launch options.
+pub fn run_demo(limits: TimeLimits, open: bool) -> Result<&'static str, &'static str> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "runtime initialization failed")?;
-    runtime.block_on(run_async(options, &mut io::stdout().lock(), open_browser))
+    runtime.block_on(run_async(
+        limits,
+        open,
+        &mut io::stdout().lock(),
+        open_browser,
+    ))
 }
 
 async fn run_async<F, Fut>(
-    options: DemoOptions,
+    limits: TimeLimits,
+    open: bool,
     stdout: &mut impl Write,
     opener: F,
 ) -> Result<&'static str, &'static str>
@@ -69,13 +163,14 @@ where
     let origin = format!("http://{authority}");
     let policy = Policy::new(ComparisonId::DemoA, &[Scope::SessionRead, Scope::DiffRead]);
     let (sessions, launch_url) = {
-        let (sessions, ticket) = SessionManager::create(policy, options.limits)
-            .map_err(|_| "session initialization failed")?;
+        let (sessions, ticket) =
+            SessionManager::create(policy, limits).map_err(|_| "session initialization failed")?;
         let launch_url = format!("{origin}/#ticket={}", ticket.to_hex());
         (sessions, launch_url)
     };
     let server = Arc::new(Server {
-        sessions: Arc::new(sessions),
+        sessions: Backend::Demo(Arc::new(sessions)),
+        busy: Arc::new(AtomicBool::new(false)),
         authority,
         origin,
     });
@@ -86,13 +181,22 @@ where
             let _ = server.sessions.revoke();
             return signal.map(|_| "interrupted");
         }
-        result = deliver_launch(launch_url, options.open, stdout, opener) => result,
+        result = deliver_launch(launch_url, open, stdout, opener) => result,
     };
     if let Err(message) = launch {
         let _ = server.sessions.revoke();
         return Err(message);
     }
 
+    serve_loop(listener, server, interrupt).await
+}
+
+async fn serve_loop(
+    listener: TcpListener,
+    server: Arc<Server>,
+    interrupt: impl Future<Output = Result<(), &'static str>>,
+) -> Result<&'static str, &'static str> {
+    tokio::pin!(interrupt);
     let mut connections = JoinSet::new();
     let mut timer = interval(Duration::from_millis(50));
     let result = loop {
@@ -342,24 +446,64 @@ impl Server {
                 Err(_) => error(StatusCode::FORBIDDEN),
             };
         }
-        let Ok(call) = serde_json::from_slice::<DemoRpcRequest>(&body) else {
+        let Ok(call) = serde_json::from_slice::<RpcRequest>(&body) else {
             return error(StatusCode::BAD_REQUEST);
         };
-        if !call.valid() {
+        let valid = match &self.sessions {
+            Backend::Demo(_) => call.valid(),
+            #[cfg(all(test, unix))]
+            Backend::Repository(_) => call.repository_request().is_some(),
+        };
+        if !valid {
             return error(StatusCode::BAD_REQUEST);
         }
         let Some(token) = bearer else {
             return error(StatusCode::FORBIDDEN);
         };
-        let Ok(work) = self.sessions.prepare_demo_rpc(token.clone(), call) else {
+        let Ok(work) = self.prepare_rpc(&token, call) else {
             return error(StatusCode::FORBIDDEN);
         };
-        match tokio::task::spawn_blocking(move || work.run()).await {
-            Ok(Ok(bytes)) if self.sessions.confirm_demo_delivery(&token).is_ok() => {
-                response(StatusCode::OK, "application/json", Bytes::from(bytes))
-            }
+        let result = tokio::task::spawn_blocking(move || work.run()).await;
+        match result {
+            Ok(Ok(reply)) => self.deliver_rpc(&token, reply),
             _ => error(StatusCode::FORBIDDEN),
         }
+    }
+
+    fn prepare_rpc(
+        &self,
+        token: &str,
+        call: RpcRequest,
+    ) -> Result<AdmittedWork, crate::session::Error> {
+        let work = match &self.sessions {
+            Backend::Demo(manager) => Work::Demo(manager.prepare_demo_rpc(token.to_owned(), call)?),
+            #[cfg(all(test, unix))]
+            Backend::Repository(manager) => {
+                manager.authorize_rpc(token, &call)?;
+                Work::Repository(Arc::clone(manager), token.to_owned(), call)
+            }
+        };
+        self.busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .map_err(|_| crate::session::Error::Unavailable)?;
+        Ok(AdmittedWork {
+            work,
+            permit: Permit(Arc::clone(&self.busy)),
+        })
+    }
+
+    fn deliver_rpc(&self, token: &str, reply: ProtectedReply) -> Reply {
+        let active = match &self.sessions {
+            Backend::Demo(manager) => manager.confirm_demo_delivery(token),
+            #[cfg(all(test, unix))]
+            Backend::Repository(manager) => manager.confirm_rpc_delivery(token),
+        };
+        if active.is_err() {
+            return error(StatusCode::FORBIDDEN);
+        }
+        // Hyper may retain the body after this check. Already in-flight bytes
+        // cannot be recalled, but they continue to own the sole reservation.
+        response(StatusCode::OK, "application/json", Bytes::from_owner(reply))
     }
 }
 
@@ -432,23 +576,16 @@ mod tests {
     async fn opener_failure_releases_listener_without_fallback_output() {
         let mut output = Vec::new();
         let mut address = None;
-        let result = run_async(
-            DemoOptions {
-                open: true,
-                limits: Default::default(),
-            },
-            &mut output,
-            |url| {
-                let authority = url
-                    .strip_prefix("http://")
-                    .unwrap()
-                    .split_once("/#ticket=")
-                    .unwrap()
-                    .0;
-                address = Some(authority.parse::<std::net::SocketAddr>().unwrap());
-                async { Err("browser launch failed") }
-            },
-        )
+        let result = run_async(TimeLimits::default(), true, &mut output, |url| {
+            let authority = url
+                .strip_prefix("http://")
+                .unwrap()
+                .split_once("/#ticket=")
+                .unwrap()
+                .0;
+            address = Some(authority.parse::<std::net::SocketAddr>().unwrap());
+            async { Err("browser launch failed") }
+        })
         .await;
         assert_eq!(result, Err("browser launch failed"));
         assert!(output.is_empty());
@@ -458,3 +595,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+mod repository_tests;

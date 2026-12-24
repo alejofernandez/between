@@ -1,5 +1,5 @@
 mod cli;
-mod transport;
+use between::transport;
 
 use cli::Invocation;
 use std::process::ExitCode;
@@ -14,7 +14,7 @@ fn main() -> ExitCode {
             println!("between {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Ok(Invocation::Demo(options)) => match transport::run(options) {
+        Ok(Invocation::Demo(options)) => match transport::run_demo(options.limits, options.open) {
             Ok(reason) => {
                 eprintln!("Between: {reason}");
                 ExitCode::SUCCESS

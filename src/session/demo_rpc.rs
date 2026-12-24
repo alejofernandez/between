@@ -1,13 +1,12 @@
 //! Versioned synthetic reads. Authority remains in the session manager.
-use super::{Error, Scope, SessionManager, demo_fixture::GENERATION, diff_wire as wire};
+use super::{Error, SessionManager, demo_fixture::GENERATION, diff_wire as wire};
 use crate::diff::DiffManifest;
 use serde::Deserialize;
-use serde_json::json;
 use std::sync::{Arc, atomic::Ordering};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
-pub enum DemoRpcRequest {
+pub enum RpcRequest {
     #[serde(rename = "session:read")]
     Session {
         v: u32,
@@ -32,7 +31,7 @@ pub enum DemoRpcRequest {
     },
 }
 
-impl DemoRpcRequest {
+impl RpcRequest {
     fn envelope(&self) -> (u32, u64) {
         match self {
             Self::Session { v, id, .. }
@@ -61,7 +60,7 @@ impl DemoRpcRequest {
 pub struct DemoWork {
     manager: Arc<SessionManager>,
     presented: String,
-    call: DemoRpcRequest,
+    call: RpcRequest,
 }
 
 impl Drop for DemoWork {
@@ -74,7 +73,7 @@ impl SessionManager {
     pub fn prepare_demo_rpc(
         self: &Arc<Self>,
         presented: String,
-        call: DemoRpcRequest,
+        call: RpcRequest,
     ) -> Result<DemoWork, Error> {
         // Preflight under the lifecycle lock, before taking the work permit.
         let state = self.lifecycle.authenticate(&presented)?;
@@ -82,15 +81,15 @@ impl SessionManager {
             return Err(Error::Denied);
         }
         match &call {
-            DemoRpcRequest::Session { .. } => {
+            RpcRequest::Session { .. } => {
                 self.policy.authorize("session:read", None)?;
             }
-            DemoRpcRequest::Manifest {
+            RpcRequest::Manifest {
                 resource,
                 generation,
                 ..
             }
-            | DemoRpcRequest::Detail {
+            | RpcRequest::Detail {
                 resource,
                 generation,
                 ..
@@ -150,21 +149,12 @@ impl DemoWork {
         let mut budget = wire::Budget::new(cancelled);
         let comparison = self.manager.policy.comparison;
         let (_, id) = self.call.envelope();
-        if matches!(self.call, DemoRpcRequest::Session { .. }) {
-            let scopes: Vec<_> = self
-                .manager
-                .policy
-                .scopes()
-                .iter()
-                .map(|scope| match scope {
-                    Scope::SessionRead => "session:read",
-                    Scope::DiffRead => "diff:read",
-                    Scope::DiffRefresh => "diff:refresh",
-                })
-                .collect();
-            return wire::encode(
+        if matches!(self.call, RpcRequest::Session { .. }) {
+            return wire::session_reply(
                 id,
-                json!({"comparison":comparison.as_str(), "generation":GENERATION, "scopes":scopes}),
+                comparison.as_str(),
+                GENERATION,
+                &self.manager.policy.scopes(),
                 &budget,
             )
             .map(|bytes| (bytes, true))
@@ -175,7 +165,7 @@ impl DemoWork {
             DiffManifest::from_entries(GENERATION, &snapshot.base, &snapshot.target, cancelled)
                 .map_err(|_| Error::Unavailable)?;
         match &self.call {
-            DemoRpcRequest::Manifest { .. } => wire::manifest_reply(
+            RpcRequest::Manifest { .. } => wire::manifest_reply(
                 id,
                 comparison.as_str(),
                 comparison.synthetic_text(),
@@ -184,7 +174,7 @@ impl DemoWork {
             )
             .map(|bytes| (bytes, true))
             .map_err(|_| Error::Unavailable),
-            DemoRpcRequest::Detail { file_id, .. } => wire::detail_reply(
+            RpcRequest::Detail { file_id, .. } => wire::detail_reply(
                 id,
                 comparison.as_str(),
                 comparison.synthetic_text(),
@@ -197,7 +187,7 @@ impl DemoWork {
                 wire::ConversionError::Selection => Error::Denied,
                 _ => Error::Unavailable,
             }),
-            DemoRpcRequest::Session { .. } => Err(Error::Denied),
+            RpcRequest::Session { .. } => Err(Error::Denied),
         }
     }
 }
@@ -205,8 +195,8 @@ impl DemoWork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{ComparisonId, EndReason, Policy, TimeLimits};
-    use serde_json::Value;
+    use crate::session::{ComparisonId, EndReason, Policy, Scope, TimeLimits};
+    use serde_json::{Value, json};
     use std::{
         sync::{Mutex, atomic::AtomicU8},
         time::{Duration, Instant},
@@ -230,16 +220,16 @@ mod tests {
         let token = manager.redeem(&ticket.to_hex()).unwrap().to_hex();
         (Arc::new(manager), token, clock)
     }
-    fn manifest() -> DemoRpcRequest {
-        DemoRpcRequest::Manifest {
+    fn manifest() -> RpcRequest {
+        RpcRequest::Manifest {
             v: 2,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
         }
     }
-    fn detail(id: &str) -> DemoRpcRequest {
-        DemoRpcRequest::Detail {
+    fn detail(id: &str) -> RpcRequest {
+        RpcRequest::Detail {
             v: 2,
             id: 2,
             resource: "demo-a".into(),
@@ -247,7 +237,7 @@ mod tests {
             file_id: id.into(),
         }
     }
-    fn read(manager: &Arc<SessionManager>, token: &str, call: DemoRpcRequest) -> Value {
+    fn read(manager: &Arc<SessionManager>, token: &str, call: RpcRequest) -> Value {
         let bytes = manager
             .prepare_demo_rpc(token.to_owned(), call)
             .unwrap()
@@ -275,7 +265,7 @@ mod tests {
         assert!(matches!(
             manager.prepare_demo_rpc(
                 token.clone(),
-                DemoRpcRequest::Session {
+                RpcRequest::Session {
                     v: 2,
                     id: 1,
                     resource: Value::Null
@@ -290,7 +280,7 @@ mod tests {
         assert!(matches!(
             manager.prepare_demo_rpc(
                 token.clone(),
-                DemoRpcRequest::Manifest {
+                RpcRequest::Manifest {
                     v: 2,
                     id: 1,
                     resource: "demo-b".into(),
@@ -302,7 +292,7 @@ mod tests {
         assert!(matches!(
             manager.prepare_demo_rpc(
                 token.clone(),
-                DemoRpcRequest::Manifest {
+                RpcRequest::Manifest {
                     v: 2,
                     id: 1,
                     resource: "demo-a".into(),
