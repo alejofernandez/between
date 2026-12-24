@@ -659,6 +659,28 @@ mod tests {
         }
     }
 
+    // The viewer accepts totals up to this value (`limits.total` in contract.ts).
+    #[test]
+    fn the_largest_possible_total_is_reported() {
+        let side = |prefix: &str| {
+            (0..crate::repository::MAX_SIDE_FILES)
+                .map(|n| {
+                    CapturedEntry::synthetic(
+                        format!("{prefix}{n:05}").as_bytes(),
+                        gix_hash::ObjectId::from_bytes_or_panic(&[prefix.as_bytes()[0]; 20]),
+                        CapturedEntryKind::Regular,
+                        None,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        with_manifest((side("a"), side("b")), |manifest| {
+            let result = decoded(&page(1, "demo", manifest, 0).unwrap());
+            assert_eq!(result["listed"], false);
+            assert_eq!(result["total"], 65536);
+        });
+    }
+
     #[test]
     fn hex_path_total_is_listed_at_two_mebibytes_and_not_above() {
         // 128 files with two 4096-byte paths are exactly 2 MiB of hexadecimal.

@@ -15,7 +15,7 @@ export type Request = { v: 3; id: number; op: "session:read"; resource: null } |
   { v: 3; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
   { v: 3; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string };
 
-export const limits = { files: 2000, total: 32768, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 32768, field: 4096, path: 8192, generation: 2147483647 } as const;
+export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 32768, field: 4096, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
 const modes = ["100644", "100755", "120000", "160000"];
 const changes = ["added", "deleted", "modified", "renamed", "mode-changed", "type-changed"];

@@ -159,7 +159,7 @@ test("a single page is exact, bounded and echoes its position", () => {
   assert.ok(validPage(page(2, 3, 5), "demo-a", 1, 2));
   assert.ok(validPage(page(0, 0, 0), "demo-a", 1, 0));
   assert.ok(validPage(unlisted(2001), "demo-a", 1, 0));
-  assert.ok(validPage(unlisted(32768), "demo-a", 1, 0));
+  assert.ok(validPage(unlisted(65536), "demo-a", 1, 0));
   for (const [name, value, after = value.after] of [
     ["empty non-final page", page(0, 0, 5), 0],
     ["empty later page", page(2, 0, 5), 2],
@@ -167,7 +167,7 @@ test("a single page is exact, bounded and echoes its position", () => {
     ["more files than the total", page(0, 3, 2)],
     ["IDs that do not follow the position", page(2, 1, 5, { files: [added(1)] })],
     ["listed above the file limit", page(0, 1, 2001)],
-    ["total above the reader limit", unlisted(32769)],
+    ["total above the reader limit", unlisted(65537)],
     ["unlisted with files", unlisted(2001, { files: [added(1)] })],
     ["unlisted at a later position", unlisted(2001, { after: 1 })],
     ["unlisted and empty", unlisted(0)],

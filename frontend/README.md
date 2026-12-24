@@ -36,7 +36,7 @@ Both diff methods use the existing `diff:read` scope. File IDs (`f1` through `f2
 
 ### Paged file list
 
-`after` is the number of files already received, from 0 to 1,999. `total` is the true number of changed files, up to 32,768.
+`after` is the number of files already received, from 0 to 1,999. `total` is the true number of changed files, up to 65,536 (32,768 on each side).
 
 - `listed: true`: the comparison can be listed. `after` echoes the request and `files` holds the next consecutive entries, as many as fit in one response. A page has at least one entry unless `total` is 0. The page is final when `after + files.length === total`.
 - `listed: false`: there are more than 2,000 changed files, or their hexadecimal old and new paths exceed 2 MiB in total. `files` is empty and `after` is 0. This is a normal result. It renews idle time, and every detail request for that comparison is denied.
