@@ -13,7 +13,7 @@ The maintainer accepted the remaining browser risk in [ADR 0031](0031-browser-is
 - **Order.** Authorize the folder, capture the comparison, then bind the listener and create the ticket. A failed or interrupted capture leaves nothing to redeem.
 - **Linked worktrees need explicit grants.** Their pointer is untrusted. Between prints the location as one escaped shell word, with the option to add, and stops. It does not ask interactively.
 - **Exact folder.** `--repo` is the top folder of a worktree. Between does not search parent folders.
-- **Read scopes only.** The session gets `session:read` and `diff:read`. Without refresh in the viewer, `diff:refresh` is not granted.
+- **Scopes.** The session gets `session:read` and `diff:read`. Since [US-033](../stories/US-033.md), a comparison that can change also gets `diff:refresh`.
 - **RPC version stays 5.** The browser now accepts the random comparison IDs that the server already used. `text` names the folder and endpoints.
 
 ## Evidence
@@ -36,5 +36,4 @@ The Lead ran the real binary on three local repositories of the maintainer and o
 - Linked worktrees need two attempts to learn both locations.
 - A missing revision is not named, and the hint always suggests another base.
 - Branches that diverged by many thousands of commits can exceed the read limit.
-- After new changes are staged, run the command again.
 - `--open` was not tested with the default browser. Linux and Windows were not compiled or tested.
