@@ -326,9 +326,9 @@ async function access(browser, report) {
 
 // ---- The port after a navigation ----
 
-/** Runs in a frame that holds the port: one request, and whether a reply came. */
-const ask = id => new Promise(resolve => {
-  const timer = setTimeout(() => resolve(false), 1500);
+/** Runs in a frame that holds the port: one request, and whether a reply came in time. */
+const ask = ({ id, wait }) => new Promise(resolve => {
+  const timer = setTimeout(() => resolve(false), wait);
   window.heldPort.onmessage = event => { clearTimeout(timer); resolve(event.data?.id === id); };
   window.heldPort.postMessage({ v: 5, id, op: "session:read", resource: null });
 });
@@ -367,13 +367,17 @@ async function departure(browser, target, holder, report) {
     const frame = await holders[holder](session);
     await frame.waitForFunction(() => window.heldPort);
     // Control: until then the same request on the same port is answered.
-    if (!await frame.evaluate(ask, 1001) || calls !== 1) return report("FAIL", `${name}: no reply before it either`);
+    const answered = await frame.evaluate(ask, { id: 1001, wait: reachTime });
+    // The test can learn about the call after the page has its reply.
+    for (const end = Date.now() + graceTime; Date.now() < end && calls === 0;) await pause(50);
+    if (!answered || calls !== 1) return report("FAIL", `${name}: no reply before it either`);
     await viewer.evaluate(departures[target]);
     await page.locator("#status").filter({ hasText: "Viewer changed" }).waitFor();
     // The other two holders disappear with the viewer. There, the evidence is that no call follows.
     const stays = holder === "handed to a frame that stays";
-    const replied = stays ? await frame.evaluate(ask, 1002) : !frame.isDetached();
+    // The test can also learn about the removal late, so it waits before it looks.
     if (!stays) await pause(graceTime);
+    const replied = stays ? await frame.evaluate(ask, { id: 1002, wait: graceTime }) : !frame.isDetached();
     const removed = await page.locator("#viewer iframe").count() === 0;
     report(!replied && removed && viewer.isDetached() && calls === 1 ? "PASS" : "FAIL", name);
   });
