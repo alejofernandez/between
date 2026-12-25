@@ -1,6 +1,6 @@
 # 0031 — Browser isolation before real data
 
-Status: protections implemented and tested with synthetic data on macOS. **The remaining risk is not accepted yet.** That decision belongs to the maintainer (SR-37). Until then, real data stays out of the browser.
+Status: protections implemented and tested with synthetic data on macOS. The maintainer accepted the remaining risk on 2026-12-25 (SR-37), only within the scope below.
 
 ## Question
 
@@ -48,7 +48,9 @@ An attacker would need all of these:
 
 The attacker could then read only the comparison that was opened, until the session ends.
 
-**Recommendation:** accept this for comparisons of the maintainer's own committed and staged changes on macOS. Do not present Between as safe for hostile repositories.
+## Acceptance
+
+The maintainer accepted this risk for showing their own repositories in the viewer, limited to committed and staged changes on macOS. It does not cover working copy changes, other platforms, repositories from people they do not trust, or a public release. Each of those needs a new decision. Do not present Between as safe for hostile repositories.
 
 ## Limits
 
