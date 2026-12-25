@@ -30,6 +30,12 @@ between HEAD WORK --open     # both
 between v1.4.2 v1.4.3 --repo /path/to/repository --open
 ```
 
+To use it as a normal command, install a release build in a folder on your `PATH`. Run this again to update it, and `cargo uninstall between --root ~/.local` to remove it:
+
+```sh
+cargo install --path . --locked --root ~/.local
+```
+
 Run it from the top folder of the repository, or name that folder with `--repo`. New files that Git ignores are left out, including those in your personal `~/.config/git/ignore`. Press **Refresh** to read staged and unstaged changes again. A linked worktree needs explicit permission for its Git data: Between prints the option to add. Open only repositories you trust. [ADR 0031](docs/adr/0031-browser-isolation-review.md) describes what the browser cannot prevent.
 
 `--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. Open that URL in a browser on the same machine. The trusted host removes the launch fragment, redeems the ticket and initializes the sandboxed viewer. The backend computes the changed-file list from fixed synthetic base and target data using the internal diff engine. The Preact viewer requests selected unified line hunks and metadata on demand and displays granted scopes and snapshot generation. Select files with the pointer or keyboard, or use **Read again** to repeat the authorized synthetic read. Reloading the page requires a new invocation.

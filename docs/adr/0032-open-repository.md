@@ -36,4 +36,4 @@ The Lead ran the real binary on three local repositories of the maintainer and o
 - Linked worktrees need two attempts to learn both locations.
 - A missing revision is not named, and the hint always suggests another base.
 - Branches that diverged by many thousands of commits can exceed the read limit.
-- `--open` was not tested with the default browser. Linux and Windows were not compiled or tested.
+- `--open` was tested once with the default browser, Chrome on macOS, on 2026-12-26. The ticket was redeemed and the page made the same number of requests as in an automated browser. Other default browsers were not tested. Linux and Windows were not compiled or tested.
