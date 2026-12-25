@@ -255,6 +255,7 @@ fn status(reply: &str, expected: u16) {
         "cache-control: no-store",
         "referrer-policy: no-referrer",
         "x-content-type-options: nosniff",
+        "x-dns-prefetch-control: off",
     ] {
         assert!(headers.contains(header), "missing response header");
     }
@@ -298,6 +299,9 @@ fn static_viewer_routes_and_policies() {
     assert!(viewer.contains(&format!("script-src http://{}/viewer.js", demo.authority)));
     assert!(viewer.contains(&format!("frame-ancestors http://{}", demo.authority)));
     assert!(!viewer.contains("connect-src"));
+    // Isolates the viewer even when it is opened directly. The host needs its origin.
+    assert!(viewer.contains("; sandbox allow-scripts\r\n"));
+    assert!(!host.contains("sandbox"));
     for page in [host, viewer] {
         let (response_headers, _) = page.split_once("\r\n\r\n").unwrap();
         assert!(
@@ -310,6 +314,8 @@ fn static_viewer_routes_and_policies() {
             "base-uri 'none'",
             "form-action 'none'",
             "object-src 'none'",
+            "require-trusted-types-for 'script'",
+            "trusted-types 'none'",
         ] {
             assert!(response_headers.contains(required));
         }

@@ -35,7 +35,7 @@ const VIEWER_HTML: &str = include_str!("web/viewer.html");
 const HOST_SCRIPT: &str = include_str!("web/host.js");
 const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
 const STYLESHEET: &str = include_str!("web/style.css");
-const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
+const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
 type Reply = Response<Full<Bytes>>;
 
@@ -379,7 +379,7 @@ impl Server {
                 VIEWER_HTML,
                 "text/html; charset=utf-8",
                 Some(format!(
-                    "{CSP_BASE}; script-src {origin}/viewer.js; style-src {origin}/style.css; frame-ancestors {origin}"
+                    "{CSP_BASE}; script-src {origin}/viewer.js; style-src {origin}/style.css; frame-ancestors {origin}; sandbox allow-scripts"
                 )),
             ),
             "/host.js" => (HOST_SCRIPT, "text/javascript; charset=utf-8", None),
@@ -524,6 +524,7 @@ fn response(status: StatusCode, content_type: &'static str, body: Bytes) -> Repl
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
     );
+    headers.insert("x-dns-prefetch-control", HeaderValue::from_static("off"));
     reply
 }
 

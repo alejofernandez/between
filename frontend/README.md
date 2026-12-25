@@ -32,6 +32,8 @@ The `check` script independently rebuilds assets in memory and compares exact by
 
 **Host and viewer.** Both check the sequence of pages, of the list and of a diff, with the same code in `contract.ts`, but keep separate state. For a diff the host keeps only counters. The viewer keeps the rows. The host caps a response at 256 KiB before decoding it and rejects invalid UTF-8. Copying and parsing messages in the browser can allocate memory before these checks run.
 
+**WebRTC.** `src/webrtc.ts` removes the WebRTC constructors and must stay the first import of `src/viewer.tsx`. The build fails if its code is not first in the bundle. If a constructor cannot be removed, the script stops before it creates a channel, and the host reports that the viewer did not start.
+
 **Viewer behavior**
 
 - It shows `Reading changed files… N of M` and displays the list only when complete. For an unlisted comparison it shows the total and the limits, and `Read again` stays available.

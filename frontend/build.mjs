@@ -18,6 +18,8 @@ for (const [name, entry] of Object.entries(entries)) {
     const packages = Object.keys(result.metafile.inputs).filter(input => input.includes("node_modules/"));
     if (name === "host.js" && packages.length !== 0) throw new Error("Host bundle must contain no runtime packages");
     if (name === "viewer.js" && packages.some(input => !input.includes("node_modules/preact/"))) throw new Error("Unexpected viewer runtime package");
+    // The inputs of an output are listed in the order of their code.
+    if (name === "viewer.js" && Object.keys(result.metafile.outputs[name].inputs)[0] !== "src/webrtc.ts") throw new Error("The viewer must remove WebRTC first; keep src/webrtc.ts as the first import of src/viewer.tsx");
     bytes = Buffer.from(result.outputFiles[0].contents);
     if (name === "viewer.js") {
       bytes = Buffer.concat([bytes, Buffer.from(`\n/*! Preact 11.3.0\n${preactLicense.trim()}\n*/\n`)]);

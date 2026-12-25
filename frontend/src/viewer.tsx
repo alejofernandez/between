@@ -1,3 +1,5 @@
+// Keep this import first. The build checks its position.
+import "./webrtc";
 import { render } from "preact";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Row, type JoinedHunk, type JoinedText, type Content, type ShownDetail } from "./contract";

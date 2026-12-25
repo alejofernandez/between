@@ -36,6 +36,14 @@ Every request must have the exact `Host` of the server and no query string. Both
 
 `/api/rpc` also needs `Authorization: Bearer <token>`.
 
+### Browser protections
+
+Every response that Between builds has `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and `X-DNS-Prefetch-Control: off`.
+
+Both pages have a content security policy that denies everything except the exact addresses they use. It also makes the browser reject strings used as markup or script (`require-trusted-types-for 'script'`, `trusted-types 'none'`). The viewer's policy adds `sandbox allow-scripts`, so the viewer has an opaque origin even when it is opened directly.
+
+A policy does not cover WebRTC, so the viewer script removes its constructors before anything else runs. These protections do not stop every request for a host name or connection. `npm --prefix tests/browser run isolation` lists what stays open.
+
 ### Errors
 
 Errors carry no detail, so that they reveal nothing about the session or the repository. The body is always `{"error":"request rejected"}`, except for `431`, which the HTTP library answers itself.

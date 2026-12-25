@@ -7,6 +7,7 @@ cargo build --locked --offline
 npm --prefix tests/browser ci --ignore-scripts
 npm --prefix tests/browser run unit
 npm --prefix tests/browser test
+npm --prefix tests/browser run isolation
 ```
 
 The unit suite exercises the embedded host script with test-owned DOM, event and fetch stand-ins. It checks state transitions, request validation, and response cancellation. The browser suite launches only the compiled Between synthetic demo in headless Chromium, Firefox, and WebKit, using new isolated contexts. It reports engine versions and named check outcomes without printing launch credentials, URLs, traces, or raw browser errors. Browser executables must be installed separately, for example using the pinned Playwright CLI.
@@ -16,3 +17,20 @@ The browser checks cover normal launch and repeated authorized reads, generation
 The demo has few files, so some checks answer `/api/rpc` with generated responses for the real host and viewer: a paged list of 2,000 files (keyboard, pointer, focus and scroll position, with timings reported for Chromium) and the unlisted state. The long diff uses the real backend for its complete path, and generated replies only for its unavailable and malformed pages. The backend paging is covered by the Rust HTTP tests.
 
 Use `npm --prefix tests/browser test -- --visual` to capture 13 synthetic application states in fixed-size Chromium and compare immediate repeat captures. These ignored local images are review evidence. A stable versioned baseline harness remains future work. See the [frontend guide](../../frontend/README.md).
+
+## Isolation suite
+
+`isolation` runs script inside the real demo viewer and tries to send something out, reach the host or the backend, and keep using the message port. The engines run in parallel and take about 15 seconds. Every destination is a listener on `127.0.0.1`. Host names end in `.invalid`, and the browser is configured to map them to this machine.
+
+A second page, without a policy or sandbox, makes the same attempts. It shows that the listener or log can see them in that engine.
+
+| Result | Meaning |
+| --- | --- |
+| `PASS` | The control arrived and the viewer did not |
+| `NOT OBSERVABLE` | The control did not arrive either, so nothing is known. Only the cases listed at the top of `isolation.mjs` may have this result. Any other silent control fails |
+| `KNOWN OPEN` | The viewer still looks up a host name or opens a connection, without sending a request. The suite fails if this changes, so that the documents get updated |
+| `FAIL` | Something arrived, a control stopped working, or a known result changed |
+
+The suite uses regular browser profiles, and the full Chromium instead of its reduced headless version. Playwright's defaults hide `preconnect` and `dns-prefetch` in Chromium, and `preconnect` in Firefox. `npx playwright install` installs both versions of Chromium.
+
+WebRTC looks for local network interfaces. On macOS, this can open a window that asks to allow network access. The suite does not need that permission. Leave the window alone or deny it.
