@@ -15,6 +15,18 @@ For investigation tasks, define the question, expected outcome, and reproducible
 
 Where a regression test is added after a fix, demonstrate that the test fails against the original defect or with the relevant fix temporarily removed in an isolated worktree. Restore the correct implementation and confirm the test passes. Use this same technique when reviewing security-sensitive guards.
 
+### Guard removal checks
+
+Removing a guard and confirming that a test fails shows that the test covers it. Each removal needs a rebuild, so a long serial run is slow and can look stuck. US-026 removed about 60 guards one after another, at about 20 seconds each.
+
+- Work in scratch copies, never in the worktree under review.
+- Estimate the total before starting: the number of removals multiplied by the time of one. Run only the tests that can cover each guard, and the complete suite once at the end.
+- Run up to three removals at the same time, each with its own source copy and `CARGO_TARGET_DIR`. Keep tests that measure time out of parallel runs.
+- Write each result to a log as it completes, with a count such as `12/60`, so that progress is visible.
+- Wait for the process to finish. Do not wait with a fixed `sleep`, or by searching for a process name.
+- After a change, repeat only the removals that it affects.
+- When no test fails, name the other guard that covers the case, or report the gap. Check that a failing test failed because of unsafe behavior, not because of an incidental assertion such as a call count.
+
 ## Verification layers
 
 | Layer | What it verifies | Examples for Between |

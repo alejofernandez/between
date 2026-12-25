@@ -27,7 +27,9 @@ Run one implementer at a time unless stories touch separate files.
 1. Read the code the story touches before writing the brief. Settle the protocol, limits and trust boundaries in the brief, so the implementer does not have to choose them.
 2. Commit the brief and the assignment on `main`. Create the worktree from that commit.
 3. Give the sub-agent the worktree path, branch, base commit, reading list, known traps, a separate `CARGO_TARGET_DIR`, and what to report. A sub-agent starts without this conversation.
-4. Ask for failing tests first, each guard removed in a scratch copy, and an open list of doubts and unverified items.
+4. Ask for failing tests first, guards removed as described in [TESTING.md](docs/TESTING.md#guard-removal-checks), and an open list of doubts and unverified items. In the brief, name the guards that matter most instead of asking for every one.
+5. Tell the sub-agent not to wait with a fixed `sleep`. It should run a command in the foreground with a timeout, or in the background and continue when notified.
+6. If it seems stuck, compare its running processes, logs and worktree with what it should be doing before interrupting it. Then send it a specific instruction.
 
 ## Reviewing a handback
 
