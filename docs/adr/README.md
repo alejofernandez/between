@@ -32,3 +32,4 @@ Individual decision records will be added as the design and technical investigat
 - [0024 — Capture only changed content](0024-changed-content-capture.md)
 - [0025 — Content that stays closed until requested](0025-closed-content.md)
 - [0026 — Find the merge base without the full history](0026-bounded-merge-base-walk.md)
+- [0027 — Filesystem containment checks and evidence](0027-filesystem-containment-evidence.md)
