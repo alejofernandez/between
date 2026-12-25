@@ -34,12 +34,12 @@ function setup() {
   function reply(data) { port.onmessage({ ports: [], data }); }
   handlers.message({ ports: [], data: { v: 1, kind: "probe", nonce: marker }, source: parent, origin: "http://127.0.0.1:12345" });
   reply({ v: 1, kind: "connected" });
-  function summary(generation = 1, ...more) { reply({ v: 6, id: posted.at(-1).id, result: { comparison: "demo-a", generation, scopes: ["session:read", "diff:read", ...more] } }); }
-  function refreshed(outcome, generation, extra = {}) { reply({ v: 6, id: posted.at(-1).id, result: { id: "demo-a", generation, outcome, ...extra } }); }
-  function manifest(overrides = {}) { reply({ v: 6, id: posted.at(-1).id, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files, ...overrides } }); }
+  function summary(generation = 1, ...more) { reply({ v: 7, id: posted.at(-1).id, result: { comparison: "demo-a", generation, scopes: ["session:read", "diff:read", ...more] } }); }
+  function refreshed(outcome, generation, extra = {}) { reply({ v: 7, id: posted.at(-1).id, result: { id: "demo-a", generation, outcome, ...extra } }); }
+  function manifest(overrides = {}) { reply({ v: 7, id: posted.at(-1).id, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files, ...overrides } }); }
   function detail(overrides = {}) {
     const request = posted.at(-1), file = fixture.find(file => file.id === request.fileId);
-    reply({ v: 6, id: request.id, result: { id: "demo-a", generation: request.generation, fileId: request.fileId, detail: file.detail, ...overrides } });
+    reply({ v: 7, id: request.id, result: { id: "demo-a", generation: request.generation, fileId: request.fileId, detail: file.detail, ...overrides } });
   }
   return { channel, port, posted, callbacks, progresses, delays, refreshed, reply, summary, manifest, detail, get currentData() { return currentData; } };
 }
@@ -123,7 +123,7 @@ test("viewer closes when a reply does not match the list", () => {
 
 test("viewer rejects stale request ID and invalid generation", () => {
   const stale = setup(); stale.summary();
-  stale.reply({ v: 6, id: 1, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files } });
+  stale.reply({ v: 7, id: 1, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files } });
   assert.equal(stale.callbacks.at(-1), "closed");
   const invalid = setup(); invalid.summary(); invalid.manifest({ generation: -1 });
   assert.equal(invalid.callbacks.at(-1), "closed");
@@ -200,7 +200,7 @@ test("unlisted comparison stays connected, asks for no detail and can be read ag
 
 // US-029: a page of a diff that only adds lines.
 const rows = (after, count, total, extra = {}) => ({ detail: { kind: "text", total, after, hunks: [{ oldStart: 0, oldCount: 0, newStart: after + 1, newCount: count, continues: after > 0,
-  rows: Array.from({ length: count }, (_, index) => ({ kind: "addition", old: null, new: after + index + 1, text: `line ${after + index + 1}`, ending: "lf" })), ...extra }] } });
+  rows: Array.from({ length: count }, (_, index) => ({ kind: "addition", old: null, new: after + index + 1, text: `line ${after + index + 1}`, ending: "lf", cut: null })), ...extra }] } });
 function listed(closed = null) {
   const viewer = setup(); viewer.summary();
   viewer.manifest({ total: 2, files: [{ ...added(1), closed }, added(2)] });
@@ -256,6 +256,19 @@ test("an unavailable page replaces the rows, and another selection starts again"
   assert.equal(other.posted.at(-1).after, 0);
 });
 
+// US-036: the viewer checks the sizes itself, and keeps them with the row.
+test("viewer checks the sizes of a shortened row", () => {
+  const shortened = cut => { const page = rows(0, 1, 1); Object.assign(page.detail.hunks[0].rows[0], { text: "x".repeat(512), cut }); return page; };
+  const good = listed();
+  good.detail(shortened({ before: 0, after: 3585 }));
+  assert.deepEqual({ ...good.currentData.detail.detail.hunks[0].pieces[0][0].cut }, { before: 0, after: 3585 });
+  for (const cut of [{ before: 0, after: 3584 }, { before: 0 }, undefined]) {
+    const bad = listed();
+    bad.detail(shortened(cut));
+    assert.equal(bad.callbacks.at(-1), "closed");
+  }
+});
+
 test("viewer closes on every inconsistent detail page", () => {
   for (const [name, second] of [
     ["gap", rows(3, 1, 4)],
@@ -306,7 +319,7 @@ test("a refresh needs the scope and an idle viewer", () => {
   busy.detail({ detail: emptyText });
   busy.channel.refresh(); busy.channel.refresh(); busy.channel.selectFile("f1"); busy.channel.readComparison();
   assert.equal(busy.posted.length, pending + 1, "one request, and nothing else meanwhile");
-  assert.deepEqual({ ...busy.posted.at(-1) }, { v: 6, id: pending + 1, op: "diff:refresh", resource: "demo-a", generation: 1 });
+  assert.deepEqual({ ...busy.posted.at(-1) }, { v: 7, id: pending + 1, op: "diff:refresh", resource: "demo-a", generation: 1 });
   assert.equal(busy.delays.at(-1), 36000);
   assert.deepEqual([...new Set(busy.delays.slice(1, -1))], [6000]);
 });
@@ -320,7 +333,7 @@ test("the earlier comparison stays visible until the refreshed list is complete"
   assert.ok(shown());
   viewer.refreshed("refreshed", 2);
   assert.ok(shown());
-  assert.deepEqual({ ...viewer.posted.at(-1) }, { v: 6, id: viewer.posted.length, op: "diff:manifest", resource: "demo-a", generation: 2, after: 0 });
+  assert.deepEqual({ ...viewer.posted.at(-1) }, { v: 7, id: viewer.posted.length, op: "diff:manifest", resource: "demo-a", generation: 2, after: 0 });
   viewer.manifest({ generation: 2, total: 2, files: listFiles([">0"]) });
   assert.ok(shown(), "not a partial list");
   assert.equal(viewer.posted.at(-1).after, 1);

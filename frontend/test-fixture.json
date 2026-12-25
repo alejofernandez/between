@@ -24,49 +24,56 @@
               "old": 1,
               "new": 1,
               "text": "export function greet(name: string) {",
-              "ending": "lf"
+              "ending": "lf",
+              "cut": null
             },
             {
               "kind": "context",
               "old": 2,
               "new": 2,
               "text": "  const prefix = \"Hello\";",
-              "ending": "lf"
+              "ending": "lf",
+              "cut": null
             },
             {
               "kind": "deletion",
               "old": 3,
               "new": null,
               "text": "  return prefix + name;",
-              "ending": "crlf"
+              "ending": "crlf",
+              "cut": null
             },
             {
               "kind": "addition",
               "old": null,
               "new": 3,
               "text": "  const message = `<em>literal markup</em> & \"quotes\"`;",
-              "ending": "crlf"
+              "ending": "crlf",
+              "cut": null
             },
             {
               "kind": "addition",
               "old": null,
               "new": 4,
               "text": "  return `${prefix}, ${name}!`;",
-              "ending": "lf"
+              "ending": "lf",
+              "cut": null
             },
             {
               "kind": "context",
               "old": 4,
               "new": 5,
               "text": "}",
-              "ending": "lf"
+              "ending": "lf",
+              "cut": null
             },
             {
               "kind": "context",
               "old": 5,
               "new": 6,
               "text": "",
-              "ending": "lf"
+              "ending": "lf",
+              "cut": null
             }
           ]
         },
@@ -82,21 +89,24 @@
               "old": 12,
               "new": 13,
               "text": "// Display example",
-              "ending": "lf"
+              "ending": "lf",
+              "cut": null
             },
             {
               "kind": "deletion",
               "old": 13,
               "new": null,
               "text": "console.log(greet(\"world\"));",
-              "ending": "none"
+              "ending": "none",
+              "cut": null
             },
             {
               "kind": "addition",
               "old": null,
               "new": 14,
               "text": "console.log(greet(\"Between\"));",
-              "ending": "none"
+              "ending": "none",
+              "cut": null
             }
           ]
         }
@@ -128,14 +138,16 @@
               "old": null,
               "new": 1,
               "text": "// tab\t and bidi ‮ control",
-              "ending": "lf"
+              "ending": "lf",
+              "cut": null
             },
             {
               "kind": "addition",
               "old": null,
               "new": 2,
               "text": "export const example = \"new\";",
-              "ending": "none"
+              "ending": "none",
+              "cut": null
             }
           ]
         }
@@ -167,7 +179,8 @@
               "old": 1,
               "new": null,
               "text": "export const legacy = true;",
-              "ending": "lf"
+              "ending": "lf",
+              "cut": null
             }
           ]
         }

@@ -1,9 +1,11 @@
-// US-033 protocol v6. Keep independent of UI and transport.
+// US-036 protocol v7. Keep independent of UI and transport.
 // A demo name, or 32 lowercase hexadecimal digits for a repository.
 export type ComparisonId = string;
 export type Mode = "100644" | "100755" | "120000" | "160000";
 export type Change = "added" | "deleted" | "modified" | "renamed" | "mode-changed" | "type-changed";
-export type Row = { kind: "context" | "addition" | "deletion"; old: number | null; new: number | null; text: string; ending: "lf" | "crlf" | "none" };
+// The bytes of a long line that are not shown on each side of its text.
+export type Cut = { before: number; after: number };
+export type Row = { kind: "context" | "addition" | "deletion"; old: number | null; new: number | null; text: string; ending: "lf" | "crlf" | "none"; cut: Cut | null };
 export type Hunk = { oldStart: number; oldCount: number; newStart: number; newCount: number; continues: boolean; rows: Row[] };
 // One page of a text diff. Each hunk describes only its rows on this page.
 export type TextPage = { kind: "text"; total: number; after: number; hunks: Hunk[] };
@@ -24,12 +26,12 @@ export type RefreshFailure = "changed" | "limit" | "unsupported" | "unreadable";
 export type RefreshOutcome = "refreshed" | RefreshFailure;
 export type RefreshReply = { id: ComparisonId; generation: number; outcome: RefreshOutcome };
 export type DetailReply = { id: ComparisonId; generation: number; fileId: string; detail: Detail };
-export type Request = { v: 6; id: number; op: "session:read"; resource: null } |
-  { v: 6; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
-  { v: 6; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
-  { v: 6; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number };
+export type Request = { v: 7; id: number; op: "session:read"; resource: null } |
+  { v: 7; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
+  { v: 7; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
+  { v: 7; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number };
 
-export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 131072, field: 4096, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
+export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 131072, field: 4096, cutText: 512, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
 const modes = ["100644", "100755", "120000", "160000"];
 const changes = ["added", "deleted", "modified", "renamed", "mode-changed", "type-changed"];
@@ -47,6 +49,7 @@ function oneOf(value: unknown, choices: string[]): value is string {
 function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
+export function byteLength(text: string) { return encoder.encode(text).length; }
 function family(mode: unknown) {
   return mode === "100644" || mode === "100755" ? "regular" : mode;
 }
@@ -72,7 +75,7 @@ class Budget {
 
   text(value: unknown, max: number = limits.field): value is string {
     if (typeof value !== "string" || value.length > max || /[\uD800-\uDFFF]/u.test(value)) return false;
-    const bytes = encoder.encode(value).length;
+    const bytes = byteLength(value);
     this.textBytes += bytes;
     return bytes <= max && this.textBytes <= limits.textBytes;
   }
@@ -94,6 +97,16 @@ function validateText(detail: unknown, after: number, budget: Budget, oldAbsent:
 
 const linesBefore = (start: number, count: number) => start - (count > 0 ? 1 : 0);
 
+// Only a line above the field limit is shortened, and context rows, which are
+// never compared, from their beginning.
+function validateCut(cut: unknown, kind: string, text: string): cut is Cut | null {
+  if (cut === null) return true;
+  if (!exact(cut, ["before", "after"]) || !integer(cut.before, 0, limits.openBytes) || !integer(cut.after, 0, limits.openBytes)) return false;
+  const shown = byteLength(text);
+  return integer(shown, 1, limits.cutText) && integer(cut.before + shown + cut.after, limits.field + 1, limits.openBytes) &&
+    (kind !== "context" || cut.before === 0);
+}
+
 function validateHunk(hunk: unknown, budget: Budget, oldAbsent: boolean, newAbsent: boolean): hunk is Hunk {
   if (!exact(hunk, ["oldStart", "oldCount", "newStart", "newCount", "continues", "rows"]) || typeof hunk.continues !== "boolean" ||
       !integer(hunk.oldStart, 0, limits.line) || !integer(hunk.newStart, 0, limits.line) ||
@@ -111,10 +124,10 @@ function validateHunk(hunk: unknown, budget: Budget, oldAbsent: boolean, newAbse
   let newFinished = false;
   budget.rows += hunk.rows.length;
   for (const row of hunk.rows) {
-    if (!exact(row, ["kind", "old", "new", "text", "ending"]) ||
+    if (!exact(row, ["kind", "old", "new", "text", "ending", "cut"]) ||
         !oneOf(row.kind, ["context", "addition", "deletion"]) ||
         !oneOf(row.ending, ["lf", "crlf", "none"]) ||
-        !budget.text(row.text) || /[\n\0]/.test(row.text)) return false;
+        !budget.text(row.text) || /[\n\0]/.test(row.text) || !validateCut(row.cut, row.kind, row.text)) return false;
     if (row.kind === "addition") {
       if (row.old !== null) return false;
     } else {
@@ -348,7 +361,7 @@ function validFileId(value: unknown): value is string {
 export function validRequest(value: unknown): value is Request {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as Record<string, unknown>;
-  if (request.v !== 6 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.v !== 7 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
   const keys = ["v", "id", "op", "resource", "generation"];
   if (request.op === "diff:detail") keys.push("fileId", "open", "after");
@@ -374,8 +387,8 @@ export function validRefresh(value: unknown, expected: ComparisonId, generation:
       oneOf(value.outcome, refreshFailures) && value.generation === generation);
 }
 
-export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 6, id: number, result: unknown} {
-  if (!exact(value, ["v", "id", "result"]) || value.v !== 6 || value.id !== request.id) return false;
+export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 7, id: number, result: unknown} {
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 7 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
     request.op === "diff:refresh" ? validRefresh(value.result, request.resource, request.generation) :

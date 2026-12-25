@@ -1,10 +1,10 @@
 # Browser and CLI API
 
-This is the contract between the `between` process and the page it serves. It covers RPC version 6. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
+This is the contract between the `between` process and the page it serves. It covers RPC version 7. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
 
 The API is internal. The only supported client is the viewer embedded in the same binary, so a version is replaced, not kept alongside older ones.
 
-**This page is tested.** Each `request` below is sent to the demo backend, and the answer must equal the `reply` that follows it. The demo cannot refresh, so the `refresh_request` examples are sent to the backend of a synthetic repository, and the demo must deny them. The browser validator must accept every example. The limits block must equal the constants in the browser code, and those that the backend shares. See [Changing the API](#changing-the-api).
+**This page is tested.** Each `request` below is sent to the demo backend, and the answer must equal the `reply` that follows it. The demo has no `unavailable` detail, so that example is compared with another synthetic file. The demo cannot refresh, so the `refresh_request` examples are sent to the backend of a synthetic repository, and the demo must deny them. The browser validator must accept every example. The limits block must equal the constants in the browser code, and those that the backend shares. See [Changing the API](#changing-the-api).
 
 ## Overview
 
@@ -102,12 +102,12 @@ Shared values:
 Returns what this session may read.
 
 ```json request
-{"v": 6, "id": 1, "op": "session:read", "resource": null}
+{"v": 7, "id": 1, "op": "session:read", "resource": null}
 ```
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 1,
   "result": {"comparison": "demo-a", "generation": 1, "scopes": ["session:read", "diff:read"]}
 }
@@ -118,12 +118,12 @@ Returns what this session may read.
 Returns the changed files, one page at a time. `after` is the number of files already received, so the first request uses 0. A page holds as many files as fit in one reply.
 
 ```json request
-{"v": 6, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
+{"v": 7, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
 ```
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 2,
   "result": {
     "id": "demo-a",
@@ -184,7 +184,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json request
 {
-  "v": 6,
+  "v": 7,
   "id": 15,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -197,7 +197,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 15,
   "result": {
     "id": "demo-a",
@@ -215,7 +215,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
           "newCount": 0,
           "continues": false,
           "rows": [
-            {"kind": "deletion", "old": 1, "new": null, "text": "export const legacy = true;", "ending": "lf"}
+            {"kind": "deletion", "old": 1, "new": null, "text": "export const legacy = true;", "ending": "lf", "cut": null}
           ]
         }
       ]
@@ -233,6 +233,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 | `old`, `new` | Line number on each side. `null` on the side where the row does not exist |
 | `text` | The line as UTF-8, without its ending. It is untrusted and must never be used as HTML |
 | `ending` | `lf`, `crlf`, or `none` for a last line without a line ending |
+| `cut` | `null` for a complete line, or the bytes of a [shortened line](#shortened-lines) that are not shown `before` and `after` its `text` |
 
 In each changed block (rows in a hunk with no `context` row between them), every `deletion` comes before every `addition`, also when the block continues on the next page.
 
@@ -252,7 +253,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json request
 {
-  "v": 6,
+  "v": 7,
   "id": 18,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -265,7 +266,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 18,
   "result": {
     "id": "demo-a",
@@ -283,10 +284,10 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
           "newCount": 4,
           "continues": true,
           "rows": [
-            {"kind": "addition", "old": null, "new": 7047, "text": "007046,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "context", "old": 5002, "new": 7048, "text": "007047,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "context", "old": 5003, "new": 7049, "text": "007048,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "context", "old": 5004, "new": 7050, "text": "007049,synthetic record for the demo,0", "ending": "lf"}
+            {"kind": "addition", "old": null, "new": 7047, "text": "007046,synthetic record for the demo,0", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 5002, "new": 7048, "text": "007047,synthetic record for the demo,0", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 5003, "new": 7049, "text": "007048,synthetic record for the demo,0", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 5004, "new": 7050, "text": "007049,synthetic record for the demo,0", "ending": "lf", "cut": null}
           ]
         },
         {
@@ -296,14 +297,14 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
           "newCount": 7,
           "continues": false,
           "rows": [
-            {"kind": "context", "old": 13947, "new": 15993, "text": "015992,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "context", "old": 13948, "new": 15994, "text": "015993,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "context", "old": 13949, "new": 15995, "text": "015994,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "deletion", "old": 13950, "new": null, "text": "015995,synthetic record for the demo,10", "ending": "lf"},
-            {"kind": "addition", "old": null, "new": 15996, "text": "015995,synthetic record for the demo,11", "ending": "lf"},
-            {"kind": "context", "old": 13951, "new": 15997, "text": "015996,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "context", "old": 13952, "new": 15998, "text": "015997,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "context", "old": 13953, "new": 15999, "text": "015998,synthetic record for the demo,0", "ending": "lf"}
+            {"kind": "context", "old": 13947, "new": 15993, "text": "015992,synthetic record for the demo,0", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 13948, "new": 15994, "text": "015993,synthetic record for the demo,0", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 13949, "new": 15995, "text": "015994,synthetic record for the demo,0", "ending": "lf", "cut": null},
+            {"kind": "deletion", "old": 13950, "new": null, "text": "015995,synthetic record for the demo,10", "ending": "lf", "cut": null},
+            {"kind": "addition", "old": null, "new": 15996, "text": "015995,synthetic record for the demo,11", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 13951, "new": 15997, "text": "015996,synthetic record for the demo,0", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 13952, "new": 15998, "text": "015997,synthetic record for the demo,0", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 13953, "new": 15999, "text": "015998,synthetic record for the demo,0", "ending": "lf", "cut": null}
           ]
         }
       ]
@@ -316,13 +317,63 @@ The backend keeps nothing between pages. It computes the diff again for each one
 
 The diff is always complete and correct, but not always the shortest. Above 2,000 changed lines, the search for the shortest diff continues in steps, so some unchanged lines can appear as deleted and added again.
 
+##### Shortened lines
+
+A line above 4,096 bytes, without its ending, is never sent completely. Its `text` is a part of at most 512 bytes, cut only between characters, and `cut` has the number of bytes missing on each side. There is no request for the rest.
+
+In each changed block, the first `deletion` is paired with the first `addition`, the second with the second, and so on, also when they are on different pages. If a line in a pair is shortened, its part starts 32 bytes before the first byte that differs from the other line, or less near the beginning, moved back to the start of a character. If one line is the beginning of the other, they differ where the shorter one ends. Two shortened lines in a pair have the same `before`. Every other shortened line starts at its beginning, including a pair that differs only in `ending`.
+
+Only the first difference is shown. The rest of the line can contain more.
+
+```json request
+{
+  "v": 7,
+  "id": 9,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f7",
+  "open": false,
+  "after": 0
+}
+```
+
+```json reply
+{
+  "v": 7,
+  "id": 9,
+  "result": {
+    "id": "demo-a",
+    "generation": 1,
+    "fileId": "f7",
+    "detail": {
+      "kind": "text",
+      "total": 1,
+      "after": 0,
+      "hunks": [
+        {
+          "oldStart": 0,
+          "oldCount": 0,
+          "newStart": 1,
+          "newCount": 1,
+          "continues": false,
+          "rows": [
+            {"kind": "addition", "old": null, "new": 1, "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "ending": "none", "cut": {"before": 0, "after": 3585}}
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
 #### closed
 
 The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. `openable` is `false` when a side is above 4 MiB.
 
 ```json request
 {
-  "v": 6,
+  "v": 7,
   "id": 10,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -335,7 +386,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 10,
   "result": {
     "id": "demo-a",
@@ -356,7 +407,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 6,
+  "v": 7,
   "id": 17,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -369,7 +420,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 17,
   "result": {
     "id": "demo-a",
@@ -387,14 +438,14 @@ Loading it on request:
           "newCount": 7,
           "continues": false,
           "rows": [
-            {"kind": "context", "old": 3, "new": 3, "text": "  \"lockfileVersion\": 3,", "ending": "lf"},
-            {"kind": "context", "old": 4, "new": 4, "text": "  \"packages\": {", "ending": "lf"},
-            {"kind": "context", "old": 5, "new": 5, "text": "    \"node_modules/example\": {", "ending": "lf"},
-            {"kind": "deletion", "old": 6, "new": null, "text": "      \"version\": \"1.0.0\"", "ending": "lf"},
-            {"kind": "addition", "old": null, "new": 6, "text": "      \"version\": \"1.0.1\"", "ending": "lf"},
-            {"kind": "context", "old": 7, "new": 7, "text": "    }", "ending": "lf"},
-            {"kind": "context", "old": 8, "new": 8, "text": "  }", "ending": "lf"},
-            {"kind": "context", "old": 9, "new": 9, "text": "}", "ending": "lf"}
+            {"kind": "context", "old": 3, "new": 3, "text": "  \"lockfileVersion\": 3,", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 4, "new": 4, "text": "  \"packages\": {", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 5, "new": 5, "text": "    \"node_modules/example\": {", "ending": "lf", "cut": null},
+            {"kind": "deletion", "old": 6, "new": null, "text": "      \"version\": \"1.0.0\"", "ending": "lf", "cut": null},
+            {"kind": "addition", "old": null, "new": 6, "text": "      \"version\": \"1.0.1\"", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 7, "new": 7, "text": "    }", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 8, "new": 8, "text": "  }", "ending": "lf", "cut": null},
+            {"kind": "context", "old": 9, "new": 9, "text": "}", "ending": "lf", "cut": null}
           ]
         }
       ]
@@ -407,7 +458,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 6,
+  "v": 7,
   "id": 3,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -420,7 +471,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 3,
   "result": {
     "id": "demo-a",
@@ -441,7 +492,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json request
 {
-  "v": 6,
+  "v": 7,
   "id": 5,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -454,7 +505,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 5,
   "result": {
     "id": "demo-a",
@@ -471,7 +522,7 @@ The recorded commit of a submodule.
 
 ```json request
 {
-  "v": 6,
+  "v": 7,
   "id": 16,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -484,7 +535,7 @@ The recorded commit of a submodule.
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 16,
   "result": {
     "id": "demo-a",
@@ -505,7 +556,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json request
 {
-  "v": 6,
+  "v": 7,
   "id": 8,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -518,7 +569,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json reply
 {
-  "v": 6,
+  "v": 7,
   "id": 8,
   "result": {"id": "demo-a", "generation": 1, "fileId": "f6", "detail": {"kind": "metadata"}}
 }
@@ -526,37 +577,15 @@ The content is the same and only the name or mode changed, or the file changed t
 
 #### unavailable
 
-The detail cannot be shown. The rest of the comparison stays usable.
+The detail cannot be shown. The rest of the comparison stays usable. No file of the demo has this `detail`.
 
-```json request
-{
-  "v": 6,
-  "id": 9,
-  "op": "diff:detail",
-  "resource": "demo-a",
-  "generation": 1,
-  "fileId": "f7",
-  "open": false,
-  "after": 0
-}
-```
-
-```json reply
-{
-  "v": 6,
-  "id": 9,
-  "result": {
-    "id": "demo-a",
-    "generation": 1,
-    "fileId": "f7",
-    "detail": {"kind": "unavailable", "reason": "limit"}
-  }
-}
+```json unavailable
+{"kind": "unavailable", "reason": "limit"}
 ```
 
 | `reason` | Meaning |
 | --- | --- |
-| `limit` | The detail exceeds a limit below, or took too long. One line above the `field` limit is enough, and the first page already reports it |
+| `limit` | The detail exceeds a limit below, or took too long |
 | `changed` | Only with `open`: the working file no longer matches the comparison, or cannot be opened safely |
 | `unreadable` | Only with `open`: the Git object is missing or damaged |
 
@@ -565,11 +594,11 @@ The detail cannot be shown. The rest of the comparison stays usable.
 Reads the staged changes, the working copy, or both again, for the same comparison. Everything chosen at the start stays: the folder, and the commit on the other side even if its branch has moved. The request says only which `generation` is shown now, and has no other parameter. Nothing refreshes a comparison unless this request is sent.
 
 ```json refresh_request
-{"v": 6, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
+{"v": 7, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
 ```
 
 ```json refresh_reply
-{"v": 6, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
+{"v": 7, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
 ```
 
 After `refreshed`, the generation is exactly the next one. The earlier list, its file IDs and its details are no longer valid, so start again with `diff:manifest`.
@@ -577,11 +606,11 @@ After `refreshed`, the generation is exactly the next one. The earlier list, its
 A refresh that fails for an ordinary reason is a normal reply with the same generation. The earlier comparison stays complete, and reading it can continue, also in the middle of a long diff:
 
 ```json refresh_request
-{"v": 6, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
+{"v": 7, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
 ```
 
 ```json refresh_reply
-{"v": 6, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
+{"v": 7, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
 ```
 
 | `outcome` | Meaning |
@@ -612,6 +641,7 @@ These are the values the browser checks, in the names used by `frontend/src/cont
   "responseBytes": 262144,
   "line": 131072,
   "field": 4096,
+  "cutText": 512,
   "largeBytes": 524288,
   "openBytes": 4194304,
   "path": 8192,
@@ -622,7 +652,8 @@ These are the values the browser checks, in the names used by `frontend/src/cont
 - `files`, `pathBytes`: changed files, and hexadecimal path bytes, in a listed comparison. `total` bounds the count of an unlisted one.
 - `hunks`, `rows`, `textBytes`: one page of a detail. `detailRows` is the most rows in all pages together, and `after` is always below it.
 - `line`: the highest line number, and so the most lines on one side.
-- `field`, `path`: bytes in one text or hexadecimal field, and in one hexadecimal path.
+- `field`, `path`: bytes in one complete line or hexadecimal field, and in one hexadecimal path.
+- `cutText`: bytes shown of a [shortened line](#shortened-lines). The complete line is above `field` and at most `openBytes`.
 - `responseBytes`: one complete reply.
 - `largeBytes`, `openBytes`: when a file is closed, and when it cannot be opened.
 

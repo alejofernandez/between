@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 6;
+pub(super) const VERSION: u32 = 7;
 /// The largest integer that the viewer can represent exactly.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_REQUEST_ID: u64 = MAX_SAFE_INTEGER;
@@ -63,7 +63,13 @@ const MAX_PATH_FIELD: usize = 8192;
 /// Hunks and rows in one page.
 const MAX_HUNKS: usize = 128;
 const MAX_ROWS: usize = 2048;
+/// A longer line is shortened. Any other longer field is refused.
 const MAX_FIELD: usize = 4096;
+/// Bytes shown of a shortened line, and how many of them come before the first
+/// difference from the line it is paired with. Few, so that the difference is
+/// visible without scrolling sideways.
+const MAX_CUT_TEXT: usize = 512;
+const CUT_LEAD: usize = 32;
 const MAX_RESPONSE: usize = 256 * 1024;
 /// The host and the connection both give up after five seconds, so a limit
 /// reached here can still be reported.
@@ -300,6 +306,14 @@ struct WireRow<'a> {
     new: Option<usize>,
     text: &'a str,
     ending: &'static str,
+    cut: Option<Cut>,
+}
+
+/// The bytes of a long line that are not shown on each side of its text.
+#[derive(Serialize)]
+struct Cut {
+    before: usize,
+    after: usize,
 }
 
 fn without_ending(line: &[u8]) -> (&[u8], &'static str) {
@@ -312,8 +326,63 @@ fn without_ending(line: &[u8]) -> (&[u8], &'static str) {
     }
 }
 
-fn wire_row<'a>(line: &DiffLine<'a>) -> Result<WireRow<'a>, ConversionError> {
+/// Where the text of each row starts if the row is shortened: near the first
+/// difference in a pair, otherwise at the beginning. In each block of changed
+/// rows, the first deletion is paired with the first addition, and so on. This
+/// needs the complete hunk, because a page can end between the two rows.
+fn cut_starts(lines: &[DiffLine<'_>], budget: &Budget<'_>) -> Result<Vec<usize>, ConversionError> {
+    let mut starts = vec![0; lines.len()];
+    let mut first = 0;
+    for block in lines.split(|line| line.kind == LineKind::Context) {
+        let rows = |kind| {
+            (first..)
+                .zip(block)
+                .filter(move |(_, line)| line.kind == kind)
+        };
+        for ((old, deleted), (new, added)) in rows(LineKind::Deletion).zip(rows(LineKind::Addition))
+        {
+            let (deleted, _) = without_ending(deleted.bytes);
+            let (added, _) = without_ending(added.bytes);
+            if deleted.len().max(added.len()) > MAX_FIELD {
+                budget.check()?;
+                let start = pair_start(deleted, added);
+                starts[old] = start;
+                starts[new] = start;
+            }
+        }
+        first += block.len() + 1;
+    }
+    Ok(starts)
+}
+
+/// Both lines are equal up to the result, so it starts a character in both.
+fn pair_start(old: &[u8], new: &[u8]) -> usize {
+    if old == new {
+        return 0;
+    }
+    let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let mut start = same.saturating_sub(CUT_LEAD);
+    while start > 0 && old[start] & 0xc0 == 0x80 {
+        start -= 1;
+    }
+    start
+}
+
+fn wire_row<'a>(line: &DiffLine<'a>, start: usize) -> Result<WireRow<'a>, ConversionError> {
     let (bytes, ending) = without_ending(line.bytes);
+    let mut text = std::str::from_utf8(bytes).map_err(|_| ConversionError::Invalid)?;
+    let mut cut = None;
+    if text.len() > MAX_FIELD {
+        let mut end = text.len().min(start + MAX_CUT_TEXT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        cut = Some(Cut {
+            before: start,
+            after: text.len() - end,
+        });
+        text = text.get(start..end).ok_or(ConversionError::Invalid)?;
+    }
     Ok(WireRow {
         kind: match line.kind {
             LineKind::Addition => "addition",
@@ -322,8 +391,9 @@ fn wire_row<'a>(line: &DiffLine<'a>) -> Result<WireRow<'a>, ConversionError> {
         },
         old: line.old_line,
         new: line.new_line,
-        text: std::str::from_utf8(bytes).map_err(|_| ConversionError::Invalid)?,
+        text,
         ending,
+        cut,
     })
 }
 
@@ -353,6 +423,7 @@ fn text_page<'a>(
             break;
         }
         budget.check()?;
+        let starts = cut_starts(&hunk.lines, budget)?;
         let (earlier, lines) = hunk.lines.split_at(skipped);
         let old = hunk.old.lines_before() + earlier.iter().filter_map(|l| l.old_line).count();
         let new = hunk.new.lines_before() + earlier.iter().filter_map(|l| l.new_line).count();
@@ -360,8 +431,8 @@ fn text_page<'a>(
         let mut rows = Vec::new();
         let mut rows_len = 0;
         let mut piece = None;
-        for line in lines.iter().take(free_rows) {
-            let row = wire_row(line)?;
+        for (line, &start) in lines.iter().zip(&starts[skipped..]).take(free_rows) {
+            let row = wire_row(line, start)?;
             old_end += usize::from(row.old.is_some());
             new_end += usize::from(row.new.is_some());
             // The ranges grow with the rows, and so can their digits.
@@ -673,14 +744,6 @@ pub(super) fn detail_reply(
         if after != 0 && after >= total {
             return Err(ConversionError::Selection);
         }
-        // Check the whole diff, so that no page is shown of a diff that cannot
-        // be completed.
-        for hunk in &hunks {
-            budget.check()?;
-            if (hunk.lines.iter()).any(|line| without_ending(line.bytes).0.len() > MAX_FIELD) {
-                return Err(ConversionError::Limit);
-            }
-        }
         let page = |hunks| Detail::Text {
             total,
             after,
@@ -736,6 +799,8 @@ pub(super) fn detail_reply(
 }
 
 #[cfg(test)]
+mod cut_tests;
+#[cfg(test)]
 mod detail_tests;
 
 #[cfg(test)]
@@ -779,6 +844,7 @@ mod tests {
             ("hunks", MAX_HUNKS),
             ("rows", MAX_ROWS),
             ("field", MAX_FIELD),
+            ("cutText", MAX_CUT_TEXT),
             ("line", crate::diff::MAX_LINES),
             ("detailRows", MAX_DETAIL_ROWS),
             ("textBytes", MAX_RESPONSE),

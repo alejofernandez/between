@@ -14,6 +14,7 @@ const closedDirectory = new URL("../../test-results/us-024/", import.meta.url);
 const longDirectory = new URL("../../test-results/us-029/", import.meta.url);
 const refreshDirectory = new URL("../../test-results/us-033/", import.meta.url);
 const workingDirectory = new URL("../../test-results/us-034/", import.meta.url);
+const shortenedDirectory = new URL("../../test-results/us-036/", import.meta.url);
 const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
@@ -174,7 +175,7 @@ async function inspectDetails(frame, captureText, captureLink) {
   selections.push(await selectFile(frame,"config"));
   check((await frame.locator(".metadata").textContent()).includes("120000"), "type change mode");
   selections.push(await selectFile(frame,"generated/large.txt"));
-  check(await frame.locator(".notice h3").textContent() === "Diff unavailable", "unavailable file state");
+  check(await frame.locator(".line-cut").textContent() === "Shortened: 3,585 of 4,097 bytes not shown", "shortened line");
   selections.push(await selectFile(frame,"src/empty.ts"));
   check(await frame.locator(".notice h3").textContent() === "Empty file", "empty file state");
   selections.push(await selectFile(frame,"assets/icon.bin"));
@@ -297,7 +298,7 @@ async function longDiff(page, launch, engine) {
 
   // The working file changed between two pages.
   const answer = (route, call, detail) => route.fulfill({ status: 200, contentType: "application/json",
-    body: JSON.stringify({ v: 6, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
+    body: JSON.stringify({ v: 7, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
   backend = async (route, call) => answer(route, call, { kind: "unavailable", reason: "changed" });
   await frame.locator("#read").click();
   await firstPage();
@@ -309,7 +310,7 @@ async function longDiff(page, launch, engine) {
 
   // A page that does not follow ends the session in the host.
   backend = async (route, call) => answer(route, call, { kind: "text", total: 2060, after: 2048, hunks: [{ oldStart: 5001, oldCount: 0, newStart: 7048, newCount: 1, continues: true,
-    rows: [{ kind: "addition", old: null, new: 7048, text: "skipped a line", ending: "lf" }] }] });
+    rows: [{ kind: "addition", old: null, new: 7048, text: "skipped a line", ending: "lf", cut: null }] }] });
   await frame.locator("#read").click();
   await firstPage();
   await more.press("Enter", { noWaitAfter: true });
@@ -617,6 +618,56 @@ async function unfinishedComparison({ page, frame }) {
   check(await page.locator("#status").textContent() === "Session connected", "pages accepted");
 }
 
+// US-036: one line changes far from both ends, another long line does not, and a
+// normal line imitates the label.
+const imitation = "Shortened: 1 of 2 bytes not shown…";
+const longContext = "c".repeat(5000);
+function prepareShortened({ git, write }) {
+  const content = (word, last) => ["first", longContext, "a".repeat(20000) + word + "b".repeat(14000), "between", last, ""].join("\n");
+  write("bundle.js", content("old", "last"));
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "bundle");
+  write("bundle.js", content(hostile.line, imitation));
+  git("add", "--all");
+}
+
+async function shortenedComparison({ page, frame, engine }) {
+  await listed(frame, ["bundle.js|Modified"]);
+  const rows = frame.locator(".diff-row");
+  check(await rowKinds(rows) === "  -+ -+", "every row shown");
+  const texts = await rows.locator(".line-text").allTextContents();
+  const label = (missing, total) => `Shortened: ${missing} of ${total} bytes not shown`;
+  const labels = [label("4,488", "5,000"), label("33,491", "34,003"), label("33,519", "34,031")];
+  check(texts.join("\n") === [
+    "first",
+    `${labels[0]}${"c".repeat(512)}…`,
+    `${labels[1]}…${"a".repeat(32)}old${"b".repeat(477)}…`,
+    `${labels[2]}…${"a".repeat(32)}<img src=x onerror=alert(1)>\\u{202e}${"b".repeat(449)}…`,
+    "between", "last", imitation,
+  ].join("\n"), "parts around the first difference, and complete normal lines");
+  const cuts = frame.locator(".line-cut");
+  check((await cuts.allTextContents()).join() === labels.join(), "only shortened lines have a label");
+  check((await frame.locator(".line-gap").allTextContents()).join("") === "…".repeat(5), "marks where bytes are missing");
+  for (const text of labels) check(await frame.getByRole("cell", { name: text }).count() === 1, "label is part of the cell");
+  const visible = await cuts.evaluateAll(nodes => nodes.every(node => {
+    const box = node.getBoundingClientRect(), table = node.closest(".hunk-rows"), shown = table.getBoundingClientRect();
+    return table.scrollLeft === 0 && box.width > 0 && box.left >= shown.left && box.right <= Math.min(shown.right, innerWidth);
+  }));
+  check(visible, "labels visible without scrolling sideways");
+  for (const [kind, word] of [["deletion", "old"], ["addition", "<img"]]) {
+    const shown = await frame.locator(`.diff-row.${kind} .line-text`).first().evaluate((cell, word) => {
+      const text = [...cell.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.data.includes(word));
+      const range = document.createRange();
+      range.setStart(text, text.data.indexOf(word));
+      range.setEnd(text, text.data.indexOf(word) + word.length);
+      const box = range.getBoundingClientRect(), table = cell.closest(".hunk-rows"), visible = table.getBoundingClientRect();
+      return table.scrollLeft === 0 && box.width > 0 && box.left >= visible.left && box.right <= Math.min(visible.right, innerWidth);
+    }, word);
+    check(shown, "first difference visible without scrolling sideways");
+  }
+  if (visual && engine === "chromium") await capture(page, "shortened-lines", shortenedDirectory);
+}
+
 // Generated RPC responses for lists the synthetic demo does not contain. The
 // actual host and viewer validate them; the backend paging has its own HTTP test.
 const pageFiles = 700;
@@ -639,11 +690,11 @@ async function generatedBackend(page, total, listed) {
         files: Array.from({ length: count }, (_, index) => generatedFile(call.after + index + 1)) };
     } else {
       result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", total: 1, after: 0, hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, continues: false,
-        rows: [{ kind: "addition", old: null, new: 1, text: `generated line for ${call.fileId}`, ending: "lf" }] }] } };
+        rows: [{ kind: "addition", old: null, new: 1, text: `generated line for ${call.fileId}`, ending: "lf", cut: null }] }] } };
     }
     await backend.hold?.(call);
     backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 6, id: call.id, result }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 7, id: call.id, result }) });
   });
   return backend;
 }
@@ -833,6 +884,7 @@ async function main() {
         ["refreshed comparison of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", refreshedComparison],
         ["working copy comparison of a repository", ["HEAD", "WORK"], "HEAD → working copy", workingComparison, prepareWorking],
         ["missing final newline across pages", ["HEAD", "INDEX"], "HEAD → staged changes", unfinishedComparison, prepareUnfinished],
+        ["shortened lines of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedComparison, prepareShortened],
       ]) {
         stage = title;
         await repositoryComparison(browser, name, args, text, scenario, prepare);

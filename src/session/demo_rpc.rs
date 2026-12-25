@@ -261,7 +261,7 @@ mod tests {
     }
     fn manifest() -> RpcRequest {
         RpcRequest::Manifest {
-            v: 6,
+            v: 7,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -270,7 +270,7 @@ mod tests {
     }
     fn detail(id: &str) -> RpcRequest {
         RpcRequest::Detail {
-            v: 6,
+            v: 7,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -308,7 +308,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Session {
-                    v: 6,
+                    v: 7,
                     id: 1,
                     resource: Value::Null
                 }
@@ -323,7 +323,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 6,
+                    v: 7,
                     id: 1,
                     resource: "demo-b".into(),
                     generation: 1,
@@ -336,7 +336,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 6,
+                    v: 7,
                     id: 1,
                     resource: "demo-a".into(),
                     generation: 2,
@@ -413,12 +413,13 @@ mod tests {
             (b"config", "metadata"),
             (b"scripts/check.sh", "metadata"),
             (b"src/empty.ts", "text"),
-            (b"generated/large.txt", "unavailable"),
+            (b"generated/large.txt", "text"),
         ] {
             let response = read(&manager, &token, detail(&file_id(&result, path)));
             assert_eq!(response["detail"]["kind"], expected);
             if path == b"generated/large.txt" {
-                assert_eq!(response["detail"]["reason"], "limit");
+                let row = &response["detail"]["hunks"][0]["rows"][0];
+                assert_eq!(row["cut"], json!({"before": 0, "after": 3585}));
             }
             if path == b"assets/icon.bin" {
                 let side = |id: &str| json!({"size":2,"oid":id.repeat(20)});
@@ -479,7 +480,7 @@ mod tests {
     fn denies_positions_outside_the_list() {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let at = |after| RpcRequest::Manifest {
-            v: 6,
+            v: 7,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -501,7 +502,7 @@ mod tests {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let list = read(&manager, &token, manifest());
         let at = |path: &[u8], open, after| RpcRequest::Detail {
-            v: 6,
+            v: 7,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -547,14 +548,16 @@ mod tests {
 
     #[test]
     fn unavailable_detail_does_not_extend_idle_and_terminal_worker_result_is_suppressed() {
-        let (manager, token, clock) = setup(&[Scope::DiffRead]);
+        let (mut manager, token, clock) = setup(&[Scope::DiffRead]);
+        // The demo has no unavailable detail, so add a file with too many lines.
+        let id = gix_hash::ObjectId::from_bytes_or_panic(&[24; 20]);
+        let lines = vec![b'\n'; crate::diff::MAX_LINES + 1];
+        let kind = crate::repository::CapturedEntryKind::Regular;
+        let file = crate::repository::CapturedEntry::synthetic(b"z", id, kind, Some(&lines));
+        Arc::get_mut(&mut manager).unwrap().demo.target.push(file);
         let result = read(&manager, &token, manifest());
         *clock.lock().unwrap() += Duration::from_secs(4);
-        let failure = read(
-            &manager,
-            &token,
-            detail(&file_id(&result, b"generated/large.txt")),
-        );
+        let failure = read(&manager, &token, detail(&file_id(&result, b"z")));
         assert_eq!(failure["detail"]["kind"], "unavailable");
         *clock.lock().unwrap() += Duration::from_secs(1);
         assert_eq!(manager.poll().unwrap(), Some(EndReason::IdleTimeout));
@@ -606,7 +609,8 @@ mod tests {
                     assert_eq!(actual, serde_json::from_str::<Value>(json).expect(json));
                     checked += 1;
                 }
-                "limits" => {}
+                // The demo has none. Compared in diff_wire/detail_tests.rs.
+                "limits" | "unavailable" => {}
                 // Answered in repository_session/tests/refresh.rs. The demo denies it.
                 "refresh_request" => {
                     let mut call: RpcRequest = serde_json::from_str(json).expect(json);

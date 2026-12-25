@@ -11,10 +11,10 @@ fn entry(path: &[u8], id: u8, kind: CapturedEntryKind, bytes: &[u8]) -> Captured
 }
 
 /// One file, absent on a side without content.
-struct Fixture([Vec<CapturedEntry>; 2]);
+pub(super) struct Fixture([Vec<CapturedEntry>; 2]);
 
 impl Fixture {
-    fn new(old: Option<&[u8]>, new: Option<&[u8]>) -> Self {
+    pub(super) fn new(old: Option<&[u8]>, new: Option<&[u8]>) -> Self {
         let side = |id, bytes: Option<&[u8]>| {
             bytes
                 .map(|bytes| entry(b"file", id, CapturedEntryKind::Regular, bytes))
@@ -29,7 +29,7 @@ impl Fixture {
         check(&DiffManifest::from_entries(1, &self.0[0], &self.0[1], &cancelled).unwrap())
     }
 
-    fn closed(&self) -> bool {
+    pub(super) fn closed(&self) -> bool {
         self.with(|manifest| manifest.changes()[0].closed().is_some())
     }
 
@@ -54,7 +54,7 @@ impl Fixture {
     }
 
     /// Follow every page, checking its position and limits.
-    fn pages(&self) -> Vec<Value> {
+    pub(super) fn pages(&self) -> Vec<Value> {
         let mut pages: Vec<Value> = Vec::new();
         let mut after = 0;
         loop {
@@ -104,10 +104,10 @@ fn engine_row(line: &DiffLine<'_>) -> Value {
         },
     };
     let kind = format!("{:?}", line.kind).to_lowercase();
-    json!({"kind": kind, "old": line.old_line, "new": line.new_line, "text": text, "ending": ending})
+    json!({"kind": kind, "old": line.old_line, "new": line.new_line, "text": text, "ending": ending, "cut": null})
 }
 
-fn page_rows(page: &Value) -> Vec<&Value> {
+pub(super) fn page_rows(page: &Value) -> Vec<&Value> {
     page["hunks"]
         .as_array()
         .unwrap()
@@ -177,7 +177,7 @@ fn applied(old: &[u8], hunks: &Value) -> Vec<u8> {
     result
 }
 
-fn numbered(lines: usize, text: impl Fn(usize) -> String) -> Vec<u8> {
+pub(super) fn numbered(lines: usize, text: impl Fn(usize) -> String) -> Vec<u8> {
     (0..lines)
         .map(|n| text(n) + "\n")
         .collect::<String>()
@@ -319,18 +319,17 @@ fn every_page_of_a_closed_file_needs_an_open() {
     assert_eq!(detail["hunks"][0]["continues"], true);
 }
 
-// SR-31: a line that cannot be sent is reported by the first page.
+// SR-31: too many lines are reported by every page, as in docs/API.md.
 #[test]
-fn a_line_above_the_field_limit_makes_every_page_unavailable() {
-    let mut new = numbered(3000, |n| format!("line {n}"));
-    new.extend_from_slice(&[b'x'; MAX_FIELD]);
-    new.extend_from_slice(b"\r\n");
-    assert_eq!(Fixture::new(None, Some(&new)).pages().len(), 2);
-    new.insert(new.len() - 2, b'x');
-    let fixture = Fixture::new(None, Some(&new));
+fn a_diff_above_a_limit_makes_every_page_unavailable() {
+    let (_, rest) = include_str!("../../../docs/API.md")
+        .split_once("\n```json unavailable\n")
+        .unwrap();
+    let (example, _) = rest.split_once("\n```").unwrap();
+    let example: Value = serde_json::from_str(example).unwrap();
+    let fixture = Fixture::new(None, Some(&vec![b'\n'; crate::diff::MAX_LINES + 1]));
     for after in [0, 2048] {
-        let unavailable = json!({"kind":"unavailable","reason":"limit"});
-        assert_eq!(fixture.page(after).unwrap(), unavailable);
+        assert_eq!(fixture.page(after).unwrap(), example);
     }
 }
 

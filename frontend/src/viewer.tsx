@@ -2,7 +2,7 @@
 import "./webrtc";
 import { render } from "preact";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Row, type JoinedHunk, type JoinedText, type Content, type ShownDetail, type RefreshFailure, type RefreshOutcome } from "./contract";
+import { byteLength, displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Row, type Cut, type JoinedHunk, type JoinedText, type Content, type ShownDetail, type RefreshFailure, type RefreshOutcome } from "./contract";
 import { createViewerChannel } from "./channel";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
@@ -47,13 +47,18 @@ function pathLabel(hex: string | null) { return hex === null ? "—" : displayBy
 function filePath(file: FileChange) { return pathLabel(file.newPath ?? file.oldPath); }
 function modeLabel(mode: FileChange["oldMode"]) { return mode === null ? "—" : `${modeLabels[mode]} (${mode})`; }
 
+function CutLabel({ cut, text }: { cut: Cut; text: string }) {
+  const missing = cut.before + cut.after;
+  return <span class="line-cut">Shortened: {count(missing)} of {count(missing + byteLength(text))} bytes not shown</span>;
+}
+
 // The rows of one page. A loaded page never changes, so it is rendered once.
 function Rows({ rows }: { rows: Row[] }) {
   return useMemo(() => <>{rows.map(row => <div key={`${row.old ?? "-"}:${row.new ?? "-"}`} role="row" class={`diff-row ${row.kind}`}>
     <span role="cell" class="line-number old-number">{row.old ?? ""}</span>
     <span role="cell" class="line-number new-number">{row.new ?? ""}</span>
     <span role="cell" class="line-mark" aria-label={row.kind}>{rowMarks[row.kind]}</span>
-    <code role="cell" class="line-text">{displayText(row.text)}{row.ending !== "lf" && <span class="line-ending">{row.ending === "crlf" ? " CRLF" : " No newline"}</span>}</code>
+    <code role="cell" class="line-text">{row.cut && <CutLabel cut={row.cut} text={row.text} />}{row.cut && row.cut.before > 0 && <span class="line-gap">…</span>}{displayText(row.text)}{row.cut && row.cut.after > 0 && <span class="line-gap">…</span>}{row.ending !== "lf" && <span class="line-ending">{row.ending === "crlf" ? " CRLF" : " No newline"}</span>}</code>
   </div>)}</>, [rows]);
 }
 

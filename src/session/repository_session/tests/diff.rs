@@ -113,7 +113,7 @@ pub(super) fn json_response(response: RepositoryResponse) -> Value {
     };
     assert!(bytes.len() <= 256 * 1024);
     let json: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["v"], 6);
+    assert_eq!(json["v"], 7);
     assert_eq!(json["result"]["generation"], generation);
     json
 }
@@ -584,11 +584,8 @@ fn detail_limits_are_correlated_unavailable_and_other_files_remain_usable() {
     }
     fs::write(root(&repo).join("a-escaped"), escaped).unwrap();
     fs::write(root(&repo).join("b-field"), vec![b'x'; 4096]).unwrap();
-    fs::write(
-        root(&repo).join("c-over-field"),
-        [b"y\n".as_slice(), &[b'y'; 4097]].concat(),
-    )
-    .unwrap();
+    // One line more than a text diff can have.
+    fs::write(root(&repo).join("c-over-lines"), [b'\n'; 131_073]).unwrap();
     fs::write(root(&repo).join("d-good"), b"fixture\n").unwrap();
     fs::write(root(&repo).join("e-rows"), b"x\n".repeat(2049)).unwrap();
     let (manager, token, clock) = redeemed(owner(&repo, b"INDEX", b"WORK"), SCOPES, limits(), 1);
@@ -625,7 +622,7 @@ fn detail_limits_are_correlated_unavailable_and_other_files_remain_usable() {
     clock.advance(4);
     // Any page can answer that the detail is unavailable.
     for after in [0, 1] {
-        let f = selection(&files, b"c-over-field");
+        let f = selection(&files, b"c-over-lines");
         let request = detail_page(&id, 1, f, false, after);
         let response = manager.dispatch(&token, request).unwrap();
         assert!(matches!(
@@ -712,7 +709,7 @@ fn terminal_lifecycle_suppresses_all_computed_outcomes_and_cancels_work() {
         for scenario in 0..3 {
             let repo = Repo::new();
             fs::write(root(&repo).join("a-good"), b"fixture\n").unwrap();
-            fs::write(root(&repo).join("b-large"), vec![b'x'; 4097]).unwrap();
+            fs::write(root(&repo).join("b-large"), [b'\n'; 131_073]).unwrap();
             let (manager, token, clock) =
                 redeemed(owner(&repo, b"INDEX", b"WORK"), SCOPES, limits(), 1);
             let id = manager.comparison_id.clone();

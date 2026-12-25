@@ -243,3 +243,29 @@ fn every_page_reads_and_verifies_the_content_again() {
     fs::write(root(&repo).join("Cargo.lock"), &long).unwrap();
     assert_eq!(detail_of(read(true, 2048).0.unwrap()), second);
 }
+
+// US-036, SR-31: both sides are read, compared and shortened within the limit.
+#[test]
+fn a_line_of_almost_4_mib_opens_with_its_first_difference() {
+    let repo = Repo::new();
+    let mut line = vec![b'x'; LIMIT - 8];
+    let old = repo.write_object(Kind::Blob, &line);
+    let entry = (0o100644, old, b"bundle.js".as_slice(), 0, None);
+    fs::write(repo.git.join("index"), index(2, &[entry], b"")).unwrap();
+    line[LIMIT - 1000] = b'y';
+    line.extend_from_slice(b"\nnext\n");
+    fs::write(root(&repo).join("bundle.js"), &line).unwrap();
+    let (manager, token, _) = redeemed(owner(&repo, b"INDEX", b"WORK"), SCOPES, limits(), 1);
+    let id = manager.comparison_id.clone();
+    let opened = detail_of(manager.dispatch(&token, open(&id, 1, "f1")).unwrap());
+    let rows = opened["hunks"][0]["rows"].as_array().unwrap();
+    let cut = json!({"before": LIMIT - 1032, "after": 512});
+    for (row, middle) in [(&rows[0], "x"), (&rows[1], "y")] {
+        let text = "x".repeat(32) + middle + &"x".repeat(479);
+        assert_eq!((&row["text"], &row["cut"]), (&json!(text), &cut));
+    }
+    assert_eq!(
+        (&rows[2]["text"], &rows[2]["cut"]),
+        (&json!("next"), &Value::Null)
+    );
+}
