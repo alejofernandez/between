@@ -102,6 +102,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-034](stories/US-034.md) | Show working copy changes | US-031 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-035](stories/US-035.md) | Accept files marked with `git add -N` | US-034 | `landed` | Implementer (Claude Sonnet), Lead review |
 | [US-036](stories/US-036.md) | Show a part of very long lines | US-029, US-035 | `landed` | Implementer (Claude Opus), Lead review |
+| [US-037](stories/US-037.md) | Highlight what changed inside a line | US-036 | `assigned` | Implementer (Claude Sonnet), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -148,6 +149,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-035:** Implementer, Claude Sonnet sub-agent. The brief fixes how each case is shown. Branch `fix/m2-us-035-intent-to-add`, dedicated worktree `between-us-035/Code diff tool`, base `6de6e0b`. Reviewed and fast-forwarded `7690dec`. All suites passed on integrated `main`.
 
 - **US-036:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story leaves out content on purpose and changes the message checks. Branch `feat/m2-us-036-shortened-lines`, dedicated worktree `between-us-036/Code diff tool`, base `9371605`. Reviewed `a6ba553` and integrated it as `9b71fa4`, after a Lead correction of the design. All suites passed on integrated `main`.
+
+- **US-037:** Implementer, Claude Sonnet sub-agent. The brief fixes the rules, and only the viewer changes. Branch `feat/m2-us-037-inline-changes`, dedicated worktree `between-us-037/Code diff tool`.
 
 ## Later milestones
 
