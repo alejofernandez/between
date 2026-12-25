@@ -14,6 +14,8 @@ Use a bounded Myers shortest edit script on interned exact line tokens. Trim mat
 
 This approach avoids new dependencies and repository access. It returns an exact edit script within the configured limits; similarity rename detection, copy detection and Git-specific hunk placement are future investigations.
 
+[US-032](../stories/US-032.md) puts the deletions of each changed block before its additions, as Git does. This runs on the complete script before its validation.
+
 ## Limits
 
 Manifest and detail computations have independent five-second cooperative deadlines and cancellation checks. They use borrowed snapshot data and do not cache results across calls. Bound work before allocation and during processing. The caller receives a complete manifest or file detail, or an explicit error. An unavailable file detail leaves the complete manifest usable.

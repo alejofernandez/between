@@ -97,7 +97,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-029](stories/US-029.md) | Show long diffs in pages | US-022, US-024 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-030](stories/US-030.md) | Close browser network paths from the viewer | US-029 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-031](stories/US-031.md) | Open a real repository in the viewer | US-030 | `landed` | Implementer (Claude Opus), Lead review |
-| [US-032](stories/US-032.md) | Show deleted lines before added lines | US-029 | `assigned` | Implementer (Claude Sonnet), Lead review |
+| [US-032](stories/US-032.md) | Show deleted lines before added lines | US-029 | `landed` | Implementer (Claude Sonnet), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -135,7 +135,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 - **US-031:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story connects repository data to the browser. Branch `feat/m2-us-031-open-repository`, dedicated worktree `between-us-031/Code diff tool`, base `f797f04`. Reviewed and fast-forwarded `fa82eaa`. All suites passed on integrated `main`. See [ADR 0032](adr/0032-open-repository.md).
 
-- **US-032:** Implementer, Claude Sonnet sub-agent. Branch `fix/m2-us-032-line-order`, dedicated worktree `between-us-032/Code diff tool`, base: the commit that adds this assignment.
+- **US-032:** Implementer, Claude Sonnet sub-agent. Branch `fix/m2-us-032-line-order`, dedicated worktree `between-us-032/Code diff tool`, base `b7a7c4e`. Reviewed and fast-forwarded `fd8a81a`. All suites passed on integrated `main`.
 
 ## Later milestones
 
