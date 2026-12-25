@@ -306,14 +306,17 @@ fn rejects_malformed_headers_checksum_counts_flags_and_extensions() {
         index(2, &[(0o100644, blob, b"a", 0x4000, Some(0x4000))], b""),
         ReaderError::UnsupportedIndex,
     ));
+    // Intent-to-add needs extended flags, which only version 3 has.
     cases.push((
-        index(3, &[(0o100644, blob, b"a", 0x4000, Some(0x2000))], b""),
+        index(2, &[(0o100644, blob, b"a", 0x4000, Some(0x2000))], b""),
         ReaderError::UnsupportedIndex,
     ));
-    cases.push((
-        index(3, &[(0o100644, blob, b"a", 0x4000, Some(1))], b""),
-        ReaderError::UnsupportedIndex,
-    ));
+    for extended in [1, 0x1000, 0x8000, 0x2001, 0xa000] {
+        cases.push((
+            index(3, &[(0o100644, blob, b"a", 0x4000, Some(extended))], b""),
+            ReaderError::UnsupportedIndex,
+        ));
+    }
     cases.push((
         index(3, &[(0o040000, blob, b"a", 0x4000, Some(0x4000))], b""),
         ReaderError::UnsupportedIndex,
@@ -327,9 +330,77 @@ fn rejects_malformed_headers_checksum_counts_flags_and_extensions() {
         index(2, &[(0o160000, null, b"a", 0, None)], b""),
         ReaderError::InvalidIndex,
     ));
+    // The intent-to-add flag relaxes no other check.
+    cases.push((
+        index(3, &[(0o040000, blob, b"a", 0x4000, Some(0x2000))], b""),
+        ReaderError::UnsupportedIndex,
+    ));
+    cases.push((
+        index(3, &[(0o100644, null, b"a", 0x4000, Some(0x2000))], b""),
+        ReaderError::InvalidIndex,
+    ));
+    cases.push((
+        index(3, &[(0o100644, blob, b"a", 0x5000, Some(0x2000))], b""),
+        ReaderError::UnmergedIndex,
+    ));
+    cases.push((
+        index(3, &[(0o100644, blob, b"a/../b", 0x4000, Some(0x2000))], b""),
+        ReaderError::InvalidIndex,
+    ));
     for (bytes, expected) in cases {
         assert_eq!(capture_bytes(&repo, bytes).unwrap_err(), expected);
     }
+}
+
+// SR-28, SR-31: a file marked with `git add -N` has no staged content, so its
+// object ID is never read. It still counts against the limits.
+#[test]
+fn marked_entries_are_not_staged() {
+    let repo = Repo::new();
+    let blob = repo.write_object(Kind::Blob, b"old");
+    let unread = ObjectId::from_hex(b"2222222222222222222222222222222222222222").unwrap();
+    let mut body = b"100644 again\0".to_vec();
+    body.extend_from_slice(blob.as_slice());
+    let tree = repo.write_object(Kind::Tree, &body);
+    let tip = commit(&repo, tree, &[], "fixture", 1);
+    write_ref(&repo, "HEAD", tip.to_string().as_bytes());
+    let entries = [
+        (0o100644, unread, b"again".as_slice(), 0x4000, Some(0x2000)),
+        (0o160000, unread, b"module", 0x4000, Some(0x2000)),
+        // Skip-worktree does not change the staged side.
+        (0o100755, unread, b"skipped", 0x4000, Some(0x6000)),
+        (0o100644, blob, b"staged", 0, None),
+    ];
+    let staged = capture_bytes(&repo, index(3, &entries, b"")).unwrap();
+    let paths: Vec<_> = staged.iter().map(CapturedEntry::path).collect();
+    assert_eq!(paths, [b"staged".as_slice()]);
+    let reader = repo.open().unwrap();
+    let cancel = AtomicBool::new(false);
+    let comparison = reader
+        .capture_index_comparison(b"HEAD", b"INDEX", None, &cancel)
+        .unwrap();
+    assert_eq!(comparison.base()[0].path(), b"again");
+    let paths: Vec<_> = comparison
+        .target()
+        .iter()
+        .map(CapturedEntry::path)
+        .collect();
+    assert_eq!(paths, [b"staged".as_slice()]);
+    let mut budget = tree::TreeBudget::new();
+    budget.entries = entries.len(); // one tree leaf and four index entries
+    assert_eq!(
+        reader
+            .capture_index_budgeted(
+                b"HEAD",
+                b"INDEX",
+                None,
+                &cancel,
+                ReadBudget::comparison(),
+                budget,
+            )
+            .unwrap_err(),
+        ReaderError::LimitExceeded
+    );
 }
 
 #[test]

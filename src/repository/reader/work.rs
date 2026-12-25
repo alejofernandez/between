@@ -511,24 +511,30 @@ impl Walker<'_, '_> {
         Ok(false)
     }
 
+    /// The index records no commit for a repository added with `git add -N`,
+    /// so its path counts as untracked.
+    fn records(entry: &index::Entry<'_>) -> bool {
+        !(entry.intent_to_add && entry.kind == CapturedEntryKind::Gitlink)
+    }
+
     fn tracked(&self, path: &[u8]) -> Option<(CapturedEntryKind, ObjectId)> {
         self.tracked
             .binary_search_by(|entry| entry.path.cmp(path))
             .ok()
-            .map(|pos| {
-                let e = &self.tracked[pos];
-                (e.kind, e.id)
-            })
+            .map(|pos| &self.tracked[pos])
+            .filter(|entry| Self::records(entry))
+            .map(|entry| (entry.kind, entry.id))
     }
     fn tracked_below(&self, path: &[u8]) -> bool {
         let mut prefix = path.to_vec();
         prefix.push(b'/');
-        self.tracked
-            .get(
-                self.tracked
-                    .partition_point(|entry| entry.path < prefix.as_slice()),
-            )
-            .is_some_and(|entry| entry.path.starts_with(&prefix))
+        let first = self
+            .tracked
+            .partition_point(|entry| entry.path < prefix.as_slice());
+        self.tracked[first..]
+            .iter()
+            .take_while(|entry| entry.path.starts_with(&prefix))
+            .any(Self::records)
     }
 
     fn read_file(

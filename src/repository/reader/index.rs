@@ -149,6 +149,8 @@ pub(super) struct Entry<'a> {
     pub(super) id: ObjectId,
     pub(super) kind: CapturedEntryKind,
     pub(super) skip_worktree: bool,
+    /// Made by `git add -N`: the ID is a placeholder and nothing is staged.
+    pub(super) intent_to_add: bool,
 }
 
 pub(super) fn read_index(
@@ -181,6 +183,7 @@ pub(super) fn plan<'a>(
 pub(super) fn identities(entries: &[Entry<'_>]) -> Vec<content::Identity> {
     entries
         .iter()
+        .filter(|entry| !entry.intent_to_add)
         .map(|entry| content::Identity {
             path: entry.path.to_vec(),
             id: entry.id,
@@ -299,14 +302,15 @@ fn decode_entry<'a>(data: &mut &'a [u8], version: u32) -> Result<Entry<'a>, Read
     if flags & 0x3000 != 0 {
         return Err(ReaderError::UnmergedIndex);
     }
-    let mut skip_worktree = false;
+    let (mut skip_worktree, mut intent_to_add) = (false, false);
     if flags & 0x4000 != 0 {
         if version != 3 {
             return Err(ReaderError::UnsupportedIndex);
         }
         let extended = u16::from_be_bytes(take(data, 2)?.try_into().expect("fixed extended flags"));
         skip_worktree = extended & 0x4000 != 0;
-        if extended & !0x4000 != 0 {
+        intent_to_add = extended & 0x2000 != 0;
+        if extended & !0x6000 != 0 {
             return Err(ReaderError::UnsupportedIndex);
         }
     }
@@ -331,6 +335,7 @@ fn decode_entry<'a>(data: &mut &'a [u8], version: u32) -> Result<Entry<'a>, Read
         id,
         kind,
         skip_worktree,
+        intent_to_add,
     })
 }
 

@@ -46,9 +46,28 @@ struct Change {
 }
 type Changes = BTreeMap<String, Change>;
 
+/// Index entries made by `git add -N`.
+fn marked(folder: &Path, home: &Path, index: &Path) -> Vec<String> {
+    // Each name ends with NUL and is followed by five lines about its entry.
+    let listing = git_reads(folder, home, index, &["ls-files", "--debug", "-z"]);
+    let listing = String::from_utf8(listing).unwrap();
+    let mut parts = listing.split('\0');
+    let mut path = parts.next().unwrap();
+    let mut marked = Vec::new();
+    for part in parts {
+        let mut lines = part.splitn(6, '\n');
+        let flags = lines.nth(4).unwrap().rsplit_once("flags: ").unwrap().1;
+        if u32::from_str_radix(flags, 16).unwrap() & 0x2000_0000 != 0 {
+            marked.push(path.to_owned());
+        }
+        path = lines.next().unwrap();
+    }
+    marked
+}
+
 /// `git diff` plus the files that `git ls-files --others --exclude-standard`
 /// lists. Those are added to a copy of the index by name only, so that Git also
-/// counts their lines.
+/// counts their lines. A `--cached` comparison is Git's alone.
 fn expected_from_git(folder: &Path, home: &Path, base: &[&str], reverse: bool) -> Changes {
     let scratch = Folder::new();
     let index = scratch.0.join("index");
@@ -65,7 +84,10 @@ fn expected_from_git(folder: &Path, home: &Path, base: &[&str], reverse: bool) -
     );
     let others = String::from_utf8(others).unwrap();
     let others: Vec<_> = others.split_terminator('\0').collect();
-    if !others.is_empty() {
+    let staged = base.first() == Some(&"--cached");
+    // Taken before untracked files are marked in the copy as well.
+    let marked = marked(folder, home, &index);
+    if !staged && !others.is_empty() {
         let args = [&["add", "--intent-to-add", "--"], others.as_slice()].concat();
         git_reads(folder, home, &index, &args);
     }
@@ -95,6 +117,18 @@ fn expected_from_git(folder: &Path, home: &Path, base: &[&str], reverse: bool) -
         if regular(&change.old) && regular(&change.new) {
             let count = |text: &str| text.parse::<usize>().ok();
             change.lines = count(fields[0]).zip(count(fields[1]));
+        }
+    }
+    // The one deliberate difference: Git lists a marked file that no longer
+    // exists as a deleted empty file. Nothing was staged, so Between does not.
+    if base.is_empty() {
+        for path in marked {
+            let gone = fs::symlink_metadata(folder.join(&path)).map_or(true, |m| m.is_dir());
+            if gone {
+                let change = changes.remove(&hex(&path)).expect("Git lists it");
+                let present = if reverse { change.new } else { change.old };
+                assert!(present.is_some() && matches!(change.lines, None | Some((0, 0))));
+            }
         }
     }
     changes
@@ -165,16 +199,16 @@ fn assert_equal_to_git(viewer: &Viewer, mut git: Changes, context: &str) -> usiz
     total
 }
 
-/// `HEAD` and `INDEX` against `WORK`, in both directions.
+/// `HEAD INDEX`, `INDEX WORK` and `HEAD WORK`, in both directions.
 fn matches_git(folder: &Path, home: &Path, grants: &[&str], context: &str) -> usize {
     let mut total = 0;
-    for (other, base) in [("HEAD", vec!["HEAD"]), ("INDEX", vec![])] {
+    for (from, to, base) in [
+        ("HEAD", "INDEX", vec!["--cached", "HEAD"]),
+        ("HEAD", "WORK", vec!["HEAD"]),
+        ("INDEX", "WORK", vec![]),
+    ] {
         for reverse in [false, true] {
-            let endpoints = if reverse {
-                ["WORK", other]
-            } else {
-                [other, "WORK"]
-            };
+            let endpoints = if reverse { [to, from] } else { [from, to] };
             let args = [&endpoints, grants].concat();
             let viewer = Viewer::open(&mut work(folder, home, &args));
             let context = format!("{context}: {endpoints:?}");
@@ -391,7 +425,7 @@ fn disturb(random: &mut Random, repo: &Folder, count: usize) {
 /// Reproduce one failure with the seed in its message.
 #[test]
 fn random_changes_match_git() {
-    let mut total = 0;
+    let (mut total, mut marks, mut gone) = (0, 0, 0);
     for seed in 0..12 {
         let mut random = Random(seed);
         let (repo, home) = (Folder::new(), home(&random.rules()));
@@ -411,12 +445,176 @@ fn random_changes_match_git() {
             git(&repo.0, &args);
         }
         disturb(&mut random, &repo, 15);
+        // Mark some of the new files, ignored ones too, then change them again.
+        for ignored in [&[] as &[&str], &["--ignored"]] {
+            let list = ["ls-files", "--others", "--exclude-standard", "-z"];
+            let others = git(&repo.0, &[&list, ignored].concat());
+            let chosen: Vec<_> = others
+                .split_terminator('\0')
+                .filter(|_| random.below(2) == 0)
+                .collect();
+            if !chosen.is_empty() {
+                let add = ["--literal-pathspecs", "add", "-N", "-f", "--"];
+                git(&repo.0, &[&add, chosen.as_slice()].concat());
+                marks += chosen.len();
+                // Rarely hit by chance: a marked file that no longer exists.
+                if random.below(3) == 0 {
+                    fs::remove_file(repo.0.join(random.pick(&chosen))).unwrap();
+                }
+            }
+        }
+        disturb(&mut random, &repo, 10);
         if random.below(2) == 0 && repo.0.join("one").is_dir() {
             repo.write("one/.gitignore", random.rules());
         }
         total += matches_git(&repo.0, &home.0, &[], &format!("seed {seed}"));
+        let status = git(&repo.0, &["ls-files", "--deleted", "-z"]);
+        let index = repo.0.join(".git/index");
+        gone += marked(&repo.0, &home.0, &index)
+            .iter()
+            .filter(|path| status.split_terminator('\0').any(|p| p == *path))
+            .count();
     }
+    assert!(
+        marks > 40 && gone > 0,
+        "marked {marks}, of which {gone} gone"
+    );
     assert!(total > 400, "only {total} changes were compared");
+}
+
+// US-035: `git add -N` stages no content.
+#[test]
+fn marked_files_match_git() {
+    let repo = Folder::new();
+    git(&repo.0, &["init", "--quiet", "-b", "main", "--template="]);
+    repo.write("again.txt", "committed\n");
+    repo.write("moved.txt", numbered(12));
+    repo.write(".gitignore", "*.log\n");
+    repo.commit("first");
+    let home = Folder::new();
+    repo.write("text.txt", "one\ntwo\n");
+    repo.write("empty.txt", "");
+    repo.write("image.bin", b"\0new");
+    repo.write("script.sh", "#!/bin/sh\n");
+    let executable = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(repo.0.join("script.sh"), executable).unwrap();
+    symlink("missing", repo.0.join("link")).unwrap();
+    repo.write("kept.log", "ignored, but marked\n");
+    repo.write("folder/new.txt", "new\n");
+    git(&repo.0, &["rm", "--quiet", "--cached", "again.txt"]);
+    repo.write("again.txt", "committed\nand changed\n");
+    fs::rename(repo.0.join("moved.txt"), repo.0.join("renamed.txt")).unwrap();
+    let new = [
+        "again.txt",
+        "empty.txt",
+        "folder/new.txt",
+        "image.bin",
+        "kept.log",
+        "link",
+        "renamed.txt",
+        "script.sh",
+        "text.txt",
+    ];
+    git(
+        &repo.0,
+        &[&["add", "-N", "-f", "--"], new.as_slice()].concat(),
+    );
+    matches_git(&repo.0, &home.0, &[], "marked");
+
+    let shown = |viewer: &Viewer| changes(&viewer.everything().1);
+    let open = |args: [&str; 2]| Viewer::open(&mut work(&repo.0, &home.0, &args));
+    let added: Vec<_> = new
+        .iter()
+        .filter(|path| !matches!(**path, "again.txt" | "renamed.txt"))
+        .map(|path| (*path, "added"))
+        .collect();
+    let mut unstaged = added.clone();
+    unstaged.extend([("again.txt", "added"), ("renamed.txt", "renamed")]);
+    assert_eq!(shown(&open(["INDEX", "WORK"])), expected(&unstaged));
+    let mut all = added;
+    all.extend([("again.txt", "modified"), ("renamed.txt", "renamed")]);
+    assert_eq!(shown(&open(["HEAD", "WORK"])), expected(&all));
+
+    let mut staged = open(["HEAD", "INDEX"]);
+    assert_eq!(shown(&staged), expected(&[("again.txt", "deleted")]));
+    git(&repo.0, &["add", "text.txt"]);
+    assert_eq!(staged.refresh(), "refreshed");
+    assert_eq!(
+        shown(&staged),
+        expected(&[("again.txt", "deleted"), ("text.txt", "added")])
+    );
+    matches_git(&repo.0, &home.0, &[], "one staged");
+}
+
+// US-035, a deliberate difference from Git.
+#[test]
+fn a_marked_file_that_no_longer_exists_is_not_shown() {
+    let repo = Folder::new();
+    git(&repo.0, &["init", "--quiet", "-b", "main", "--template="]);
+    repo.write("again.txt", "committed\n");
+    repo.commit("first");
+    let home = Folder::new();
+    git(&repo.0, &["rm", "--quiet", "--cached", "again.txt"]);
+    repo.write("gone.txt", "never staged\n");
+    repo.write("empty.txt", "");
+    git(
+        &repo.0,
+        &["add", "-N", "again.txt", "gone.txt", "empty.txt"],
+    );
+    for path in ["again.txt", "gone.txt", "empty.txt"] {
+        fs::remove_file(repo.0.join(path)).unwrap();
+    }
+    assert_eq!(
+        git(&repo.0, &["diff", "--no-renames", "--name-status"]),
+        "D\tagain.txt\nD\tempty.txt\nD\tgone.txt\n"
+    );
+    let shown = |args: [&str; 2]| {
+        changes(
+            &Viewer::open(&mut work(&repo.0, &home.0, &args))
+                .everything()
+                .1,
+        )
+    };
+    assert_eq!(shown(["INDEX", "WORK"]), expected(&[]));
+    for other in ["INDEX", "WORK"] {
+        assert_eq!(
+            shown(["HEAD", other]),
+            expected(&[("again.txt", "deleted")])
+        );
+    }
+    matches_git(&repo.0, &home.0, &[], "gone");
+}
+
+// US-035: the index holds no commit for a marked repository.
+#[test]
+fn a_marked_repository_is_refused_as_nested_or_left_out() {
+    let repo = repository();
+    let home = Folder::new();
+    repo.write("module/file", "content\n");
+    git(&repo.0.join("module"), &["init", "--quiet", "--template="]);
+    git(&repo.0.join("module"), &["add", "file"]);
+    git(
+        &repo.0.join("module"),
+        &["commit", "--quiet", "-m", "inner"],
+    );
+    git(&repo.0, &["add", "-N", "module"]);
+    assert!(git(&repo.0, &["ls-files", "-s", "module"]).starts_with("160000 "));
+
+    let staged = Viewer::open(&mut work(&repo.0, &home.0, &["HEAD", "INDEX"]));
+    assert!(!staged.everything().1.contains_key(&hex("module")));
+    for args in [["HEAD", "WORK"], ["INDEX", "WORK"]] {
+        assert_eq!(
+            refused(&mut work(&repo.0, &home.0, &args)),
+            "Between: nested repository requires separate authorization; to leave it out, ignore its folder, for example in .git/info/exclude\n"
+        );
+    }
+    repo.write(".git/info/exclude", "module/\n");
+    for args in [["HEAD", "WORK"], ["INDEX", "WORK"]] {
+        let files = Viewer::open(&mut work(&repo.0, &home.0, &args))
+            .everything()
+            .1;
+        assert!(files.keys().all(|path| !path.starts_with(&hex("module"))));
+    }
 }
 
 #[test]

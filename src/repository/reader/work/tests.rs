@@ -204,6 +204,77 @@ fn compares_pinned_work_and_index_or_commit_both_directions() {
     );
 }
 
+// SR-28, SR-39: a file marked with `git add -N` is tracked here, although its
+// recorded ID says nothing about its content.
+#[test]
+fn marked_files_are_tracked_in_the_working_copy() {
+    let repo = Repo::new();
+    let unread = ObjectId::from_hex(b"5555555555555555555555555555555555555555").unwrap();
+    let marked = |mode, path: &'static [u8]| (mode, unread, path, 0x4000, Some(0x2000));
+    fs::write(
+        repo.git.join("index"),
+        index(
+            3,
+            &[
+                marked(0o100644, b"a.log"),
+                marked(0o100755, b"exe"),
+                marked(0o100644, b"ignored/keep"),
+                marked(0o100644, b"removed"),
+            ],
+            b"",
+        ),
+    )
+    .unwrap();
+    put(
+        &repo,
+        ".git/config",
+        b"[core]\nrepositoryformatversion=0\nbare=false\nfilemode=false\n",
+    );
+    put(&repo, ".git/info/exclude", b"*.log\nignored/\n");
+    put(&repo, "a.log", b"log");
+    put(&repo, "exe", b"script");
+    put(&repo, "ignored/keep", b"kept");
+    put(&repo, "ignored/other", b"hidden");
+    let entries = captured(&repo).unwrap();
+    assert_eq!(
+        names(&entries),
+        [b"a.log".as_slice(), b"exe", b"ignored/keep"]
+    );
+    assert_eq!(entries[1].kind(), CapturedEntryKind::Executable);
+    assert_eq!(entries[1].bytes(), Some(b"script".as_slice()));
+}
+
+// SR-28: the commit of a marked repository is not recorded, so its path counts
+// as untracked.
+#[test]
+fn a_marked_repository_is_untracked() {
+    let unread = ObjectId::from_hex(b"6666666666666666666666666666666666666666").unwrap();
+    let repo = |path: &'static [u8]| {
+        let repo = Repo::new();
+        let entry = (0o160000, unread, path, 0x4000, Some(0x2000));
+        fs::write(repo.git.join("index"), index(3, &[entry], b"")).unwrap();
+        repo
+    };
+    let plain = repo(b"module");
+    put(&plain, "module/file", b"content");
+    assert_eq!(
+        names(&captured(&plain).unwrap()),
+        [b"module/file".as_slice()]
+    );
+    put(&plain, "module/.git", b"unread metadata");
+    assert_eq!(captured(&plain).unwrap_err(), ReaderError::NestedRepository);
+    put(&plain, ".gitignore", b"module/\n");
+    assert_eq!(
+        names(&captured(&plain).unwrap()),
+        [b".gitignore".as_slice()]
+    );
+    // Nor does it make an ignored folder above it worth reading.
+    let below = repo(b"vendor/module");
+    put(&below, ".git/info/exclude", b"vendor/\n");
+    put(&below, "vendor/.git", b"unread metadata");
+    assert!(captured(&below).unwrap().is_empty());
+}
+
 #[test]
 fn rejects_unsupported_worktree_states_and_nested_repositories() {
     for (name, data, error) in [
@@ -241,19 +312,20 @@ fn rejects_unsupported_worktree_states_and_nested_repositories() {
     put(&repo, "nested/.git", b"fixture");
     assert!(captured(&repo).is_ok());
     let missing = ObjectId::from_hex(b"4444444444444444444444444444444444444444").unwrap();
-    fs::write(
-        repo.git.join("index"),
-        index(
-            3,
-            &[(0o100644, missing, b"file", 0x4000, Some(0x4000))],
-            b"",
-        ),
-    )
-    .unwrap();
-    assert_eq!(
-        captured(&repo).unwrap_err(),
-        ReaderError::UnsupportedWorktree
-    );
+    for extended in [0x4000, 0x6000] {
+        let entry = (
+            0o100644,
+            missing,
+            b"file".as_slice(),
+            0x4000,
+            Some(extended),
+        );
+        fs::write(repo.git.join("index"), index(3, &[entry], b"")).unwrap();
+        assert_eq!(
+            captured(&repo).unwrap_err(),
+            ReaderError::UnsupportedWorktree
+        );
+    }
 }
 
 #[test]
