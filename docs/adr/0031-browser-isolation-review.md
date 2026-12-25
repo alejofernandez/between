@@ -6,6 +6,10 @@ Status: proposed. The maintainer has not accepted the remaining risk. Real data 
 
 The Lead reviewed the current host, viewer, response headers and renderer as source, the recorded results in [ADR 0003](0003-browser-isolation-spike.md), and public browser documentation. No isolation check was run. The maintainer had agreed to omit the blocked checks of SPIKE-001, and that agreement still holds. Statements about the current application marked "by design" come from reading the code, not from a test.
 
+## Update: checks allowed and first measurements
+
+The maintainer then lifted the omission for the experiment and the demo. The Lead reran the SPIKE-001 experiment: 47 of 47 observations matched in each of the three engines. No check was blocked. Measurements on the demo confirmed risk 6 in all three engines and risk 7 in Firefox, and found one more path, `preconnect` in WebKit. [US-030](../stories/US-030.md) has the results and changes the proposal below: it removes WebRTC in the viewer instead of using the `webrtc` directive.
+
 ## Question
 
 Repository content is untrusted. Can it leave the machine, or gain more access, through the browser?
