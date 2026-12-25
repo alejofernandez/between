@@ -296,7 +296,7 @@ impl RepositoryReader {
         let path = Path::new(&hex[..2]).join(&hex[2..]);
         let file = self
             .objects
-            .open_optional_file(&path)?
+            .open_shared_object(&path)?
             .ok_or(ReaderError::MissingOrPackedObject)?;
         // Learn the declared size before reading or inflating the whole object.
         let stored = file.size()?;
@@ -636,6 +636,25 @@ impl ReadBudget {
     ) -> Result<Option<Vec<u8>>, ReaderError> {
         self.check(cancelled)?;
         let bytes = directory.read_optional_file(path, limit.min(self.files))?;
+        self.charge_file(bytes, cancelled)
+    }
+    /// `read` for a pack index, which a local clone shares with its source.
+    fn read_shared_index(
+        &mut self,
+        directory: &AuthorizedDirectory,
+        path: &Path,
+        limit: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<u8>>, ReaderError> {
+        self.check(cancelled)?;
+        let bytes = directory.read_shared_index(path, limit.min(self.files))?;
+        self.charge_file(bytes, cancelled)
+    }
+    fn charge_file(
+        &mut self,
+        bytes: Option<Vec<u8>>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<u8>>, ReaderError> {
         if let Some(bytes) = &bytes {
             Self::charge(&mut self.files, bytes.len())?;
         }

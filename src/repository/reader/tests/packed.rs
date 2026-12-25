@@ -456,10 +456,7 @@ fn rejects_unsafe_pack_entries_and_keeps_captured_pack_directory() {
     );
     fs::remove_file(&path).unwrap();
     fs::hard_link(&saved, &path).unwrap();
-    assert_eq!(
-        read_packed(&repo, entry.0).unwrap_err(),
-        ReaderError::Layout(LayoutError::Unavailable)
-    );
+    assert_eq!(read_packed(&repo, entry.0).unwrap().data(), b"fixture");
     fs::remove_file(&path).unwrap();
     fs::rename(saved, &path).unwrap();
     let reader = repo.open().unwrap();

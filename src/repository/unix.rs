@@ -19,6 +19,36 @@ const POINTER_LIMIT: usize = 4096;
 #[cfg(target_vendor = "apple")]
 const SF_DATALESS: u32 = 0x4000_0000;
 
+/// How many names a file may have.
+#[derive(Clone, Copy)]
+pub(super) enum Links {
+    /// The rule for everything whose content cannot be checked against what was
+    /// asked for. A second name can lie outside the repository.
+    One,
+    /// Only for loose objects, packs and pack indices, which a local clone
+    /// shares through hard links. Every object used must hash to the requested
+    /// ID, so the other names do not matter.
+    Shared,
+}
+
+impl Links {
+    fn allows(self, count: u64) -> bool {
+        match self {
+            Self::One => count == 1,
+            Self::Shared => count >= 1,
+        }
+    }
+
+    /// Whether two states of one file show no change to it. Making or removing
+    /// a clone changes the link count and status change time of a shared file.
+    fn unchanged(self, before: &fs::Stat, now: &fs::Stat) -> bool {
+        match self {
+            Self::One => same_stamp(before, now),
+            Self::Shared => same_data_stamp(before, now),
+        }
+    }
+}
+
 /// Directory identity and authority acquired once at layout selection.
 pub struct AuthorizedDirectory {
     fd: OwnedFd,
@@ -85,7 +115,28 @@ impl AuthorizedDirectory {
         &self,
         relative: &'a Path,
     ) -> Result<Option<CheckedFile<'a>>, LayoutError> {
-        self.open_components(&self.checked_components(relative)?)
+        self.open_components(&self.checked_components(relative)?, Links::One)
+    }
+
+    /// `open_optional_file` for a loose object or a pack. Nothing else may be
+    /// opened this way, as the consumer has to verify every object by its ID.
+    pub(super) fn open_shared_object<'a>(
+        &self,
+        relative: &'a Path,
+    ) -> Result<Option<CheckedFile<'a>>, LayoutError> {
+        self.open_components(&self.checked_components(relative)?, Links::Shared)
+    }
+
+    /// `read_optional_file` for a pack index, under the rule of
+    /// `open_shared_object`.
+    pub(super) fn read_shared_index(
+        &self,
+        relative: &Path,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, LayoutError> {
+        self.open_shared_object(relative)?
+            .map(|file| file.read(max_bytes))
+            .transpose()
     }
 
     pub(super) fn entry_exists(&self, relative: &Path) -> Result<bool, LayoutError> {
@@ -145,7 +196,11 @@ impl AuthorizedDirectory {
         fs::Dir::read_from(&self.fd).map_err(|_| LayoutError::Unavailable)
     }
 
-    pub(super) fn check_regular_entry(&self, name: &std::ffi::CStr) -> Result<u64, LayoutError> {
+    pub(super) fn check_regular_entry(
+        &self,
+        name: &std::ffi::CStr,
+        links: Links,
+    ) -> Result<u64, LayoutError> {
         if name.to_bytes().is_empty()
             || name.to_bytes().contains(&b'/')
             || matches!(name.to_bytes(), b"." | b"..")
@@ -159,7 +214,7 @@ impl AuthorizedDirectory {
             .map_err(|_| LayoutError::Unavailable)?;
         self.check_alias(&self.fd, OsStr::from_bytes(name.to_bytes()), &stat, 0)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-            || stat.st_nlink != 1
+            || !links.allows(stat.st_nlink.into())
             || stat.st_dev != device
         {
             return Err(LayoutError::Unavailable);
@@ -303,7 +358,7 @@ impl AuthorizedDirectory {
         components: &[&OsStr],
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, LayoutError> {
-        self.open_components(components)?
+        self.open_components(components, Links::One)?
             .map(|file| file.read(max_bytes))
             .transpose()
     }
@@ -311,6 +366,7 @@ impl AuthorizedDirectory {
     fn open_components<'a>(
         &self,
         components: &[&'a OsStr],
+        links: Links,
     ) -> Result<Option<CheckedFile<'a>>, LayoutError> {
         let (name, parents) = components.split_last().ok_or(LayoutError::InvalidPath)?;
         let Some(parent) = self.open_directories_optional(parents)? else {
@@ -328,7 +384,7 @@ impl AuthorizedDirectory {
             .map_err(|_| LayoutError::Unavailable)?
             .st_dev;
         if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
-            || before.st_nlink != 1
+            || !links.allows(before.st_nlink.into())
             || before.st_dev != device
         {
             return Err(LayoutError::Unavailable);
@@ -345,7 +401,7 @@ impl AuthorizedDirectory {
         .map_err(|_| LayoutError::Unavailable)?;
         let after = fs::fstat(&fd).map_err(|_| LayoutError::Unavailable)?;
         if FileType::from_raw_mode(after.st_mode) != FileType::RegularFile
-            || after.st_nlink != 1
+            || !links.allows(after.st_nlink.into())
             || before.st_dev != after.st_dev
             || before.st_ino != after.st_ino
         {
@@ -355,6 +411,7 @@ impl AuthorizedDirectory {
             parent,
             name,
             stamp: after,
+            links,
             file: std::fs::File::from(fd),
         }))
     }
@@ -367,6 +424,7 @@ pub(super) struct CheckedFile<'a> {
     parent: OwnedFd,
     name: &'a OsStr,
     stamp: fs::Stat,
+    links: Links,
     file: std::fs::File,
 }
 
@@ -406,7 +464,9 @@ impl CheckedFile<'_> {
         let current = fs::fstat(&self.file).map_err(|_| LayoutError::Unavailable)?;
         let named = fs::statat(&self.parent, self.name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|_| LayoutError::Unavailable)?;
-        if !same_stamp(&self.stamp, &current) || !same_stamp(&self.stamp, &named) {
+        if !self.links.unchanged(&self.stamp, &current)
+            || !self.links.unchanged(&self.stamp, &named)
+        {
             return Err(LayoutError::Unavailable);
         }
         Ok(())
@@ -486,15 +546,20 @@ fn same_entry(a: &fs::Stat, b: &fs::Stat) -> bool {
 
 /// Compare identity and changes relevant to a captured file or directory, excluding access time.
 pub(super) fn same_stamp(a: &fs::Stat, b: &fs::Stat) -> bool {
+    same_data_stamp(a, b)
+        && a.st_nlink == b.st_nlink
+        && a.st_ctime == b.st_ctime
+        && a.st_ctime_nsec == b.st_ctime_nsec
+}
+
+/// `same_stamp` without the fields that another name for the file changes.
+fn same_data_stamp(a: &fs::Stat, b: &fs::Stat) -> bool {
     a.st_dev == b.st_dev
         && a.st_ino == b.st_ino
         && a.st_mode == b.st_mode
-        && a.st_nlink == b.st_nlink
         && a.st_size == b.st_size
         && a.st_mtime == b.st_mtime
         && a.st_mtime_nsec == b.st_mtime_nsec
-        && a.st_ctime == b.st_ctime
-        && a.st_ctime_nsec == b.st_ctime_nsec
 }
 
 impl AuthorizedDirectory {

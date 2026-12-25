@@ -1,7 +1,7 @@
 //! Containment of the filesystem primitives, and the tools to replace entries
 //! between a check and the use that relies on it.
 use super::*;
-use crate::repository::unix::race::with_race_points;
+use crate::repository::unix::{Links, race::with_race_points};
 use rustix::{
     fd::{BorrowedFd, OwnedFd},
     fs as raw,
@@ -218,7 +218,7 @@ fn another_name_for_a_reserved_entry_is_rejected() {
     let invalid = Some(LayoutError::InvalidPath);
     assert_eq!(layout.worktree().work_stat(alias).err(), invalid);
     let name = std::ffi::CString::new(alias.as_bytes()).unwrap();
-    let found = layout.worktree().check_regular_entry(&name);
+    let found = layout.worktree().check_regular_entry(&name, Links::One);
     assert_eq!(found.err(), invalid);
 
     // The top of a metadata directory has more reserved names than those below.
@@ -331,7 +331,7 @@ fn replacement_between_check_and_use_is_rejected() {
         let name = OsStr::new(name);
         run(name, &directory.work_stat(name)?)
     }
-    let reads: [(&str, usize, Read); 8] = [
+    let reads: [(&str, usize, Read); 10] = [
         ("sub", 1, |d| {
             d.read_file(Path::new("sub/file"), 9).map(drop)
         }),
@@ -341,6 +341,15 @@ fn replacement_between_check_and_use_is_rejected() {
         // The first bytes are only used after the final verification.
         ("top", 2, |d| {
             let file = d.open_optional_file(Path::new("top"))?.unwrap();
+            file.prefix(4)?;
+            file.verify()
+        }),
+        // Sharing relaxes nothing about which file is read.
+        ("file", 2, |d| {
+            d.read_shared_index(Path::new("sub/file"), 9).map(drop)
+        }),
+        ("top", 2, |d| {
+            let file = d.open_shared_object(Path::new("top"))?.unwrap();
             file.prefix(4)?;
             file.verify()
         }),
@@ -394,7 +403,7 @@ fn replacement_between_check_and_use_is_rejected() {
                     at_point(name, number, replace, || read(layout.worktree()))
                 });
                 // After the last check of a path, its replacement has no effect.
-                let last_check = case >= 5 && number + 1 == count;
+                let last_check = case >= 7 && number + 1 == count;
                 assert!(in_time, "case {case}, point {number}, {kind:?} blocked");
                 assert_eq!(
                     result.is_err(),
@@ -403,6 +412,95 @@ fn replacement_between_check_and_use_is_rejected() {
                 );
             }
         }
+    }
+}
+
+// SR-27, SR-29, T-07: a strict file with a second name is not opened, and one
+// that gets a second name before it is opened is not read.
+#[test]
+fn a_second_name_is_refused_before_and_after_opening() {
+    let name = OsStr::new("file");
+    let (_fixture, root, layout) = repository();
+    let (path, other) = (root.join("file"), root.join("other"));
+    fs::write(&path, b"data").unwrap();
+    let read = || layout.worktree().read_file(Path::new("file"), 9);
+
+    fs::hard_link(&path, &other).unwrap();
+    let opening = points(name, || assert_eq!(read(), Err(LayoutError::Unavailable)));
+    assert_eq!(opening, 0);
+    fs::remove_file(&other).unwrap();
+
+    let link = move |_: BorrowedFd<'_>| fs::hard_link(&path, &other).unwrap();
+    let result = at_point(name, 0, link, read);
+    assert_eq!(result, Err(LayoutError::Unavailable));
+}
+
+// SR-29: for a shared object file, only the link count and status change time
+// may differ. Each other part of its state still has to be the same.
+#[test]
+fn a_changed_shared_file_fails_verification() {
+    type Change = fn(&Path);
+    fn set_time(path: &Path, time: std::time::SystemTime) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+    fn modified(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+    let changes: [(&str, Change, bool); 5] = [
+        (
+            "another name",
+            |path| fs::hard_link(path, path.with_extension("other")).unwrap(),
+            true,
+        ),
+        (
+            "mode",
+            |path| {
+                let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+                fs::set_permissions(path, mode).unwrap();
+            },
+            false,
+        ),
+        (
+            "size",
+            |path| {
+                let time = modified(path);
+                fs::write(path, b"longer").unwrap();
+                set_time(path, time);
+            },
+            false,
+        ),
+        (
+            "modification time",
+            |path| set_time(path, std::time::UNIX_EPOCH),
+            false,
+        ),
+        (
+            "identity",
+            |path| {
+                let new = path.with_extension("new");
+                fs::copy(path, &new).unwrap();
+                set_time(&new, modified(path));
+                fs::rename(new, path).unwrap();
+            },
+            false,
+        ),
+    ];
+    for (name, change, accepted) in changes {
+        let (_fixture, root, layout) = repository();
+        let path = root.join("file");
+        fs::write(&path, b"data").unwrap();
+        let file = layout.worktree().open_shared_object(Path::new("file"));
+        let file = file.unwrap().unwrap();
+        change(&path);
+        // Unlike `read`, this has no other check on the length.
+        let result = file.verify();
+        let expected = if accepted {
+            Ok(())
+        } else {
+            Err(LayoutError::Unavailable)
+        };
+        assert_eq!(result, expected, "{name}");
     }
 }
 

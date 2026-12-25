@@ -341,10 +341,7 @@ fn unsafe_object_and_config_links_are_rejected() {
     let saved = repo.git.join("saved");
     fs::rename(&path, &saved).unwrap();
     fs::hard_link(&saved, &path).unwrap();
-    assert_eq!(
-        read(&reader, id).unwrap_err(),
-        ReaderError::Layout(LayoutError::Unavailable)
-    );
+    assert_eq!(read(&reader, id).unwrap().data(), b"fixture");
     fs::remove_file(&path).unwrap();
     symlink(&saved, &path).unwrap();
     assert_eq!(

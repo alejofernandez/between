@@ -5,7 +5,7 @@ use super::{
     AuthorizedDirectory, GitObject, HashKind, Kind, Located, OBJECT_LIMIT, ObjectId, ReadBudget,
     ReaderError, inflate_budgeted, inflate_prefix, largest_encoding,
 };
-use crate::repository::unix::OpenedFile;
+use crate::repository::unix::{Links, OpenedFile};
 use gix_pack::data::entry::Header;
 use gix_pack::{data, index};
 use std::{
@@ -85,7 +85,7 @@ fn names(
             continue;
         }
         let id = ObjectId::from_hex(hex).map_err(|_| ReaderError::InvalidPack)?;
-        let size = directory.check_regular_entry(entry.file_name())?;
+        let size = directory.check_regular_entry(entry.file_name(), Links::Shared)?;
         let pair = pairs.entry(id).or_default();
         if is_index {
             if pair.0 {
@@ -337,7 +337,7 @@ impl PackCache {
                     let name = format!("pack-{id}.idx");
                     let limit = self.index_limit.min(remaining);
                     let bytes = capture
-                        .read(directory, Path::new(&name), limit, cancelled)?
+                        .read_shared_index(directory, Path::new(&name), limit, cancelled)?
                         .ok_or(ReaderError::PackUnavailable)?;
                     CapturedPack {
                         id,
@@ -368,7 +368,7 @@ impl CapturedPack {
         if self.file.is_none() {
             let name = format!("pack-{}.pack", self.id);
             let file = directory
-                .open_optional_file(Path::new(&name))?
+                .open_shared_object(Path::new(&name))?
                 .ok_or(ReaderError::PackUnavailable)?
                 .keep_open()?;
             if file.size() != self.size {

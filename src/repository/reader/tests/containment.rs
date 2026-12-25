@@ -674,3 +674,5 @@ fn online_only_content_is_reported_only_when_needed() {
 
 #[cfg(target_os = "macos")]
 mod sandbox;
+
+mod shared;
