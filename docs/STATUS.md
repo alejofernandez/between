@@ -77,12 +77,13 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [API.md](API.md) documents the contract between the browser and the CLI. Its examples are tested on both sides.
 
+[US-028](stories/US-028.md) landed at `93bb3b0`. Repositories that share object files with a local clone can be opened. See [ADR 0029](adr/0029-shared-object-files.md).
+
 ## Next steps
 
-1. [US-028](stories/US-028.md) is assigned: accept Git object files that local clones share.
-2. [US-029](stories/US-029.md) is assigned: show diffs above 2,048 rows in pages.
-3. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). Browser isolation review is deferred, and real-data acceptance remains open.
-4. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
+1. [US-029](stories/US-029.md) is assigned: show diffs above 2,048 rows in pages.
+2. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). Browser isolation review is deferred, and real-data acceptance remains open.
+3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions
 

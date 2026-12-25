@@ -13,7 +13,7 @@ Use `gix-config` 0.60.0, `gix-ref` 0.67.1, `gix-object` 0.64.1, `gix-hash` 0.26.
 - Parse common and optional worktree configuration without resolving includes. Support ordinary Git format version 0 and the limited SHA-1 version 1 extensions. Reject structural ambiguity, includes, redirections, unsupported extensions, alternate-store markers and replacement refs. Validate bounded packed-ref records without resolving revisions.
 - Read loose objects only by an internally supplied typed SHA-1 object ID. Derive the path inside the retained object directory. Decode the zlib stream in bounded chunks, verify complete input, exact canonical header and object hash, and parse the Git object from bytes. Check cancellation between decode chunks and surrounding steps. Object debug output omits payloads.
 - Limit configuration to 64 KiB, packed refs to 1 MiB (8 MiB since [ADR 0028](0028-positional-pack-reads.md)), compressed and decoded object payloads to 4 MiB and the loose header to 64 bytes. These are initial per-read limits. They do not measure total memory or repository traversal cost.
-- Reject symlinks, hardlinked regular files and cross-device descendant entries in the authorized read primitive. Missing optional files are distinct from incompatible or unreadable entries. Same-device mount containment remains unverified.
+- Reject symlinks, hardlinked regular files (except object files since [ADR 0029](0029-shared-object-files.md)) and cross-device descendant entries in the authorized read primitive. Missing optional files are distinct from incompatible or unreadable entries. Same-device mount containment remains unverified.
 
 ## Remaining work
 
