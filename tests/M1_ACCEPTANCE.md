@@ -70,6 +70,8 @@ These are enforced counters and input limits in the supported path. US-023 measu
 
 ## Remaining work before real-data exposure
 
+Committed and staged comparisons on macOS are now available within the scope accepted in [ADR 0031](../docs/adr/0031-browser-isolation-review.md). The rows below still apply to any wider use.
+
 | Area | Risk and proposed resolution |
 | --- | --- |
 | Browser isolation (release gate) | The spike observed navigation/resource requests to the local listener and transferable port authority before detection. A compromised viewer with a live capability may receive authorized data. Review the residual risk with the maintainer, evaluate mitigation using permitted evidence and record any accepted limitation explicitly under SR-37. Strict CSP and backend authorization alone cannot prove general non-exfiltration. Keep real data outside the browser until resolved. [ADR 0031](../docs/adr/0031-browser-isolation-review.md) records the protections, the tests of the demo and the remaining risk, accepted by the maintainer for their own committed and staged changes on macOS. |

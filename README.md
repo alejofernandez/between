@@ -20,9 +20,19 @@ cargo build --locked --offline
 ./target/debug/between --demo
 ```
 
+On macOS, Between also opens a local repository:
+
+```sh
+between --open               # the current branch since it diverged from main
+between HEAD INDEX --open    # staged changes
+between v1.4.2 v1.4.3 --repo /path/to/repository --open
+```
+
+Run it from the top folder of the repository, or name that folder with `--repo`. Working copy changes that are not staged are not available yet. A linked worktree needs explicit permission for its Git data: Between prints the option to add. Open only repositories you trust. [ADR 0031](docs/adr/0031-browser-isolation-review.md) describes what the browser cannot prevent.
+
 `--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. Open that URL in a browser on the same machine. The trusted host removes the launch fragment, redeems the ticket and initializes the sandboxed viewer. The backend computes the changed-file list from fixed synthetic base and target data using the internal diff engine. The Preact viewer requests selected unified line hunks and metadata on demand and displays granted scopes and snapshot generation. Select files with the pointer or keyboard, or use **Read again** to repeat the authorized synthetic read. Reloading the page requires a new invocation.
 
-On macOS, `--demo --open` explicitly opens the launch URL using the system opener. Other platforms report that browser launch is unsupported. Automated checks exercise the launch contract without opening a browser. Use Ctrl+C to stop the server. It also stops when the ticket expires, the absolute session lifetime expires, or the session becomes idle. The reason is reported on stderr.
+On macOS, `--open` opens the launch URL using the system opener. Other platforms report that browser launch is unsupported. Automated checks exercise the launch contract without opening a browser. Use Ctrl+C to stop the server. It also stops when the ticket expires, the absolute session lifetime expires, or the session becomes idle. The reason is reported on stderr.
 
 | Option | Default | Allowed range |
 | --- | --- | --- |
@@ -30,9 +40,9 @@ On macOS, `--demo --open` explicitly opens the launch URL using the system opene
 | `--session-ttl` | `2h` | `1s`–`24h` |
 | `--idle-timeout` | `15m` | `1s`–`24h` |
 
-Durations require a positive integer followed by `s`, `m`, or `h`. An invocation without `--demo` reports that Git comparisons are unavailable, except for `--help` and `--version`. Unsupported, duplicate, or invalid options return an error.
+Durations require a positive integer followed by `s`, `m`, or `h`. Unsupported, duplicate, or invalid options return an error.
 
-The Rust tests exercise the in-memory session core and the real CLI and HTTP interfaces using synthetic comparisons. The host and viewer use a dedicated message channel and route-specific CSP. Browser verification remains separate. The bounded internal Git reader and diff engine are implemented, while real repository data is still outside the CLI and viewer. The browser investigation recorded limitations involving navigation and transferred message-port authority.
+The Rust tests exercise the in-memory session core and the real CLI and HTTP interfaces using synthetic comparisons. The host and viewer use a dedicated message channel and route-specific CSP. Browser verification remains separate. The Git reader and diff engine are bounded and read only the authorized repository. The browser investigation recorded limitations involving navigation and transferred message-port authority.
 
 The verification command runs formatting, Clippy, tests, and build in order and reports any failed stage. It can also be run via its absolute path from another working directory. Browser isolation experiments under `experiments/` are separate from Rust verification and are not run by this command. Application browser and host protocol checks are described in [tests/browser/README.md](tests/browser/README.md). See the [frontend developer guide](frontend/README.md) for reproducible Preact builds, unit checks and visual captures. Cargo builds embed the generated assets and require no Node installation.
 

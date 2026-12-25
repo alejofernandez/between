@@ -43,7 +43,7 @@ Add read-only access to an explicitly authorized repository, worktree, and compa
 
 The maintainer agreed to target committed revisions and `INDEX` first on macOS. This includes the default merge-base comparison and direct staged comparisons. `WORK` follows once the reader can classify untracked files using authorized ignore inputs. The agreed default still includes eligible untracked files. The mechanism for authorizing external rules remains open.
 
-Continue synthetic development under the existing scopes and resource constraints. The browser protections landed. The remaining risk in [ADR 0031](adr/0031-browser-isolation-review.md) is accepted for the maintainer's own committed and staged changes on macOS. Real data stays gated on the [M0](../tests/M0_ACCEPTANCE.md) and [M1](../tests/M1_ACCEPTANCE.md) acceptance conditions, including explicit review of browser risks.
+Committed and staged comparisons are available on macOS ([ADR 0032](adr/0032-open-repository.md)). The browser protections landed. The remaining risk in [ADR 0031](adr/0031-browser-isolation-review.md) is accepted for the maintainer's own committed and staged changes on macOS. Any wider use of real data stays gated on the [M0](../tests/M0_ACCEPTANCE.md) and [M1](../tests/M1_ACCEPTANCE.md) acceptance conditions.
 
 ## M2 — Safe diff rendering
 

@@ -37,3 +37,4 @@ Individual decision records will be added as the design and technical investigat
 - [0029 — Accept object files with more than one link](0029-shared-object-files.md)
 - [0030 — Show long text diffs in pages](0030-paged-text-diffs.md)
 - [0031 — Browser isolation before real data (remaining risk accepted for a limited scope)](0031-browser-isolation-review.md)
+- [0032 — Open a repository from the command line](0032-open-repository.md)

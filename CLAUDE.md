@@ -47,7 +47,7 @@ The browser suite runs `target/debug/between` from its own checkout, so build th
 
 - Bring product direction and security risk decisions to them, with a recommendation. Decide routine technical matters yourself.
 - Explain results in plain language. Say what was not verified.
-- Showing real repository data in the browser needs their explicit decision. See [M1 acceptance](tests/M1_ACCEPTANCE.md).
+- They accepted showing their own committed and staged changes in the browser, on macOS only. Anything wider needs their explicit decision. See [ADR 0031](docs/adr/0031-browser-isolation-review.md).
 
 ## Other agents
 
