@@ -16,6 +16,7 @@ fn help_describes_the_available_options() {
     assert!(help.contains("--help"));
     assert!(help.contains("--version"));
     assert!(help.contains("local Git repository"));
+    assert!(help.contains("open only repositories you\ntrust"));
     assert!(output.stderr.is_empty());
 }
 

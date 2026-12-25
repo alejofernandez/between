@@ -88,7 +88,9 @@ Use Between in real agent-assisted development and complex change reviews. Measu
 
 The maintainer wants to share Between with more people at some point (2026-12-26). Today it is accepted only for the maintainer's own repositories on macOS. Before that changes:
 
-- decide again on the remaining browser risk in [ADR 0031](adr/0031-browser-isolation-review.md), which others would have to accept;
+- reduce the remaining browser risk in [ADR 0031](adr/0031-browser-isolation-review.md) if possible, then decide on it again. Test two options after the first clarity work: a separate browser window with outside connections blocked, and a small macOS app without internet access;
+- show in the viewer which folder is open, that access is read-only, and when the session ends;
+- have the protections reviewed by someone independent;
 - show a submodule that moved to another commit. The proposal is to read only that commit, inside folders that are already authorized. It relaxes a rule in AGENTS.md, so the maintainer has to approve it first;
 - close the differences from Git listed in [US-034](stories/US-034.md#outcome), such as converted line endings;
 - support more repository formats, or say clearly why one is refused; and

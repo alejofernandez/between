@@ -1,0 +1,47 @@
+# How Between protects you
+
+A short explanation for people who use Between. The [threat model](THREAT_MODEL.md) and the [security requirements](SECURITY_REQUIREMENTS.md) have the details.
+
+**In one sentence:** Between only reads, only what you chose, and shows it as plain text. Even so, open only repositories you trust.
+
+## What Between reads
+
+- The Git data of the repository you name, and in a comparison with `WORK`, its files. Files that Git ignores are not opened.
+- One file outside it, only for `WORK`: your personal ignore list, `~/.config/git/ignore`. Its content is never shown.
+
+It never changes your repository. It does not run Git, hooks, filters or any other program from the repository. Between itself makes no connections to the internet, and has no telemetry.
+
+`WORK` includes new files that Git does not ignore. Such a file can contain something you never meant to commit, such as a password.
+
+## What protects you
+
+Repository content is treated as hostile, even in a repository you trust.
+
+| Risk | Protection |
+| --- | --- |
+| Another website or device reaches Between | It listens only on this computer, at a random port. The link works once and expires after a minute if it is not used. Every later read needs a secret that the diff viewer never receives |
+| Code in a file runs in the page | Content is inserted as text only. The browser is told to refuse any script that is not part of Between |
+| A script runs anyway | It is confined to the viewer, which can ask only for the comparison you opened. It cannot read other files, change the repository or reach other websites' data |
+| A link in the repository points to another file | It is shown as text and never followed |
+| A damaged or enormous repository | Sizes, counts and times are limited. Between stops with an error instead of guessing |
+
+A session ends when you press Ctrl+C, after 15 minutes without use, or after 2 hours.
+
+Automated tests cover these protections with invented repositories, in the engines behind Chrome, Firefox and Safari. Tests can show that a known attack fails. They cannot prove that no attack exists.
+
+## What is not protected
+
+- **A small leak through the browser.** If a script did run in the viewer, despite the protections above, it could make the browser look up or connect to addresses it chooses. It cannot send an ordinary request that way, but an address can carry small pieces of the comparison you opened. We know no reliable way to prevent this from inside a web page. [ADR 0031](adr/0031-browser-isolation-review.md) has the measurements.
+- **Bugs in the browser or the operating system.**
+- **Other programs that run as you.** They can usually read the same files without Between.
+- **Browser extensions.** An extension that you allowed to read pages may also read this one.
+
+## In proportion
+
+Other everyday steps carry risks too. Git's [own documentation](https://git-scm.com/docs/git#_security) says that cloning and inspecting untrusted content is generally safe, but that running Git in a repository folder that came from someone else, for example in a zip file, is not, because its settings and hooks can run commands. Cloning has had serious bugs as well, such as [CVE-2024-32002](https://github.com/git/git/security/advisories/GHSA-8h77-4q3w-gfgv), which could run code during a clone with submodules. Installing the dependencies of a project, or building it, runs its code by design.
+
+Between does none of those things. That makes it one of the smaller risks when you look at unknown code, but not a safe way to examine a hostile repository. For that, use a separate machine or a virtual machine.
+
+## Current limits
+
+Between is accepted only for its maintainer's own repositories, on macOS. It has had no independent security audit and no public release.

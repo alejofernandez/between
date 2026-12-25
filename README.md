@@ -36,7 +36,7 @@ To use it as a normal command, install a release build in a folder on your `PATH
 cargo install --path . --locked --root ~/.local
 ```
 
-Run it from the top folder of the repository, or name that folder with `--repo`. New files that Git ignores are left out, including those in your personal `~/.config/git/ignore`. Press **Refresh** to read staged and unstaged changes again. A linked worktree needs explicit permission for its Git data: Between prints the option to add. Open only repositories you trust. [ADR 0031](docs/adr/0031-browser-isolation-review.md) describes what the browser cannot prevent.
+Run it from the top folder of the repository, or name that folder with `--repo`. New files that Git ignores are left out, including those in your personal `~/.config/git/ignore`. Press **Refresh** to read staged and unstaged changes again. A linked worktree needs explicit permission for its Git data: Between prints the option to add. Open only repositories you trust. [How Between protects you](docs/SAFETY.md) explains why, and what is and is not protected.
 
 `--demo` starts one foreground server on a dynamically assigned IPv4 loopback port and prints its single-use launch URL. Treat this URL as a temporary credential. Open that URL in a browser on the same machine. The trusted host removes the launch fragment, redeems the ticket and initializes the sandboxed viewer. The backend computes the changed-file list from fixed synthetic base and target data using the internal diff engine. The Preact viewer requests selected unified line hunks and metadata on demand and displays granted scopes and snapshot generation. Select files with the pointer or keyboard, or use **Read again** to repeat the authorized synthetic read. Reloading the page requires a new invocation.
 
@@ -66,6 +66,7 @@ This documentation uses four status labels:
 ## Documents
 
 - [Vision](docs/VISION.md) — purpose, scope, and principles.
+- [How Between protects you](docs/SAFETY.md) — a short explanation for users.
 - [Threat model](docs/THREAT_MODEL.md) — assets, trust boundaries, threats, and limits.
 - [Security requirements](docs/SECURITY_REQUIREMENTS.md) — testable security requirements.
 - [Architecture](docs/ARCHITECTURE.md) — current design and unresolved choices.

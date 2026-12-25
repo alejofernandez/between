@@ -13,7 +13,8 @@ Usage: between [BASE [TARGET]] [OPTIONS]
 BASE and TARGET are a branch, a tag, a full commit ID, HEAD, INDEX for the
 staged changes, or WORK for the working copy: the files as they are now, with
 new files that Git does not ignore. The defaults are main and HEAD. Opening a
-repository requires macOS.
+repository requires macOS. Between only reads, but open only repositories you
+trust.
 
 Examples:
   between              Changes of the current branch since it diverged from main

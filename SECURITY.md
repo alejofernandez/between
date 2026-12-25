@@ -1,6 +1,6 @@
 # Security policy
 
-Between is in the design stage. Security requirements and known limitations are documented in the [threat model](docs/THREAT_MODEL.md) and [security requirements](docs/SECURITY_REQUIREMENTS.md).
+Between has no public release. [How Between protects you](docs/SAFETY.md) is a short explanation for users. Security requirements and known limitations are documented in the [threat model](docs/THREAT_MODEL.md) and [security requirements](docs/SECURITY_REQUIREMENTS.md).
 
 ## Reporting vulnerabilities
 
