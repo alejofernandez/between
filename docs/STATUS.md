@@ -75,10 +75,12 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-027](stories/US-027.md) landed at `fc07260` and `ee3d0b8`. Packs of any size are read by position, and repositories with many tags or long delta chains no longer fail. Checks passed on integrated `main`. See [ADR 0028](adr/0028-positional-pack-reads.md).
 
+[API.md](API.md) documents the contract between the browser and the CLI. Its examples are tested on both sides.
+
 ## Next steps
 
-1. Diffs above 2,048 rows cannot be shown, even on request. This is the main known gap at the everyday scale in [ADR 0022](adr/0022-scale-target-and-limits.md).
-2. Hard-linked object files, which `git clone` creates for local paths, are refused. Decide whether objects can be accepted when their hash matches.
+1. [US-028](stories/US-028.md) is assigned: accept Git object files that local clones share.
+2. [US-029](stories/US-029.md) is assigned: show diffs above 2,048 rows in pages.
 3. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). Browser isolation review is deferred, and real-data acceptance remains open.
 4. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
