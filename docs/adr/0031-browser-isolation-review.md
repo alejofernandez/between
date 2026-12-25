@@ -1,46 +1,61 @@
-# 0031 — Browser isolation review before real data
+# 0031 — Browser isolation before real data
 
-Status: proposed. The maintainer has not accepted the remaining risk. Real data stays out of the browser.
-
-## Method and limits
-
-The Lead reviewed the current host, viewer, response headers and renderer as source, the recorded results in [ADR 0003](0003-browser-isolation-spike.md), and public browser documentation. No isolation check was run. The maintainer had agreed to omit the blocked checks of SPIKE-001, and that agreement still holds. Statements about the current application marked "by design" come from reading the code, not from a test.
-
-## Update: checks allowed and first measurements
-
-The maintainer then lifted the omission for the experiment and the demo. The Lead reran the SPIKE-001 experiment: 47 of 47 observations matched in each of the three engines. No check was blocked. Measurements on the demo confirmed risk 6 in all three engines and risk 7 in Firefox, and found one more path, `preconnect` in WebKit. [US-030](../stories/US-030.md) has the results and changes the proposal below: it removes WebRTC in the viewer instead of using the `webrtc` directive.
+Status: protections implemented and tested with synthetic data on macOS. **The remaining risk is not accepted yet.** That decision belongs to the maintainer (SR-37). Until then, real data stays out of the browser.
 
 ## Question
 
 Repository content is untrusted. Can it leave the machine, or gain more access, through the browser?
 
-Every risk below first needs an attacker's script to run inside the viewer. Repository text alone is not enough.
+Every risk below first needs an attacker's script to run inside the viewer. Repository text alone is not enough: it is inserted as text only.
 
-## Findings
+## Method
 
-| # | Risk | Finding | Assessment |
+The Lead first reviewed the source and the evidence of [ADR 0003](0003-browser-isolation-spike.md), whose rerun had been blocked and omitted. The maintainer then allowed the checks. The Lead reran the experiment, and all 47 observations matched in each engine. No check was blocked. [US-030](../stories/US-030.md) added the protections and a repeatable suite against the real demo: `npm --prefix tests/browser run isolation`.
+
+## Decision
+
+- Both pages require Trusted Types and allow no policy, so the browser rejects a string used as markup or script.
+- The viewer removes the WebRTC constructors before any other code runs. If one stays, it stops before creating a channel. The CSP `webrtc` directive is not used, because Chromium and WebKit do not recognize it.
+- The viewer's own policy has `sandbox allow-scripts`, so it is also isolated when opened directly.
+- Every response that Between builds has `X-DNS-Prefetch-Control: off`.
+
+## Results
+
+Chromium 151, Firefox 153 and WebKit 26.5, run by Playwright.
+
+| Attempt from the viewer | Chromium | Firefox | WebKit |
 | --- | --- | --- | --- |
-| 1 | Repository text runs as script | By design, all values are inserted as text. Our code does not use `innerHTML`. Preact contains the code for it, but nothing calls it with data. The viewer policy allows one script file and no inline script or `eval`. Control and bidirectional characters are shown as escapes. | Well covered. It needs a bug in the browser, Preact or our renderer. |
-| 2 | The viewer navigates to an outside address | The host policy permits only `/viewer` in the frame. In the experiment, no outside navigation reached the test destination, in three engines. | Covered in the experiment. Not tested in the application. |
-| 3 | The viewer sends requests to Between itself | Still possible. By design the server rejects any address with a query and does not log requests. | No disclosure outside the machine. Acceptable. |
-| 4 | The message port is handed to another page | The experiment added a second frame to receive it. By design the application has one frame, no popups, and closes ports sent to the host. | No useful recipient was found. Acceptable. |
-| 5 | Requests in the moment before a navigation is detected | The port allows only the same reads of the same comparison. | No additional access. Acceptable. |
-| 6 | WebRTC sends data out | **New.** `connect-src` does not cover WebRTC. The `webrtc` directive is specified, but support is missing or unconfirmed in the main browsers. Neither the experiment nor the application tests cover it. | Open. |
-| 7 | DNS prefetch sends data out in host names | **New.** Published research describes this under a strict policy. The sources are from 2016 to 2018, so current behavior is unknown. It is not tested here. | Open. |
-| 8 | The viewer and host share a browser process | A browser vulnerability could then reach the session token. Process separation of sandboxed frames was not confirmed for any engine. | Outside the threat model, which excludes browser vulnerabilities. |
+| WebRTC over UDP | closed | closed | closed |
+| WebRTC over TCP | closed | closed | not observable |
+| `fetch`, image, script, `preload`, form, popup, top page | blocked | blocked | blocked |
+| `prefetch` | blocked | blocked | not observable |
+| Navigation to an outside address | **opens a connection**, no request | blocked | blocked |
+| `dns-prefetch` | **looks up the name** | closed | not observable |
+| `preconnect` | **opens a connection** | **opens a connection** | **opens a connection** |
+| Backend, host DOM, storage | denied | denied | denied |
+| Message port after the viewer navigates | no reply | no reply | no reply |
 
-A compromised viewer can read only the comparison that was authorized, until the session ends. It cannot read other files or change the repository through its operations.
+Before the change, WebRTC reached a local listener in all three engines.
 
-## Proposal
+## Remaining risk
 
-1. Add small protections, each with a test:
-   - `require-trusted-types-for 'script'` on both pages, so the browser itself rejects text used as markup. Documented for Chrome 83, Safari 26 and Firefox 148 and later. Confirm that Preact works with it.
-   - `sandbox allow-scripts` in the viewer's own policy, so it is also isolated when opened directly.
-   - `webrtc 'block'` and `X-DNS-Prefetch-Control: off`. Browsers that do not support them ignore them, so they reduce risks 6 and 7 without closing them.
-2. If the maintainer lifts the omission, test risks 2 to 7 against `--demo` in the three engines, with synthetic data and destinations on this machine only.
-3. Record what remains, and ask the maintainer to accept or reject it under SR-37.
+A script inside the viewer can still make the browser look up a host name or open a connection. It cannot send a request that way, but the name itself can carry data to whoever controls that domain. Repeated names could carry more. We know no reliable way to stop this from the page. Replacing DOM functions is easy to get around.
 
-The Lead's recommendation is to do steps 1 and 2 before deciding. If they show nothing worse, the remaining risk is reasonable for comparisons of the maintainer's own committed and staged changes on macOS. For repositories from strangers, risks 6 and 7 matter more.
+An attacker would need all of these:
+
+1. A bug in the browser, in Preact or in our renderer that turns repository text into running script, despite the text-only rendering, the script policy and Trusted Types.
+2. A repository prepared for that bug, opened in Between.
+
+The attacker could then read only the comparison that was opened, until the session ends.
+
+**Recommendation:** accept this for comparisons of the maintainer's own committed and staged changes on macOS. Do not present Between as safe for hostile repositories.
+
+## Limits
+
+- Safari, Google Chrome, Linux and Windows were not tested.
+- Playwright's defaults hide early connections and lookups. The suite uses regular profiles and full Chromium for that reason. The first measurements in US-030 did not, and missed three open paths.
+- Whether the viewer and the host run in separate browser processes was not confirmed. Browser vulnerabilities are outside the [threat model](../THREAT_MODEL.md).
+- `431` responses come from the HTTP library, without these headers.
 
 ## Sources
 

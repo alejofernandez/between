@@ -36,4 +36,4 @@ Individual decision records will be added as the design and technical investigat
 - [0028 — Read packs by position](0028-positional-pack-reads.md)
 - [0029 — Accept object files with more than one link](0029-shared-object-files.md)
 - [0030 — Show long text diffs in pages](0030-paged-text-diffs.md)
-- [0031 — Browser isolation review before real data (proposed)](0031-browser-isolation-review.md)
+- [0031 — Browser isolation before real data (remaining risk not accepted yet)](0031-browser-isolation-review.md)
