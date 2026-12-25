@@ -23,6 +23,8 @@ pub enum LayoutError {
     MissingCommonGrant(PathBuf),
     GrantMismatch,
     Unavailable,
+    /// A cloud provider holds the content, and reading it would download it.
+    OnlineOnly,
     LimitExceeded,
 }
 
@@ -37,6 +39,7 @@ impl fmt::Display for LayoutError {
             Self::MissingCommonGrant(_) => "explicit common directory grant required",
             Self::GrantMismatch => "repository metadata does not match the authorized layout",
             Self::Unavailable => "repository path is unavailable or has an unexpected file type",
+            Self::OnlineOnly => "repository content is online-only and must be downloaded first",
             Self::LimitExceeded => "repository read exceeds its limit",
         })
     }

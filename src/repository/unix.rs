@@ -11,7 +11,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(test)]
+pub(super) mod race;
+
 const POINTER_LIMIT: usize = 4096;
+/// Apple's `st_flags` bit for an entry whose content is held by a cloud provider.
+#[cfg(target_vendor = "apple")]
+const SF_DATALESS: u32 = 0x4000_0000;
 
 /// Directory identity and authority acquired once at layout selection.
 pub struct AuthorizedDirectory {
@@ -24,6 +30,16 @@ pub struct AuthorizedDirectory {
 enum DirectoryKind {
     Worktree,
     Metadata,
+}
+
+impl DirectoryKind {
+    /// Names that need their own authorization, by depth below the directory.
+    fn reserved_names(self, depth: usize) -> &'static [&'static str] {
+        match self {
+            Self::Metadata if depth == 0 => &[".git", "worktrees", "modules"],
+            _ => &[".git"],
+        }
+    }
 }
 
 impl AuthorizedDirectory {
@@ -44,12 +60,10 @@ impl AuthorizedDirectory {
     fn checked_components<'a>(&self, relative: &'a Path) -> Result<Vec<&'a OsStr>, LayoutError> {
         let components = relative_components(relative)?;
         for (depth, component) in components.iter().enumerate() {
-            let name = component.as_bytes();
-            if name.eq_ignore_ascii_case(b".git")
-                || (matches!(self.kind, DirectoryKind::Metadata)
-                    && depth == 0
-                    && (name.eq_ignore_ascii_case(b"worktrees")
-                        || name.eq_ignore_ascii_case(b"modules")))
+            let reserved = self.kind.reserved_names(depth);
+            if reserved
+                .iter()
+                .any(|name| component.eq_ignore_ascii_case(name))
             {
                 return Err(LayoutError::InvalidPath);
             }
@@ -81,10 +95,35 @@ impl AuthorizedDirectory {
             return Ok(false);
         };
         match fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => Ok(true),
+            Ok(entry) => {
+                self.check_alias(&parent, name, &entry, parents.len())?;
+                Ok(true)
+            }
             Err(Errno::NOENT) => Ok(false),
             Err(_) => Err(LayoutError::Unavailable),
         }
+    }
+
+    /// The filesystem may find a reserved entry by a name that differs in more
+    /// than ASCII case. Compare identities rather than guess its rules.
+    fn check_alias(
+        &self,
+        parent: &OwnedFd,
+        name: &OsStr,
+        entry: &fs::Stat,
+        depth: usize,
+    ) -> Result<(), LayoutError> {
+        if name.is_ascii() {
+            return Ok(());
+        }
+        for reserved in self.kind.reserved_names(depth) {
+            match fs::statat(parent, *reserved, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(other) if same_entry(entry, &other) => return Err(LayoutError::InvalidPath),
+                Ok(_) | Err(Errno::NOENT) => (),
+                Err(_) => return Err(LayoutError::Unavailable),
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn object_directory(&self) -> Result<Self, LayoutError> {
@@ -118,19 +157,33 @@ impl AuthorizedDirectory {
             .st_dev;
         let stat = fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|_| LayoutError::Unavailable)?;
+        self.check_alias(&self.fd, OsStr::from_bytes(name.to_bytes()), &stat, 0)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
             || stat.st_nlink != 1
             || stat.st_dev != device
         {
             return Err(LayoutError::Unavailable);
         }
+        #[cfg(test)]
+        race::point(&self.fd, OsStr::from_bytes(name.to_bytes()));
         u64::try_from(stat.st_size).map_err(|_| LayoutError::Unavailable)
     }
 
     fn open_worktree(path: &Path) -> Result<Self, LayoutError> {
         // The explicitly selected working root may resolve a platform alias.
         let canonical = std::fs::canonicalize(path).map_err(|_| LayoutError::Unavailable)?;
-        Self::open_absolute(canonical, DirectoryKind::Worktree)
+        #[cfg(test)]
+        race::point(fs::CWD, path);
+        let directory = Self::open_absolute(canonical, DirectoryKind::Worktree)?;
+        #[cfg(test)]
+        race::point(fs::CWD, path);
+        // The path may have changed since it was resolved. It must still name
+        // the directory that was opened.
+        let named = fs::stat(path).map_err(|_| LayoutError::Unavailable)?;
+        if !same_entry(&named, &directory.work_stamp()?) {
+            return Err(LayoutError::Unavailable);
+        }
+        Ok(directory)
     }
 
     fn open_absolute(path: PathBuf, kind: DirectoryKind) -> Result<Self, LayoutError> {
@@ -144,7 +197,14 @@ impl AuthorizedDirectory {
         for component in path.components() {
             match component {
                 Component::RootDir => (),
-                Component::Normal(name) => fd = open_dir(&fd, name)?,
+                Component::Normal(name) => {
+                    let entry = fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(|_| LayoutError::Unavailable)?;
+                    check_local(&entry)?;
+                    #[cfg(test)]
+                    race::point(&fd, name);
+                    fd = open_dir(&fd, name)?;
+                }
                 _ => return Err(LayoutError::InvalidPath),
             }
         }
@@ -180,7 +240,7 @@ impl AuthorizedDirectory {
             .st_dev;
         let mut current = fs::openat(&self.fd, ".", directory_flags(), Mode::empty())
             .map_err(|_| LayoutError::Unavailable)?;
-        for name in components {
+        for (depth, name) in components.iter().enumerate() {
             // Inspect without following symlinks before the open. A missing component
             // is optional absence; any incompatible entry is an error.
             let before = match fs::statat(&current, *name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -188,11 +248,15 @@ impl AuthorizedDirectory {
                 Err(Errno::NOENT) => return Ok(None),
                 Err(_) => return Err(LayoutError::Unavailable),
             };
+            self.check_alias(&current, name, &before, depth)?;
             if FileType::from_raw_mode(before.st_mode) != FileType::Directory
                 || before.st_dev != device
             {
                 return Err(LayoutError::Unavailable);
             }
+            check_local(&before)?;
+            #[cfg(test)]
+            race::point(&current, name);
             current = open_dir(&current, name)?;
             let after = fs::fstat(&current).map_err(|_| LayoutError::Unavailable)?;
             if before.st_dev != after.st_dev || before.st_ino != after.st_ino {
@@ -204,7 +268,11 @@ impl AuthorizedDirectory {
 
     fn entry_type(&self, name: &str) -> Result<Option<FileType>, LayoutError> {
         match fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode))),
+            Ok(stat) => {
+                #[cfg(test)]
+                race::point(&self.fd, name);
+                Ok(Some(FileType::from_raw_mode(stat.st_mode)))
+            }
             Err(Errno::NOENT) => Ok(None),
             Err(_) => Err(LayoutError::Unavailable),
         }
@@ -240,6 +308,7 @@ impl AuthorizedDirectory {
             Err(Errno::NOENT) => return Ok(None),
             Err(_) => return Err(LayoutError::Unavailable),
         };
+        self.check_alias(&parent, name, &before, parents.len())?;
         let device = fs::fstat(&parent)
             .map_err(|_| LayoutError::Unavailable)?
             .st_dev;
@@ -249,6 +318,9 @@ impl AuthorizedDirectory {
         {
             return Err(LayoutError::Unavailable);
         }
+        check_local(&before)?;
+        #[cfg(test)]
+        race::point(&parent, name);
         let fd = fs::openat(
             &parent,
             *name,
@@ -290,6 +362,8 @@ impl CheckedFile<'_> {
     /// Up to `limit` leading bytes. A later `read` still starts at the beginning.
     pub(super) fn prefix(&self, limit: usize) -> Result<Vec<u8>, LayoutError> {
         let mut result = vec![0; self.size()?.min(limit)];
+        #[cfg(test)]
+        race::point(&self.parent, self.name);
         self.file
             .read_exact_at(&mut result, 0)
             .map_err(|_| LayoutError::Unavailable)?;
@@ -321,6 +395,8 @@ impl CheckedFile<'_> {
         result
             .try_reserve_exact(size)
             .map_err(|_| LayoutError::LimitExceeded)?;
+        #[cfg(test)]
+        race::point(&self.parent, self.name);
         (&mut self.file)
             .take(ceiling)
             .read_to_end(&mut result)
@@ -334,6 +410,11 @@ impl CheckedFile<'_> {
         self.verify()?;
         Ok(result)
     }
+}
+
+/// Whether both were taken from the same file or directory, whatever its state.
+fn same_entry(a: &fs::Stat, b: &fs::Stat) -> bool {
+    a.st_dev == b.st_dev && a.st_ino == b.st_ino
 }
 
 /// Compare identity and changes relevant to a captured file or directory, excluding access time.
@@ -375,9 +456,12 @@ impl AuthorizedDirectory {
         }
         let stat = fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|_| LayoutError::Unavailable)?;
+        self.check_alias(&self.fd, name, &stat, 0)?;
         if stat.st_dev != self.work_stamp()?.st_dev {
             return Err(LayoutError::Unavailable);
         }
+        #[cfg(test)]
+        race::point(&self.fd, name);
         Ok(stat)
     }
 
@@ -397,6 +481,7 @@ impl AuthorizedDirectory {
         if FileType::from_raw_mode(expected.st_mode) != FileType::Directory {
             return Err(LayoutError::Unavailable);
         }
+        check_local(expected)?;
         let fd = open_dir(&self.fd, name)?;
         let actual = fs::fstat(&fd).map_err(|_| LayoutError::Unavailable)?;
         if !same_stamp(expected, &actual) {
@@ -417,6 +502,7 @@ impl AuthorizedDirectory {
         if expected.st_nlink != 1 {
             return Err(LayoutError::Unavailable);
         }
+        check_local(expected)?;
         let fd = fs::openat(
             &self.fd,
             name,
@@ -428,6 +514,8 @@ impl AuthorizedDirectory {
         if !same_stamp(expected, &opened) {
             return Err(LayoutError::Unavailable);
         }
+        #[cfg(test)]
+        race::point(&self.fd, name);
         Ok(std::fs::File::from(fd))
     }
 
@@ -504,6 +592,7 @@ impl AuthorizedDirectory {
                 data
             }
             FileType::Symlink => {
+                check_local(expected)?;
                 let mut data = vec![0; limit + 1];
                 let size = fs::readlinkat_raw(&self.fd, name, data.as_mut_slice())
                     .map_err(|_| LayoutError::Unavailable)?;
@@ -518,6 +607,26 @@ impl AuthorizedDirectory {
         self.work_verify(name, expected)?;
         Ok(bytes)
     }
+}
+
+/// Opening an online-only entry makes the system download its content.
+pub(super) fn check_local(entry: &fs::Stat) -> Result<(), LayoutError> {
+    #[cfg(test)]
+    let entry = &race::seen(entry);
+    if is_online_only(entry) {
+        return Err(LayoutError::OnlineOnly);
+    }
+    Ok(())
+}
+
+#[cfg(target_vendor = "apple")]
+fn is_online_only(entry: &fs::Stat) -> bool {
+    entry.st_flags & SF_DATALESS != 0
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn is_online_only(_: &fs::Stat) -> bool {
+    false
 }
 
 fn directory_flags() -> OFlags {

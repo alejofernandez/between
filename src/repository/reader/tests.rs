@@ -399,6 +399,7 @@ fn repository_data_is_not_in_debug_or_error_messages() {
     assert!(!format!("{error:?} {error}").contains("synthetic-private-config-marker"));
 }
 
+mod containment;
 pub(crate) mod packed;
 
 // M1-03, SR-25, SR-32: endpoints resolve from authorized ref and object bytes.

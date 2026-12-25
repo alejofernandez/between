@@ -1,6 +1,8 @@
 use super::*;
 use std::{fs, path::PathBuf};
 
+pub(super) mod containment;
+
 pub(super) struct Fixture(pub(super) PathBuf);
 impl Fixture {
     pub(super) fn new() -> Self {
