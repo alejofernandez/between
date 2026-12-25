@@ -1,6 +1,6 @@
 # 0033 — Read the personal Git ignore file
 
-Status: accepted by the maintainer on 2026-12-25. [US-034](../stories/US-034.md) implements it.
+Status: accepted by the maintainer on 2026-12-25. Implemented in [US-034](../stories/US-034.md).
 
 ## Context
 

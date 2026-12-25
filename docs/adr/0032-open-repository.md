@@ -1,6 +1,6 @@
 # 0032 — Open a repository from the command line
 
-Status: implemented for committed and staged changes on macOS.
+Status: implemented on macOS for committed and staged changes, and since [US-034](../stories/US-034.md) for the working copy.
 
 ## Context
 
@@ -9,12 +9,12 @@ The maintainer accepted the remaining browser risk in [ADR 0031](0031-browser-is
 ## Decision
 
 - **Command.** `between [BASE [TARGET]]`, with `main`, `HEAD` and the current folder as defaults. [CLI requirements](../CLI_REQUIREMENTS.md) describe the options.
-- **Scope of the acceptance is enforced.** `WORK` and every platform except macOS are refused before any repository access.
+- **Scope of the acceptance is enforced.** Every platform except macOS is refused before any repository access. `WORK` was refused too, until the maintainer accepted it in [ADR 0031](0031-browser-isolation-review.md).
 - **Order.** Authorize the folder, capture the comparison, then bind the listener and create the ticket. A failed or interrupted capture leaves nothing to redeem.
 - **Linked worktrees need explicit grants.** Their pointer is untrusted. Between prints the location as one escaped shell word, with the option to add, and stops. It does not ask interactively.
 - **Exact folder.** `--repo` is the top folder of a worktree. Between does not search parent folders.
 - **Scopes.** The session gets `session:read` and `diff:read`. Since [US-033](../stories/US-033.md), a comparison that can change also gets `diff:refresh`.
-- **RPC version stays 5.** The browser now accepts the random comparison IDs that the server already used. `text` names the folder and endpoints.
+- **RPC version stayed 5.** Refresh later made it 6. The browser now accepts the random comparison IDs that the server already used. `text` names the folder and endpoints.
 
 ## Evidence
 

@@ -99,7 +99,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-031](stories/US-031.md) | Open a real repository in the viewer | US-030 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-032](stories/US-032.md) | Show deleted lines before added lines | US-029 | `landed` | Implementer (Claude Sonnet), Lead review |
 | [US-033](stories/US-033.md) | Refresh a comparison in the viewer | US-031 | `landed` | Implementer (Claude Opus), Lead review |
-| [US-034](stories/US-034.md) | Show working copy changes | US-031 | `assigned` | Implementer (Claude Opus), Lead review |
+| [US-034](stories/US-034.md) | Show working copy changes | US-031 | `landed` | Implementer (Claude Opus), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -141,7 +141,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 - **US-033:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story adds a session capability and changes the message checks. Branch `feat/m2-us-033-refresh`, dedicated worktree `between-us-033/Code diff tool`, base `4dbb936`. The maintainer asked for it to run in parallel with US-034, with separate files. Reviewed `6e75637` and integrated it as `ca0f6d7`. All suites passed on integrated `main`.
 
-- **US-034:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story reads a file outside the repository and decides which untracked files are shown. Branch `feat/m2-us-034-working-copy`, dedicated worktree `between-us-034/Code diff tool`, base: the commit that adds this assignment.
+- **US-034:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story reads a file outside the repository and decides which untracked files are shown. Branch `feat/m2-us-034-working-copy`, dedicated worktree `between-us-034/Code diff tool`, base `8ac51f2`, later rebased onto US-033. Reviewed `9d5c2a7` and integrated it as `b1d36fe`. The application suite failed once on integrated `main` without a known cause, then passed twice. All other suites passed.
 
 ## Later milestones
 

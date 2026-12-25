@@ -40,7 +40,7 @@ The default 60-second ticket lifetime also applies to the launch URL. The caller
 
 ## Standalone comparison commands (M1 and later)
 
-The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX`. The `WORK` examples describe the agreed behavior for its later rollout. The current executable supports the synthetic demo and, on macOS, committed revisions and `INDEX`. It refuses `WORK`. See [ADR 0032](adr/0032-open-repository.md).
+The [first real comparisons](ROADMAP.md#first-real-comparisons) target committed revisions and `INDEX`. `WORK` followed. The current executable supports the synthetic demo and, on macOS, committed revisions, `INDEX` and `WORK`. See [ADR 0032](adr/0032-open-repository.md).
 
 Running `between` starts the viewer for the default comparison in the current working directory and prints its launch URL. It is equivalent to `between main HEAD --repo .`. Use `between --open` to open the browser automatically.
 
@@ -102,13 +102,13 @@ Agreed examples using mode inference:
 
 `WORK` includes untracked files that Git does not ignore by default. Display them as additions where appropriate. Git-ignored untracked files are excluded. Tracked files remain included even if a later ignore rule matches their paths. Apply existing resource boundaries and limits to every eligible file.
 
-The internal working-copy reader supports repository-local ignore sources and direct comparisons with `WORK`. It does not inherit ambient global ignore files. Their explicit authorization and final CLI behavior remain open. See [ADR 0012](adr/0012-working-copy-capture.md).
+Ignore rules come from the repository and from `~/.config/git/ignore`. No other file outside the repository is read. See [ADR 0012](adr/0012-working-copy-capture.md) and [ADR 0033](adr/0033-personal-ignore-file.md).
 
 Index and working-tree comparisons read mutable data. The initial release captures a stable comparison snapshot at launch. The viewer offers an explicit refresh action that creates a new snapshot of the same authorized `INDEX` or `WORK` endpoints. There is no automatic refresh. Resolved Git commits, comparison mode, repository, and worktree remain fixed. A browser page reload is different from the viewer's comparison refresh action.
 
 Each displayed snapshot must provide consistent diff and context data. The Git spike must investigate how to capture bounded snapshots safely when files change during collection. Handling an already unmerged index remains open. Conflict detection between branches is future work. Comparisons must never perform a merge or modify the index or working tree.
 
-The internal staged index reader supports full SHA-1 index v2/v3 and direct comparisons with a committed revision. It reports unmerged entries and unsupported index features as errors until their handling is defined. See [ADR 0011](adr/0011-staged-index-capture.md). Internal working-copy capture and bounded manual recapture are also implemented. See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md). The CLI and viewer support `INDEX`. Working-copy changes and refresh remain pending there.
+The internal staged index reader supports full SHA-1 index v2/v3 and direct comparisons with a committed revision. It reports unmerged entries and unsupported index features as errors until their handling is defined. See [ADR 0011](adr/0011-staged-index-capture.md). Internal working-copy capture and bounded manual recapture are also implemented. See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md). The CLI and viewer support `INDEX`, `WORK` and refresh.
 
 Implemented: a single positional argument replaces the base revision and retains `HEAD` as the target. An unavailable revision, including a missing `main` branch, produces an error before session creation. `--repo` must name the top folder of a worktree. Repository discovery from a subfolder, more revision syntax and handling multiple merge bases still need a decision.
 
