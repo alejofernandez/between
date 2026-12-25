@@ -5,11 +5,12 @@ use crate::repository::{
     SnapshotComparison, SnapshotEndpoint, SnapshotOwner,
 };
 use crate::session::{RepositorySessionManager, Scope, TimeLimits};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -36,7 +37,10 @@ pub(super) fn capture(
     })
     .map_err(|error| layout_message(&error))?;
     let folder = layout.worktree().display_path().to_owned();
-    let reader = RepositoryReader::new(layout).map_err(|error| reader_message(&error))?;
+    let mut reader = RepositoryReader::new(layout).map_err(|error| reader_message(&error))?;
+    if let Some(file) = personal_ignore_file(std::env::var_os("HOME")) {
+        reader = reader.allow_personal_ignore(file);
+    }
     let (base, target) = (options.base.as_bytes(), options.target.as_bytes());
     let mode = options.mode.map(|mode| match mode {
         Mode::MergeBase => ComparisonMode::MergeBase,
@@ -46,6 +50,13 @@ pub(super) fn capture(
         .map_err(|error| reader_message(&error))?;
     let text = describe(&folder, base, target, owner.current().comparison());
     Ok(Captured { owner, text })
+}
+
+/// The one file outside the repository that a comparison with `WORK` may read.
+/// Nothing in the repository, and no other variable, can choose another one.
+fn personal_ignore_file(home: Option<OsString>) -> Option<PathBuf> {
+    let home = PathBuf::from(home?);
+    home.is_absolute().then(|| home.join(".config/git/ignore"))
 }
 
 /// Create the ticket only after `capture` succeeds. An interruption stops it.
@@ -104,11 +115,25 @@ fn layout_message(error: &LayoutError) -> String {
 }
 
 fn reader_message(error: &ReaderError) -> String {
-    match error {
-        ReaderError::Layout(error) => layout_message(error),
-        ReaderError::MissingRevision => format!("{error}; name another base: between BASE"),
-        _ => error.to_string(),
-    }
+    // Hints never name a file, because names come from the repository.
+    let hint = match error {
+        // One error for a changed entry and for one that is never opened.
+        ReaderError::Layout(LayoutError::Unavailable) => {
+            "if files changed while they were read, run the command again; files with several \
+             hard links, without read permission or on another volume are not supported"
+        }
+        ReaderError::Layout(error) => return layout_message(error),
+        ReaderError::MissingRevision => "name another base: between BASE",
+        ReaderError::NestedRepository => {
+            "to leave it out, ignore its folder, for example in .git/info/exclude"
+        }
+        ReaderError::UnmergedIndex => "resolve the conflicts first",
+        ReaderError::PersonalIgnore => {
+            "it must be a readable file of at most 64 KiB with simple patterns"
+        }
+        _ => return error.to_string(),
+    };
+    format!("{error}; {hint}")
 }
 
 /// A path from the repository as one word for zsh and bash. It cannot change
@@ -145,6 +170,7 @@ fn shell_word(path: &Path) -> String {
 fn describe(folder: &Path, base: &[u8], target: &[u8], comparison: SnapshotComparison) -> String {
     let endpoint = |name, endpoint| match endpoint {
         SnapshotEndpoint::Index => "staged changes".to_owned(),
+        SnapshotEndpoint::Work => "working copy".to_owned(),
         _ => shorten(name),
     };
     let folder = folder.file_name().unwrap_or(folder.as_os_str());
@@ -334,6 +360,17 @@ mod tests {
         );
         assert!(output.is_empty());
         assert!(stopped.recv_timeout(Duration::from_secs(6)).unwrap());
+    }
+
+    // SR-38: the location is fixed, and only an absolute home folder has one.
+    #[test]
+    fn the_personal_ignore_file_is_below_an_absolute_home() {
+        let file = |home: &str| personal_ignore_file(Some(home.into()));
+        assert_eq!(file("/h o"), Some("/h o/.config/git/ignore".into()));
+        for home in ["", ".", "home", "~"] {
+            assert_eq!(file(home), None);
+        }
+        assert_eq!(personal_ignore_file(None), None);
     }
 
     #[test]

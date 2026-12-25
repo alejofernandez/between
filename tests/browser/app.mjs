@@ -13,6 +13,7 @@ const listDirectory = new URL("../../test-results/us-022/", import.meta.url);
 const closedDirectory = new URL("../../test-results/us-024/", import.meta.url);
 const longDirectory = new URL("../../test-results/us-029/", import.meta.url);
 const refreshDirectory = new URL("../../test-results/us-033/", import.meta.url);
+const workingDirectory = new URL("../../test-results/us-034/", import.meta.url);
 const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
@@ -51,8 +52,11 @@ async function within(promise, milliseconds) {
 
 const startDemo = (options = []) => start(["--demo", ...options]);
 
-async function start(args) {
-  const child = spawn(executable, args, { stdio: ["ignore", "pipe", "ignore"] });
+// Without a home folder, Between has no personal ignore file to read.
+async function start(args, home) {
+  const { HOME: _, ...environment } = process.env;
+  if (home) environment.HOME = home;
+  const child = spawn(executable, args, { stdio: ["ignore", "pipe", "ignore"], env: environment });
   const exit = new Promise(resolve => {
     child.once("exit", resolve);
     child.once("error", resolve);
@@ -316,6 +320,8 @@ async function longDiff(page, launch, engine) {
 // Real repositories, created by this suite. The names and contents are hostile.
 const shownFolder = "<img src=x onerror=alert(1)>\\u{202e}";
 const shownBranch = "<b>topic</b>\\u{202e}";
+// A path is shown by its bytes, unlike other text.
+const shownNewFile = "<b>new</b>\\xe2\\x80\\xae\\x1b[2J.txt";
 const shownFile = "<script>alert(1)</script>\\x1b[2J.txt";
 
 async function repositoryComparison(browser, engine, args, title, scenario, prepare) {
@@ -327,13 +333,13 @@ async function repositoryComparison(browser, engine, args, title, scenario, prep
     repository.git("add", "--all");
     repository.write("edited.txt", "not staged\n");
     prepare?.(repository);
-    session = await start([...args, "--repo", repository.path]);
+    session = await start([...args, "--repo", repository.path], repository.home);
     await context(browser, async page => {
       const problems = [];
       page.on("pageerror", () => problems.push("pageerror"));
       page.on("dialog", dialog => { problems.push("dialog"); void dialog.dismiss(); });
       page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) problems.push("CSP"); });
-      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, refreshes: args.includes("INDEX") });
+      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, refreshes: args.includes("INDEX") || args.includes("WORK") });
       await scenario({ page, frame, repository, engine });
       check(await frame.locator("img, script[src='x'], #diff *, .file-path *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
       check(problems.length === 0, "no script, page error or policy report");
@@ -519,6 +525,73 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   await refresh("Comparison refreshed");
   await listed(frame, ["edited.txt|Deleted"]);
   check(await frame.locator("#read").count() === 0, "one button");
+}
+
+function prepareWorking({ write, personalIgnore }) {
+  personalIgnore("*.private\n");
+  write(".gitignore", "*.log\n");
+  write("debug.log", "ignored by the repository\n");
+  write("notes.private", "ignored by the user\n");
+  write("soon.hidden", "ignored later\n");
+  write(hostile.newFile, `${hostile.line}\n`);
+}
+
+// US-034: files on disk reach the viewer at the start and through the button.
+async function workingComparison({ page, frame, engine, repository: { write, remove, personalIgnore } }) {
+  const calls = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/rpc") calls.push(request.postDataJSON());
+  });
+  const added = () => frame.locator(".diff-row.addition .line-text").first().textContent();
+  const refresh = async text => {
+    await frame.locator("#refresh").click();
+    await frame.locator("#status").filter({ hasText: text }).waitFor();
+  };
+  // The complete list, so ignored files are absent.
+  const first = [".gitignore|Added", "Cargo.lock|Modified · Lockfile", "edited.txt|Modified", "soon.hidden|Added", `${shownNewFile}|Added`];
+  await listed(frame, first);
+  await selectFile(frame, "<b>new</b>");
+  check(await frame.locator("#selected-path").textContent() === shownNewFile, "hostile new file name shown as text");
+  check(await added() === "<img src=x onerror=alert(1)>\\u{202e}", "hostile new line shown as text");
+  await selectFile(frame, "edited.txt");
+  check(await added() === "not staged", "unstaged edit");
+  if (visual && engine === "chromium") await capture(page, "working-copy", workingDirectory);
+
+  write("edited.txt", "edited later\n");
+  write("Cargo.lock", "version = 5\n");
+  write("added later.txt", "added later\n");
+  remove("image.bin");
+  remove(hostile.newFile);
+  personalIgnore("*.private\n*.hidden\n");
+  await selectFile(frame, "<b>new</b>");
+  await selectFile(frame, "edited.txt");
+  await listed(frame, first);
+  check(await added() === "not staged" && calls.every(call => call.op === "diff:detail" && call.generation === 1), "nothing changes before a refresh");
+  await selectFile(frame, "Cargo.lock");
+  await frame.locator("#load").click();
+  await frame.locator(".notice h3").filter({ hasText: "Diff unavailable" }).waitFor();
+  check((await frame.locator(".detail-content").textContent()).includes("The working file no longer matches this comparison"), "changed closed file reported");
+
+  await refresh("Comparison refreshed");
+  const second = [".gitignore|Added", "Cargo.lock|Modified · Lockfile", "added later.txt|Added", "edited.txt|Modified", "image.bin|Deleted"];
+  await listed(frame, second);
+  await selectFile(frame, "Cargo.lock");
+  await frame.locator("#load").click();
+  await frame.locator(".hunk").waitFor();
+  check(await added() === "version = 5", "closed file loads after a refresh");
+  await selectFile(frame, "edited.txt");
+  check(await added() === "edited later", "edit shown after a refresh");
+
+  // Unusable rules would leave the ignore status unknown.
+  personalIgnore("*.private\0\n");
+  write("edited.txt", "edited last\n");
+  await refresh("cannot be read safely, so the earlier comparison is still shown.");
+  await listed(frame, second);
+  check(await added() === "edited later", "rows kept after a failure");
+  personalIgnore("*.private\n*.hidden\n");
+  await refresh("Comparison refreshed");
+  await listed(frame, second);
+  check(await added() === "edited last", "refresh works after a failure");
 }
 
 // The old side fills the first page and ends without a newline there, so every
@@ -758,6 +831,7 @@ async function main() {
         ["direct comparison of a repository", ["main", "HEAD", "--mode", "direct"], "main → HEAD", directComparison],
         ["staged comparison of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", stagedComparison],
         ["refreshed comparison of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", refreshedComparison],
+        ["working copy comparison of a repository", ["HEAD", "WORK"], "HEAD → working copy", workingComparison, prepareWorking],
         ["missing final newline across pages", ["HEAD", "INDEX"], "HEAD → staged changes", unfinishedComparison, prepareUnfinished],
       ]) {
         stage = title;

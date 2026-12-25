@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod work;
+
 /// Git reads no configuration from outside the repository.
 fn git(folder: &Path, args: &[&str]) -> String {
     let output = output(
@@ -541,7 +543,7 @@ fn refusals_happen_before_any_launch() {
     let missing = empty.0.join("missing");
     let missing = missing.to_str().unwrap();
     fs::create_dir(repo.0.join("folder")).unwrap();
-    // The folder does not exist, so any attempt to open it changes the message.
+    // Accepted as endpoints, and then refused because the folder does not exist.
     for args in [
         vec!["WORK"],
         vec!["HEAD", "WORK"],
@@ -551,8 +553,8 @@ fn refusals_happen_before_any_launch() {
         let mut args = args;
         args.extend(["--repo", missing]);
         assert_eq!(
-            refused(&mut between(&empty.0, &args)),
-            "Between: working copy changes (WORK) are not available yet; use --help.\n"
+            refused(between(&empty.0, &args).env("HOME", &empty.0)),
+            "Between: repository path is unavailable or has an unexpected file type\n"
         );
     }
     for args in [

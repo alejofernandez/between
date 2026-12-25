@@ -34,6 +34,8 @@ pub(super) fn refresh_failure(error: &RepositorySessionError) -> Option<RefreshO
             | LayoutError::OnlineOnly => Unsupported,
             LayoutError::InvalidPath | LayoutError::InvalidPointer => Unreadable,
         },
+        // Changed while it was read, or not safe to read. No Git data is damaged.
+        ReaderError::PersonalIgnore => Changed,
         ReaderError::LimitExceeded
         | ReaderError::ObjectTooLarge
         | ReaderError::DeadlineExceeded => Limit,

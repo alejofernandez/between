@@ -741,6 +741,56 @@ impl AuthorizedDirectory {
     }
 }
 
+/// Read the user's own ignore file, or return `None` if it does not exist.
+///
+/// This is the only read that follows links and accepts several names for one
+/// file. The path comes from the launch code and never from a repository, and
+/// many people link their configuration from another folder. Nothing else may
+/// use this function: everything in a repository is read without following.
+pub(super) fn read_personal_ignore(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, LayoutError> {
+    if !path.is_absolute() {
+        return Err(LayoutError::InvalidPath);
+    }
+    let before = match fs::stat(path) {
+        Ok(stat) => stat,
+        // What Git also takes for a missing file.
+        Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+        Err(_) => return Err(LayoutError::Unavailable),
+    };
+    if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
+        return Err(LayoutError::Unavailable);
+    }
+    check_local(&before)?;
+    #[cfg(test)]
+    race::point(fs::CWD, path);
+    // NONBLOCK avoids waiting on a FIFO if the file changes meanwhile. An equal
+    // stamp then shows that a regular file was opened.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = fs::open(path, flags, Mode::empty()).map_err(|_| LayoutError::Unavailable)?;
+    let mut file = std::fs::File::from(fd);
+    let unchanged = |now: rustix::io::Result<fs::Stat>| match now {
+        Ok(now) if same_stamp(&before, &now) => Ok(()),
+        _ => Err(LayoutError::Unavailable),
+    };
+    unchanged(fs::fstat(&file))?;
+    #[cfg(test)]
+    race::point(fs::CWD, path);
+    let mut data = Vec::new();
+    (&mut file)
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| LayoutError::Unavailable)?;
+    if data.len() > max_bytes {
+        return Err(LayoutError::LimitExceeded);
+    }
+    unchanged(fs::fstat(&file))?;
+    unchanged(fs::stat(path))?;
+    Ok(Some(data))
+}
+
 /// Opening an online-only entry makes the system download its content.
 pub(super) fn check_local(entry: &fs::Stat) -> Result<(), LayoutError> {
     #[cfg(test)]

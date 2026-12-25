@@ -1,6 +1,6 @@
 //! Bounded working-copy capture using only authorized repository descriptors.
 use super::*;
-use crate::repository::unix::same_stamp;
+use crate::repository::unix::{read_personal_ignore, same_stamp};
 use gix_ignore::glob::{Pattern, pattern::Case, wildmatch::Mode as MatchMode};
 use gix_object::bstr::ByteSlice;
 use rustix::fs::{FileType, Stat};
@@ -253,6 +253,8 @@ struct Rule {
 }
 struct Rules {
     base_len: usize,
+    /// From the user's own file, which has its own error.
+    personal: bool,
     patterns: Vec<Rule>,
 }
 struct Walker<'a, 'b> {
@@ -309,6 +311,10 @@ pub(super) fn list(
         rules: Vec::new(),
         files: Vec::new(),
     };
+    // Later rules take precedence, so the user's own file comes first.
+    if let Some(file) = &reader.personal_ignore {
+        walk.load_personal_rules(file)?;
+    }
     if let Some(exclude) = exclude {
         walk.load_rules(&exclude, 0)?;
     }
@@ -406,6 +412,25 @@ fn capture_all(
 }
 
 impl Walker<'_, '_> {
+    /// Without usable rules the ignore status of every untracked file would be
+    /// unknown, so any failure stops the capture.
+    fn load_personal_rules(&mut self, file: &Path) -> Result<(), ReaderError> {
+        self.budget.check(self.cancelled)?;
+        let data = read_personal_ignore(file, IGNORE_FILE_LIMIT)
+            .map_err(|_| ReaderError::PersonalIgnore)?;
+        self.budget.check(self.cancelled)?;
+        let Some(data) = data else { return Ok(()) };
+        ReadBudget::charge(&mut self.budget.files, data.len())?;
+        self.load_rules(&data, 0).map_err(|error| match error {
+            ReaderError::Cancelled | ReaderError::DeadlineExceeded => error,
+            _ => ReaderError::PersonalIgnore,
+        })?;
+        if let Some(rules) = self.rules.last_mut() {
+            rules.personal = true;
+        }
+        Ok(())
+    }
+
     fn load_rules(&mut self, data: &[u8], base_len: usize) -> Result<(), ReaderError> {
         if data.contains(&0) {
             return Err(ReaderError::UnsupportedIgnore);
@@ -431,13 +456,21 @@ impl Walker<'_, '_> {
             ReadBudget::charge(&mut self.patterns, 1)?;
             patterns.push(Rule { pattern, stars });
         }
-        self.rules.push(Rules { base_len, patterns });
+        self.rules.push(Rules {
+            base_len,
+            personal: false,
+            patterns,
+        });
         Ok(())
     }
 
     fn ignored(&mut self, path: &[u8], is_dir: bool) -> Result<bool, ReaderError> {
         for rules in self.rules.iter().rev() {
             let relative = &path[rules.base_len..];
+            let too_complex = || match rules.personal {
+                true => ReaderError::PersonalIgnore,
+                false => ReaderError::LimitExceeded,
+            };
             let basename = relative.iter().rposition(|&b| b == b'/').map(|i| i + 1);
             for rule in rules.patterns.iter().rev() {
                 self.budget.check(self.cancelled)?;
@@ -457,9 +490,9 @@ impl Walker<'_, '_> {
                 let cost = (text_len + 1)
                     .checked_pow(rule.stars)
                     .and_then(|n| n.checked_mul(rule.pattern.text.len() + text_len + 1))
-                    .ok_or(ReaderError::LimitExceeded)?;
+                    .ok_or_else(too_complex)?;
                 if cost > MATCH_LIMIT {
-                    return Err(ReaderError::LimitExceeded);
+                    return Err(too_complex());
                 }
                 ReadBudget::charge(&mut self.match_work, cost)?;
                 let matched = rule.pattern.matches_repo_relative_path(

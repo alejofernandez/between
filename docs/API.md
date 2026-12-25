@@ -1,6 +1,6 @@
 # Browser and CLI API
 
-This is the contract between the `between` process and the page it serves. It covers RPC version 6. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only for committed and staged changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
+This is the contract between the `between` process and the page it serves. It covers RPC version 6. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
 
 The API is internal. The only supported client is the viewer embedded in the same binary, so a version is replaced, not kept alongside older ones.
 
@@ -87,7 +87,7 @@ A request has the protocol version `v`, an `id` chosen by the caller (a positive
 | [`diff:detail`](#diffdetail) | `diff:read` | Comparison ID | `generation`, `fileId`, `open`, `after` |
 | [`diff:refresh`](#diffrefresh) | `diff:refresh` | Comparison ID | `generation` |
 
-Only a comparison with staged changes has the scope `diff:refresh`. Two commits cannot change, and neither can the demo, so their sessions do not get it.
+Only a comparison with staged or working copy changes has the scope `diff:refresh`. Two commits cannot change, and neither can the demo, so their sessions do not get it.
 
 The backend works on one request at a time, and the viewer waits for each reply before sending the next request. The usual order is `session:read`, then `diff:manifest` until the list is complete, then `diff:detail` for each file the user selects, with more pages of a long diff when the user asks for them.
 
@@ -154,7 +154,7 @@ Returns the changed files, one page at a time. `after` is the number of files al
 
 The list is complete when `after` plus the number of `files` equals `total`. Until then, request the next page with `after` set to the number of files received so far. A page is never empty unless `total` is 0. An `after` beyond the list is denied.
 
-`text` describes the comparison in at most 512 bytes of UTF-8. For a repository it is `FOLDER: BASE → TARGET`, with ` (since they diverged)` at the end in merge-base mode and `staged changes` in place of `INDEX`. A long name is cut and ends with `…`, and invalid UTF-8 becomes `�`. The names are untrusted and can contain control characters, so the viewer escapes them like line text.
+`text` describes the comparison in at most 512 bytes of UTF-8. For a repository it is `FOLDER: BASE → TARGET`, with ` (since they diverged)` at the end in merge-base mode and `staged changes` in place of `INDEX` and `working copy` in place of `WORK`. A long name is cut and ends with `…`, and invalid UTF-8 becomes `�`. The names are untrusted and can contain control characters, so the viewer escapes them like line text.
 
 When `listed` is `false`, there are too many changed files or path bytes to list. `total` is still correct, `files` is empty, and every `diff:detail` request is denied.
 
@@ -562,7 +562,7 @@ The detail cannot be shown. The rest of the comparison stays usable.
 
 ### diff:refresh
 
-Reads the staged changes again, for the same comparison. Everything chosen at the start stays: the folder, and the commit on the other side even if its branch has moved. The request says only which `generation` is shown now, and has no other parameter. Nothing refreshes a comparison unless this request is sent.
+Reads the staged changes, the working copy, or both again, for the same comparison. Everything chosen at the start stays: the folder, and the commit on the other side even if its branch has moved. The request says only which `generation` is shown now, and has no other parameter. Nothing refreshes a comparison unless this request is sent.
 
 ```json refresh_request
 {"v": 6, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
@@ -587,7 +587,7 @@ A refresh that fails for an ordinary reason is a normal reply with the same gene
 | `outcome` | Meaning |
 | --- | --- |
 | `refreshed` | The comparison was replaced |
-| `changed` | A file changed while it was read, or cannot be opened safely |
+| `changed` | A file changed while it was read, or cannot be opened safely. This includes the personal ignore file |
 | `limit` | A size, count or time limit |
 | `unsupported` | A state that Between does not support, such as unresolved conflicts |
 | `unreadable` | Missing or damaged data, such as a Git object or the index |

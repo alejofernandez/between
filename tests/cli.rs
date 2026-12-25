@@ -60,6 +60,9 @@ fn help_describes_demo_and_lifecycle_options() {
     for option in [
         "between [BASE [TARGET]]",
         "INDEX",
+        "WORK",
+        "between HEAD WORK ",
+        "between INDEX WORK ",
         "--repo PATH",
         "--mode MODE",
         "--allow-git-dir PATH",
@@ -72,4 +75,5 @@ fn help_describes_demo_and_lifecycle_options() {
     ] {
         assert!(help.contains(option), "missing option from help");
     }
+    assert!(!help.contains("not available yet"));
 }

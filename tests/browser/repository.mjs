@@ -9,6 +9,7 @@ export const hostile = {
   folder: "<img src=x onerror=alert(1)>\u202e",
   branch: "<b>topic</b>\u202e",
   file: "<script>alert(1)</script>\u001b[2J.txt",
+  newFile: "<b>new</b>\u202e\u001b[2J.txt",
   line: "<img src=x onerror=alert(1)>\u202e",
 };
 
@@ -19,6 +20,10 @@ export function createRepository() {
   const root = mkdtempSync(join(tmpdir(), "between-us-031-"));
   const path = join(root, hostile.folder);
   mkdirSync(path);
+  // Between reads the personal ignore file of this home folder, never the real one.
+  const home = join(root, "home");
+  mkdirSync(join(home, ".config/git"), { recursive: true });
+  const personalIgnore = rules => writeFileSync(join(home, ".config/git/ignore"), rules);
   const environment = {
     PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: "2001-02-03T04:05:06Z",
@@ -60,5 +65,5 @@ export function createRepository() {
     rmSync(root, { recursive: true, force: true });
     throw error;
   }
-  return { path, git, write, conflict, remove: name => rmSync(join(path, name)), discard: () => rmSync(root, { recursive: true, force: true }) };
+  return { path, home, personalIgnore, git, write, conflict, remove: name => rmSync(join(path, name)), discard: () => rmSync(root, { recursive: true, force: true }) };
 }

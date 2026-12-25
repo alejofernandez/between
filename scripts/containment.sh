@@ -1,5 +1,6 @@
 #!/bin/sh
-# Capture synthetic repositories while macOS denies everything outside them.
+# Capture synthetic repositories while macOS denies everything outside them. Only
+# comparisons with the working copy may also read the personal ignore file.
 set -eu
 
 cd "$(CDPATH='' cd "$(dirname "$0")/.." && pwd)"

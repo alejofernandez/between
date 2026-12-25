@@ -10,18 +10,22 @@ Between shows the changes of a local Git repository in the browser.
 Usage: between [BASE [TARGET]] [OPTIONS]
        between --demo [OPTIONS]
 
-BASE and TARGET are a branch, a tag, a full commit ID, HEAD, or INDEX for the
-staged changes. The defaults are main and HEAD. Working copy changes are not
-available yet. Opening a repository requires macOS.
+BASE and TARGET are a branch, a tag, a full commit ID, HEAD, INDEX for the
+staged changes, or WORK for the working copy: the files as they are now, with
+new files that Git does not ignore. The defaults are main and HEAD. Opening a
+repository requires macOS.
 
 Examples:
   between              Changes of the current branch since it diverged from main
   between HEAD INDEX   Staged changes
+  between HEAD WORK    All changes since the last commit, staged or not
+  between INDEX WORK   Changes that are not staged
 
 Repository options, not available with --demo:
   --repo PATH                  Top folder of the worktree (default: current folder)
   --mode MODE                  merge-base: since the endpoints diverged, the default
                                direct: between the endpoints, the default with INDEX
+                               or WORK
   --allow-git-dir PATH         Allow the Git directory of a linked worktree
   --allow-common-git-dir PATH  Allow the common Git directory of a linked worktree
 
@@ -49,7 +53,6 @@ pub struct SessionOptions {
 }
 
 const INVALID: &str = "unsupported arguments or invalid option value";
-const NO_WORK: &str = "working copy changes (WORK) are not available yet";
 const NO_REPOSITORY: &str = "opening a repository is available only on macOS";
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, &'static str> {
@@ -118,9 +121,6 @@ fn parse_on(
     }
     if endpoints.len() > 2 {
         return Err(INVALID);
-    }
-    if endpoints.iter().any(|endpoint| endpoint == "WORK") {
-        return Err(NO_WORK);
     }
     if !repositories {
         return Err(NO_REPOSITORY);
@@ -286,6 +286,18 @@ mod tests {
         assert_eq!(options.mode, Some(Mode::MergeBase));
     }
 
+    // The reader refuses unsupported combinations, such as two of them.
+    #[test]
+    fn the_working_copy_is_an_endpoint_on_either_side() {
+        for [base, target] in [["WORK", "HEAD"], ["HEAD", "WORK"], ["INDEX", "WORK"]] {
+            let (options, _) = repository(&words(&[base, target])).unwrap();
+            assert!(options.base == base && options.target == target);
+            assert_eq!(options.mode, None);
+        }
+        let (options, _) = repository(&words(&["WORK"])).unwrap();
+        assert!(options.base == "WORK" && options.target == "HEAD");
+    }
+
     #[cfg(unix)]
     #[test]
     fn endpoints_and_paths_are_raw_bytes() {
@@ -300,9 +312,6 @@ mod tests {
 
     #[test]
     fn refused_repository_arguments() {
-        for endpoints in [["WORK", "HEAD"], ["HEAD", "WORK"], ["INDEX", "WORK"]] {
-            assert_eq!(repository(&words(&endpoints)).err(), Some(NO_WORK));
-        }
         for args in [
             vec!["a", "b", "c"],
             vec!["--mode"],
@@ -327,6 +336,8 @@ mod tests {
         for args in [
             vec![],
             vec!["main", "HEAD"],
+            vec!["HEAD", "WORK"],
+            vec!["WORK", "INDEX"],
             vec!["--repo", "."],
             vec!["--open"],
         ] {

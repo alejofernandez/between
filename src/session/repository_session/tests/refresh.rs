@@ -236,7 +236,9 @@ fn every_error_is_an_outcome_or_a_denial() {
     ] {
         assert_eq!(outcome(error), Some(Limit));
     }
-    assert_eq!(outcome(R::Layout(L::Unavailable)), Some(Changed));
+    for error in [R::Layout(L::Unavailable), R::PersonalIgnore] {
+        assert_eq!(outcome(error), Some(Changed));
+    }
     assert_eq!(outcome(R::Cancelled), None);
     for error in [
         SnapshotError::StaleGeneration.into(),

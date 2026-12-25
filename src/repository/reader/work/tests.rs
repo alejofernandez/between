@@ -580,3 +580,268 @@ fn large_files_are_charged_and_verified_while_hashed() {
     assert!(chunks > 1);
     assert_eq!(result, Err(LayoutError::Unavailable));
 }
+
+/// The user's own ignore file, in a folder that is not authorized otherwise.
+struct Personal(crate::repository::tests::Fixture);
+
+impl Personal {
+    fn new(rules: &[u8]) -> Self {
+        let personal = Self(crate::repository::tests::Fixture::new());
+        personal.write(rules);
+        personal
+    }
+    fn file(&self) -> std::path::PathBuf {
+        self.0.0.join("ignore")
+    }
+    fn write(&self, rules: &[u8]) {
+        fs::write(self.file(), rules).unwrap();
+    }
+    fn open(&self, repo: &Repo) -> RepositoryReader {
+        repo.open().unwrap().allow_personal_ignore(self.file())
+    }
+    fn captured(&self, repo: &Repo) -> Result<Vec<Vec<u8>>, ReaderError> {
+        let entries = self.open(repo).capture_work(&AtomicBool::new(false))?;
+        Ok(entries.iter().map(|entry| entry.path().to_vec()).collect())
+    }
+}
+
+/// Run a capture, and call `act` at each race point of the personal file.
+fn at_personal_file<T>(
+    personal: &Personal,
+    mut act: impl FnMut(usize) + 'static,
+    run: impl FnOnce() -> T,
+) -> (T, usize) {
+    let (file, count) = (personal.file(), std::rc::Rc::new(std::cell::Cell::new(0)));
+    let reached = std::rc::Rc::clone(&count);
+    let result = crate::repository::unix::race::with_race_points(
+        move |_, name| {
+            if name == file {
+                act(reached.get());
+                reached.set(reached.get() + 1);
+            }
+        },
+        run,
+    );
+    (result, count.get())
+}
+
+// SR-39: every rule inside the repository comes later, so it wins.
+#[test]
+fn the_personal_ignore_file_has_the_lowest_precedence() {
+    let repo = Repo::new();
+    put(&repo, ".git/info/exclude", b"!by-exclude\nexcluded\n");
+    put(&repo, ".gitignore", b"!by-root\n.gitignore\n");
+    put(&repo, "sub/.gitignore", b"!by-sub\n.gitignore\n");
+    for name in [
+        "by-exclude",
+        "by-root",
+        "sub/by-sub",
+        "excluded",
+        "hidden",
+        "sub/hidden",
+    ] {
+        put(&repo, name, b"fixture");
+    }
+    let personal = Personal::new(b"by-*\nhidden\n!excluded\n!.gitignore\n");
+    let expected = [b"by-exclude".as_slice(), b"by-root", b"sub/by-sub"];
+    assert_eq!(personal.captured(&repo).unwrap(), expected);
+    // The path of a rule starts at the top of the worktree.
+    personal.write(b"/hidden\n");
+    assert!(
+        personal
+            .captured(&repo)
+            .unwrap()
+            .contains(&b"sub/hidden".to_vec())
+    );
+}
+
+// SR-38: only a comparison with `WORK` opens it, and again on each refresh.
+#[test]
+fn the_personal_ignore_file_is_read_only_for_the_working_copy() {
+    let repo = Repo::new();
+    let blob = repo.write_object(Kind::Blob, b"index");
+    let mut body = b"100644 file\0".to_vec();
+    body.extend_from_slice(blob.as_slice());
+    let tree = repo.write_object(Kind::Tree, &body);
+    let tip = commit(&repo, tree, &[], "fixture", 1);
+    write_ref(&repo, "HEAD", tip.to_string().as_bytes());
+    fs::write(repo.git.join("index"), index(2, &[], b"")).unwrap();
+    put(&repo, "one", b"fixture");
+    put(&repo, "two", b"fixture");
+    let personal = Personal::new(b"one\n");
+    let cancelled = AtomicBool::new(false);
+    let direct = Some(ComparisonMode::Direct);
+    for (base, target, mode, used) in [
+        ("HEAD", "HEAD", None, false),
+        ("HEAD", "HEAD", direct, false),
+        ("HEAD", "INDEX", None, false),
+        ("INDEX", "HEAD", None, false),
+        ("HEAD", "WORK", None, true),
+        ("WORK", "INDEX", None, true),
+    ] {
+        let reader = personal.open(&repo);
+        let capture =
+            || SnapshotOwner::new(reader, base.as_bytes(), target.as_bytes(), mode, &cancelled);
+        let (owner, points) = at_personal_file(&personal, |_| (), capture);
+        let mut owner = owner.unwrap();
+        assert_eq!(points > 0, used, "{base} {target}");
+        if [base, target] == ["HEAD", "HEAD"] {
+            continue;
+        }
+        let refresh = || owner.refresh(1, &cancelled).unwrap();
+        assert_eq!(at_personal_file(&personal, |_| (), refresh).1 > 0, used);
+    }
+
+    let mut owner =
+        SnapshotOwner::new(personal.open(&repo), b"INDEX", b"WORK", None, &cancelled).unwrap();
+    assert_eq!(names(owner.current().target()), [b"two"]);
+    personal.write(b"two\n");
+    owner.refresh(1, &cancelled).unwrap();
+    assert_eq!(names(owner.current().target()), [b"one"]);
+    // A failed refresh keeps the previous generation.
+    personal.write(b"two\0\n");
+    assert_eq!(
+        owner.refresh(2, &cancelled).unwrap_err(),
+        SnapshotError::Read(ReaderError::PersonalIgnore)
+    );
+    assert_eq!(names(owner.current().target()), [b"one"]);
+}
+
+// SR-31, SR-39: its rules use up the limits of the repository's rules.
+#[test]
+fn the_personal_ignore_file_shares_the_limits_of_ignore_rules() {
+    let repo = Repo::new();
+    put(&repo, "file", b"fixture");
+    let error = Err(ReaderError::PersonalIgnore);
+    let full = b"#\n".repeat(IGNORE_FILE_LIMIT / 2);
+    let personal = Personal::new(&full);
+    assert_eq!(personal.captured(&repo), Ok(vec![b"file".to_vec()]));
+    for unusable in [
+        [full.as_slice(), b"\n"].concat(),
+        b"x\n".repeat(PATTERN_LIMIT + 1),
+        [b"x".repeat(1025), b"\n".to_vec()].concat(),
+        b"*a*b*c*d*e\n".to_vec(),
+        b"x\0\n".to_vec(),
+    ] {
+        personal.write(&unusable);
+        assert_eq!(personal.captured(&repo), error);
+    }
+    personal.write(&b"x\n".repeat(PATTERN_LIMIT));
+    assert!(personal.captured(&repo).is_ok());
+    put(&repo, ".git/info/exclude", b"y\n");
+    assert_eq!(personal.captured(&repo), Err(ReaderError::LimitExceeded));
+    fs::remove_file(path(&repo, ".git/info/exclude")).unwrap();
+    // One rule that is too expensive for a long name.
+    personal.write(b"*a*b*c*d\n");
+    put(&repo, &"z".repeat(200), b"fixture");
+    assert_eq!(personal.captured(&repo), error);
+
+    // It also counts against the bytes that one operation reads.
+    let repo = Repo::new();
+    let used = |rules: &[u8]| {
+        personal.write(rules);
+        let mut budget = ReadBudget::comparison();
+        let before = budget.files;
+        let mut entries = tree::TreeBudget::new();
+        let reader = personal.open(&repo);
+        capture_all(
+            &reader,
+            &[],
+            &AtomicBool::new(false),
+            &mut budget,
+            &mut entries,
+        )
+        .unwrap();
+        before - budget.files
+    };
+    assert_eq!(used(b"12345\n") - used(b""), 6);
+}
+
+// SR-29, SR-39, T-07: at every point of the read, a change is an error. A pipe
+// put in its place does not block.
+#[test]
+fn a_personal_ignore_file_that_changes_is_an_error() {
+    let repo = Repo::new();
+    put(&repo, "file", b"fixture");
+    let personal = Personal::new(b"file\n");
+    let capture = |act: Box<dyn Fn()>, point| {
+        let (result, points) = at_personal_file(
+            &personal,
+            move |number| {
+                if number == point {
+                    act()
+                }
+            },
+            || personal.captured(&repo),
+        );
+        assert!(points > point);
+        result
+    };
+    let (_, points) = at_personal_file(&personal, |_| (), || personal.captured(&repo));
+    assert!(points >= 2);
+    for point in 0..points {
+        for change in ["edit", "grow", "replace", "remove", "pipe"] {
+            personal.write(b"file\n");
+            let (file, new) = (personal.file(), personal.0.0.join("new"));
+            let act = move || match change {
+                "edit" => fs::write(&file, b"fil?\n").unwrap(),
+                "grow" => fs::write(&file, b"file\nmore\n").unwrap(),
+                "remove" => fs::remove_file(&file).unwrap(),
+                "replace" => {
+                    fs::write(&new, b"file\n").unwrap();
+                    fs::rename(&new, &file).unwrap();
+                }
+                _ => {
+                    let made = std::process::Command::new("mkfifo").arg(&new).status();
+                    assert!(made.unwrap().success());
+                    fs::rename(&new, &file).unwrap();
+                }
+            };
+            let (result, in_time) =
+                crate::repository::tests::containment::bounded(vec![personal.file()], || {
+                    capture(Box::new(act), point)
+                });
+            assert!(in_time, "blocked: {change} at {point}");
+            assert_eq!(
+                result,
+                Err(ReaderError::PersonalIgnore),
+                "{change} at {point}"
+            );
+            fs::remove_file(personal.file()).ok();
+        }
+    }
+    // Missing before it is looked up is not a change.
+    assert_eq!(personal.captured(&repo), Ok(vec![b"file".to_vec()]));
+}
+
+// SR-26, SR-32: it is never downloaded, and its error does not hide the others.
+#[test]
+fn an_online_only_personal_file_and_a_cancelled_read() {
+    let repo = Repo::new();
+    let personal = Personal::new(b"file\n");
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let inode = fs::metadata(personal.file()).unwrap().ino();
+        let captured = || personal.captured(&repo);
+        let result = crate::repository::unix::race::with_online_only(inode, captured);
+        assert_eq!(result, Err(ReaderError::PersonalIgnore));
+    }
+    let reader = personal.open(&repo);
+    let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&cancelled);
+    let (result, points) = at_personal_file(
+        &personal,
+        move |_| flag.store(true, Ordering::Relaxed),
+        || reader.capture_work(&cancelled),
+    );
+    assert!(points > 0);
+    assert_eq!(result.unwrap_err(), ReaderError::Cancelled);
+    // A relative path is not a grant, even if a file exists there.
+    let reader = repo
+        .open()
+        .unwrap()
+        .allow_personal_ignore("Cargo.toml".into());
+    let result = reader.capture_work(&AtomicBool::new(false));
+    assert_eq!(result.unwrap_err(), ReaderError::PersonalIgnore);
+}

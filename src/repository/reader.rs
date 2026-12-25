@@ -7,7 +7,7 @@ use gix_hash::{Kind as HashKind, ObjectId};
 use gix_object::{Kind, ObjectRef};
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -48,6 +48,8 @@ pub enum ReaderError {
     UnsupportedComparison,
     UnsupportedWorktree,
     UnsupportedIgnore,
+    /// The user's own ignore file, which is outside the repository.
+    PersonalIgnore,
     NestedRepository,
     DeadlineExceeded,
 }
@@ -88,6 +90,9 @@ impl std::fmt::Display for ReaderError {
             Self::UnmergedIndex => f.write_str("Git index contains unmerged entries"),
             Self::UnsupportedWorktree => f.write_str("unsupported working-copy state"),
             Self::UnsupportedIgnore => f.write_str("unsupported or ambiguous ignore rules"),
+            Self::PersonalIgnore => {
+                f.write_str("personal ignore file ~/.config/git/ignore cannot be used")
+            }
             Self::NestedRepository => {
                 f.write_str("nested repository requires separate authorization")
             }
@@ -155,13 +160,25 @@ struct Metadata {
 pub struct RepositoryReader {
     layout: RepositoryLayout,
     objects: AuthorizedDirectory,
+    personal_ignore: Option<PathBuf>,
 }
 impl RepositoryReader {
     pub fn new(layout: RepositoryLayout) -> Result<Self, ReaderError> {
         let objects = layout.common_dir().object_directory()?;
-        let reader = Self { layout, objects };
+        let reader = Self {
+            layout,
+            objects,
+            personal_ignore: None,
+        };
         reader.validate_metadata(&mut ReadBudget::unlimited(), &AtomicBool::new(false))?;
         Ok(reader)
+    }
+
+    /// Grant one ignore file outside the repository, by its absolute path. It
+    /// is read only to classify working files, at each capture of `WORK`.
+    pub fn allow_personal_ignore(mut self, file: PathBuf) -> Self {
+        self.personal_ignore = Some(file);
+        self
     }
 
     /// Check the repository metadata, and return the packed references. Files
