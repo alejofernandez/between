@@ -210,6 +210,8 @@ impl std::error::Error for RepositorySessionError {}
 pub struct RepositorySessionManager {
     lifecycle: Lifecycle,
     comparison_id: String,
+    /// Describes the comparison to the user. Untrusted text within 512 bytes.
+    text: String,
     scopes: Vec<Scope>,
     owner: Mutex<SnapshotOwner>,
 }
@@ -217,11 +219,13 @@ pub struct RepositorySessionManager {
 impl RepositorySessionManager {
     pub fn create(
         owner: SnapshotOwner,
+        text: String,
         scopes: &[Scope],
         limits: TimeLimits,
     ) -> Result<(Self, Credential), Error> {
         Self::create_with(
             owner,
+            text,
             scopes,
             limits,
             random_bytes()?,
@@ -232,6 +236,7 @@ impl RepositorySessionManager {
 
     fn create_with(
         owner: SnapshotOwner,
+        text: String,
         scopes: &[Scope],
         limits: TimeLimits,
         comparison_id: [u8; COMPARISON_ID_BYTES],
@@ -251,6 +256,7 @@ impl RepositorySessionManager {
             Self {
                 lifecycle,
                 comparison_id: encode_hex(&comparison_id),
+                text,
                 scopes,
                 owner: Mutex::new(owner),
             },
@@ -463,7 +469,7 @@ impl RepositorySessionManager {
                 let bytes = wire::manifest_reply(
                     request_id,
                     &self.comparison_id,
-                    "Repository comparison",
+                    &self.text,
                     &manifest,
                     after,
                     &mut budget,
@@ -507,7 +513,6 @@ impl RepositorySessionManager {
     }
 }
 
-#[cfg(test)]
 mod rpc;
 #[cfg(test)]
 mod tests;

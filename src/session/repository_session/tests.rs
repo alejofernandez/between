@@ -63,6 +63,7 @@ fn setup(
     let sequence = AtomicU8::new(seed);
     let (manager, ticket) = RepositorySessionManager::create_with(
         owner,
+        String::new(),
         scopes,
         time,
         [seed + 100; COMPARISON_ID_BYTES],
@@ -175,6 +176,7 @@ fn authenticates_prepared_repository_session() {
     let (repo, _) = staged_and_work();
     let (manager, ticket) = RepositorySessionManager::create(
         owner(&repo, b"INDEX", b"WORK"),
+        String::new(),
         SCOPES,
         TimeLimits::default(),
     )
@@ -755,6 +757,7 @@ fn rechecks_session_after_owner_lock_before_authorized_work() {
     let random = AtomicU8::new(1);
     let (manager, ticket) = RepositorySessionManager::create_with(
         owner(&repo, b"INDEX", b"WORK"),
+        String::new(),
         SCOPES,
         limits(),
         [0; COMPARISON_ID_BYTES],

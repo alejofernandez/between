@@ -1,4 +1,4 @@
-//! Internal repository RPC adapter. Only the fixture transport selects this backend.
+//! Repository RPC adapter between the transport and the session dispatcher.
 use super::*;
 
 impl RpcRequest {
@@ -52,13 +52,16 @@ impl RpcRequest {
 }
 
 impl RepositorySessionManager {
+    #[cfg(test)]
     pub(crate) fn fixture_with_clock(
         owner: SnapshotOwner,
         scopes: &[Scope],
         limits: TimeLimits,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> Result<(Self, Credential), Error> {
-        Self::create_with(owner, scopes, limits, random_bytes()?, clock, random_bytes)
+        let text = "Repository comparison".to_owned();
+        let id = random_bytes()?;
+        Self::create_with(owner, text, scopes, limits, id, clock, random_bytes)
     }
 
     /// Check the immutable policy before reserving worker capacity. Dispatch

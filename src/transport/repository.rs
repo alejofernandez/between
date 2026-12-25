@@ -1,0 +1,354 @@
+//! Open one repository and capture its comparison, before any session exists.
+use super::{Backend, Mode, RepositoryOptions, launch};
+use crate::repository::{
+    ComparisonMode, LayoutError, ReaderError, RepositoryGrants, RepositoryLayout, RepositoryReader,
+    SnapshotComparison, SnapshotEndpoint, SnapshotOwner,
+};
+use crate::session::{RepositorySessionManager, Scope, TimeLimits};
+use std::fmt::Write as _;
+use std::future::Future;
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Bytes of a folder or revision name in the description. With both names and
+/// the fixed text, a description stays within the 512 bytes the browser accepts.
+const NAME_LIMIT: usize = 160;
+
+pub(super) struct Captured {
+    owner: SnapshotOwner,
+    text: String,
+}
+
+/// Read everything the comparison needs. This can take up to 30 seconds.
+pub(super) fn capture(
+    options: &RepositoryOptions,
+    cancelled: &AtomicBool,
+) -> Result<Captured, String> {
+    let layout = RepositoryLayout::authorize(RepositoryGrants {
+        worktree: &options.repo,
+        git_dir: options.git_dir.as_deref(),
+        common_dir: options.common_dir.as_deref(),
+    })
+    .map_err(|error| layout_message(&error))?;
+    let folder = layout.worktree().display_path().to_owned();
+    let reader = RepositoryReader::new(layout).map_err(|error| reader_message(&error))?;
+    let (base, target) = (options.base.as_bytes(), options.target.as_bytes());
+    let mode = options.mode.map(|mode| match mode {
+        Mode::MergeBase => ComparisonMode::MergeBase,
+        Mode::Direct => ComparisonMode::Direct,
+    });
+    let owner = SnapshotOwner::new(reader, base, target, mode, cancelled)
+        .map_err(|error| reader_message(&error))?;
+    let text = describe(&folder, base, target, owner.current().comparison());
+    Ok(Captured { owner, text })
+}
+
+/// Create the ticket only after `capture` succeeds. An interruption stops it.
+pub(super) async fn run<F, Fut>(
+    capture: impl FnOnce(&AtomicBool) -> Result<Captured, String> + Send + 'static,
+    interrupt: impl Future<Output = Result<(), &'static str>>,
+    limits: TimeLimits,
+    open: bool,
+    stdout: &mut impl Write,
+    opener: F,
+) -> Result<&'static str, String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<(), &'static str>>,
+{
+    tokio::pin!(interrupt);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancelled);
+    let worker = tokio::task::spawn_blocking(move || capture(&flag));
+    let Captured { owner, text } = tokio::select! {
+        biased;
+        signal = &mut interrupt => {
+            cancelled.store(true, Ordering::Relaxed);
+            signal?;
+            return Err("interrupted before the comparison was ready".into());
+        }
+        result = worker => result.map_err(|_| "comparison capture failed")??,
+    };
+    let create = || {
+        let scopes = [Scope::SessionRead, Scope::DiffRead];
+        RepositorySessionManager::create(owner, text, &scopes, limits)
+            .map(|(manager, ticket)| (Backend::Repository(Arc::new(manager)), ticket))
+    };
+    Ok(launch(create, interrupt, open, stdout, opener).await?)
+}
+
+fn layout_message(error: &LayoutError) -> String {
+    let option = match error {
+        LayoutError::MissingGitGrant(_) => "--allow-git-dir",
+        LayoutError::MissingCommonGrant(_) => "--allow-common-git-dir",
+        LayoutError::UnsupportedLayout => {
+            return format!(
+                "{error}; the folder must be the top folder of a worktree, not a subfolder"
+            );
+        }
+        _ => return error.to_string(),
+    };
+    let Some(path) = error.required_directory() else {
+        return error.to_string();
+    };
+    format!(
+        "{error}; if you trust this location, add {option} {}",
+        shell_word(path)
+    )
+}
+
+fn reader_message(error: &ReaderError) -> String {
+    match error {
+        ReaderError::Layout(error) => layout_message(error),
+        ReaderError::MissingRevision => format!("{error}; name another base: between BASE"),
+        _ => error.to_string(),
+    }
+}
+
+/// A path from the repository as one word for zsh and bash. It cannot change
+/// the terminal, and pasting it cannot run anything. `$'…'` keeps the exact
+/// bytes: controls, invisible characters and invalid UTF-8 become `\xNN`.
+fn shell_word(path: &Path) -> String {
+    let mut word = String::new();
+    let mut plain = true;
+    let escape = |word: &mut String, bytes: &[u8]| {
+        for byte in bytes {
+            let _ = write!(word, "\\x{byte:02x}");
+        }
+    };
+    for chunk in path.as_os_str().as_bytes().utf8_chunks() {
+        for character in chunk.valid().chars() {
+            plain &= character.is_ascii_alphanumeric() || "/._-+@".contains(character);
+            match character {
+                '\'' | '\\' => word.extend(['\\', character]),
+                '"' => word.push(character),
+                // The standard library also escapes everything that is not printable.
+                _ if character.escape_debug().len() > 1 => {
+                    escape(&mut word, character.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                _ => word.push(character),
+            }
+        }
+        plain &= chunk.invalid().is_empty();
+        escape(&mut word, chunk.invalid());
+    }
+    if plain { word } else { format!("$'{word}'") }
+}
+
+/// What the viewer shows as the title. The names are untrusted text.
+fn describe(folder: &Path, base: &[u8], target: &[u8], comparison: SnapshotComparison) -> String {
+    let endpoint = |name, endpoint| match endpoint {
+        SnapshotEndpoint::Index => "staged changes".to_owned(),
+        _ => shorten(name),
+    };
+    let folder = folder.file_name().unwrap_or(folder.as_os_str());
+    let suffix = match comparison.mode {
+        ComparisonMode::MergeBase => " (since they diverged)",
+        ComparisonMode::Direct => "",
+    };
+    format!(
+        "{}: {} → {}{suffix}",
+        shorten(folder.as_bytes()),
+        endpoint(base, comparison.requested_base),
+        endpoint(target, comparison.target)
+    )
+}
+
+/// Invalid UTF-8 becomes the replacement character, and a cut ends with `…`.
+fn shorten(name: &[u8]) -> String {
+    let mut name = String::from_utf8_lossy(name).into_owned();
+    if name.len() > NAME_LIMIT {
+        let mut end = NAME_LIMIT - '…'.len_utf8();
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+        name.push('…');
+    }
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::session_fixtures::{Repo, commit, write_ref};
+    use gix_object::Kind;
+    use std::{ffi::OsStr, time::Duration};
+
+    fn captured() -> (Repo, Captured) {
+        let repo = Repo::new();
+        let tree = repo.write_object(Kind::Tree, b"");
+        let id = commit(&repo, tree, &[], "fixture", 1);
+        write_ref(&repo, "HEAD", id.to_string().as_bytes());
+        let options = RepositoryOptions {
+            base: "HEAD".into(),
+            target: "HEAD".into(),
+            repo: repo.git.parent().unwrap().to_owned(),
+            mode: Some(Mode::Direct),
+            git_dir: None,
+            common_dir: None,
+        };
+        let captured = capture(&options, &AtomicBool::new(false)).unwrap();
+        (repo, captured)
+    }
+
+    fn message(result: Result<Captured, String>) -> String {
+        match result {
+            Ok(_) => panic!("captured"),
+            Err(message) => message,
+        }
+    }
+
+    #[test]
+    fn unprintable_characters_of_a_path_are_escaped() {
+        let word = |bytes: &[u8]| shell_word(Path::new(OsStr::from_bytes(bytes)));
+        assert_eq!(word(b"/usr/a-b_c.d+e@2"), "/usr/a-b_c.d+e@2");
+        assert_eq!(word(b"/a b"), "$'/a b'");
+        assert_eq!(word("/é".as_bytes()), "$'/é'");
+        assert_eq!(word(b"/a\n\t\0\x7f"), r"$'/a\x0a\x09\x00\x7f'");
+        assert_eq!(word(b"/\xe2\x80"), r"$'/\xe2\x80'");
+        // Samples of the categories Cc, Cf, Zl and Zp.
+        for code in [
+            0x85, 0xad, 0x600, 0x61c, 0x6dd, 0x70f, 0x8e2, 0x180e, 0x200b, 0x200e, 0x200f, 0x2028,
+            0x2029, 0x202a, 0x202e, 0x2060, 0x2066, 0x2069, 0xfeff, 0xfff9, 0xe0001, 0xe0041,
+        ] {
+            let character = char::from_u32(code).unwrap();
+            let shown = word(format!("/{character}").as_bytes());
+            assert!(shown.is_ascii() && shown.contains("\\x"), "U+{code:04X}");
+        }
+    }
+
+    #[test]
+    fn descriptions_always_fit() {
+        let committed = captured().1.owner.current().comparison();
+        let diverged = SnapshotComparison {
+            mode: ComparisonMode::MergeBase,
+            ..committed
+        };
+        let text = |folder: &[u8], base: &[u8], target: &[u8]| {
+            describe(Path::new(OsStr::from_bytes(folder)), base, target, diverged)
+        };
+        assert_eq!(
+            text(b"/a/b\xffc", b"m\xfe", b"HEAD"),
+            "b\u{fffd}c: m\u{fffd} → HEAD (since they diverged)"
+        );
+        assert_eq!(text(b"/", b"a", b"b"), "/: a → b (since they diverged)");
+        for name in ["x", "é", "→", "😀"] {
+            for offset in 0..4 {
+                let name = "y".repeat(offset) + &name.repeat(1024);
+                let long = text(name.as_bytes(), name.as_bytes(), name.as_bytes());
+                assert!(long.len() <= 512 && long.matches('…').count() == 3);
+                assert!(long.ends_with("… (since they diverged)"));
+            }
+        }
+        assert!(text(&[0xff; 1024], &[0xff; 1024], &[0xff; 1024]).len() <= 512);
+        let exact = "x".repeat(NAME_LIMIT);
+        assert_eq!(shorten(exact.as_bytes()), exact);
+    }
+
+    // SR-02, SR-05: no ticket or listener exists while the capture runs.
+    #[tokio::test]
+    async fn nothing_is_launched_until_the_capture_succeeds() {
+        let (_repo, ready) = captured();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let done = Arc::new(AtomicBool::new(false));
+        let (finished, seen) = (Arc::clone(&done), Arc::clone(&done));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            release.send(()).unwrap();
+        });
+        let mut output = Vec::new();
+        let result = run(
+            move |_| {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                finished.store(true, Ordering::SeqCst);
+                Ok(ready)
+            },
+            std::future::pending(),
+            TimeLimits::default(),
+            true,
+            &mut output,
+            |_| async move {
+                assert!(seen.load(Ordering::SeqCst), "launched before the capture");
+                Err("stop here")
+            },
+        )
+        .await;
+        assert_eq!(result, Err("stop here".to_owned()));
+        assert!(output.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_capture_launches_nothing() {
+        for open in [false, true] {
+            let mut output = Vec::new();
+            let result = run(
+                |_| Err("synthetic failure".to_owned()),
+                std::future::pending(),
+                TimeLimits::default(),
+                open,
+                &mut output,
+                |_| async { panic!("opener reached") },
+            )
+            .await;
+            assert_eq!(result, Err("synthetic failure".to_owned()));
+            assert!(output.is_empty());
+        }
+    }
+
+    // SR-09, SR-32: the interruption reaches the running worker.
+    #[tokio::test]
+    async fn an_interruption_cancels_a_running_capture() {
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (report, stopped) = std::sync::mpsc::channel();
+        let mut output = Vec::new();
+        let result = run(
+            move |cancelled| {
+                started.send(()).unwrap();
+                let limit = std::time::Instant::now() + Duration::from_secs(5);
+                while !cancelled.load(Ordering::Relaxed) && std::time::Instant::now() < limit {
+                    std::thread::yield_now();
+                }
+                report.send(cancelled.load(Ordering::Relaxed)).unwrap();
+                Err("cancelled".to_owned())
+            },
+            async {
+                running.await.unwrap();
+                Ok(())
+            },
+            TimeLimits::default(),
+            false,
+            &mut output,
+            |_| async { panic!("opener reached") },
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err("interrupted before the comparison was ready".to_owned())
+        );
+        assert!(output.is_empty());
+        assert!(stopped.recv_timeout(Duration::from_secs(6)).unwrap());
+    }
+
+    #[test]
+    fn a_cancelled_capture_ends_with_an_error() {
+        let (repo, _) = captured();
+        let options = RepositoryOptions {
+            base: "HEAD".into(),
+            target: "HEAD".into(),
+            repo: repo.git.parent().unwrap().to_owned(),
+            mode: None,
+            git_dir: None,
+            common_dir: None,
+        };
+        assert_eq!(
+            message(capture(&options, &AtomicBool::new(true))),
+            "repository read cancelled"
+        );
+    }
+}

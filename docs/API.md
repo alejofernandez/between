@@ -1,6 +1,6 @@
 # Browser and CLI API
 
-This is the contract between the `between` process and the page it serves. It covers RPC version 5. Only the synthetic `--demo` uses it today. The repository backend speaks the same protocol in tests, and showing real repository data in the browser is still a pending decision.
+This is the contract between the `between` process and the page it serves. It covers RPC version 5. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only for committed and staged changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
 
 The API is internal. The only supported client is the viewer embedded in the same binary, so a version is replaced, not kept alongside older ones.
 
@@ -60,7 +60,7 @@ The host treats any error as final. It ends the session in the page and asks for
 
 ## Session
 
-1. `between` prints or opens `http://127.0.0.1:<port>/#ticket=<64 hex digits>`. The ticket is in the fragment, so the browser does not send it with the page request. The host removes it from the address bar.
+1. `between` captures the comparison first. Later changes in the repository do not change it. Only then does it listen, create the ticket, and print or open `http://127.0.0.1:<port>/#ticket=<64 hex digits>`. The ticket is in the fragment, so the browser does not send it with the page request. The host removes it from the address bar.
 2. The host sends `{"ticket": "<64 hex digits>"}` to `/api/session/redeem` and receives `{"token": "<64 hex digits>"}`. A ticket works once.
 3. The host keeps the token in memory only.
 
@@ -70,7 +70,11 @@ The host treats any error as final. It ends the session in the page and asks for
 | Session without successful activity | 15 minutes |
 | Session in total | 2 hours |
 
-`--ticket-ttl`, `--idle-timeout` and `--session-ttl` change these. The process exits when any of them ends. An `unavailable` detail or a rejected request does not count as activity.
+`--ticket-ttl`, `--idle-timeout` and `--session-ttl` change these. The process exits when any of them ends.
+
+If the comparison cannot be captured, `between` prints one line on standard error and exits with a failure code, without a URL. An interruption during the capture does the same.
+
+An `unavailable` detail or a rejected request does not count as activity.
 
 ## RPC
 
@@ -86,8 +90,8 @@ The backend works on one request at a time, and the viewer waits for each reply 
 
 Shared values:
 
-- **Comparison ID:** `demo-a` or `demo-b`. A session can read only its own comparison.
-- **`generation`:** identifies one captured state of the comparison, from 1 to 2,147,483,647. A request for another generation is denied. The demo is always at 1.
+- **Comparison ID:** 32 random lowercase hexadecimal digits for a repository, `demo-a` or `demo-b` for synthetic data. A session can read only its own comparison.
+- **`generation`:** identifies one captured state of the comparison, from 1 to 2,147,483,647. A request for another generation is denied. It is always 1 today, because a comparison cannot be refreshed yet.
 - **Raw bytes:** paths and symlink targets are not always valid text, so they are sent as lowercase hexadecimal bytes. `7372632f61` is `src/a`.
 
 ### session:read
@@ -146,6 +150,8 @@ Returns the changed files, one page at a time. `after` is the number of files al
 ```
 
 The list is complete when `after` plus the number of `files` equals `total`. Until then, request the next page with `after` set to the number of files received so far. A page is never empty unless `total` is 0. An `after` beyond the list is denied.
+
+`text` describes the comparison in at most 512 bytes of UTF-8. For a repository it is `FOLDER: BASE → TARGET`, with ` (since they diverged)` at the end in merge-base mode and `staged changes` in place of `INDEX`. A long name is cut and ends with `…`, and invalid UTF-8 becomes `�`. The names are untrusted and can contain control characters, so the viewer escapes them like line text.
 
 When `listed` is `false`, there are too many changed files or path bytes to list. `total` is still correct, `files` is empty, and every `diff:detail` request is denied.
 

@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium, firefox, webkit } from "playwright";
+import { createRepository, hostile } from "./repository.mjs";
 
 const executable = fileURLToPath(new URL("../../target/debug/between", import.meta.url));
 const visual = process.argv.includes("--visual");
@@ -11,6 +12,7 @@ const visualDirectory = new URL("../../test-results/us-017/", import.meta.url);
 const listDirectory = new URL("../../test-results/us-022/", import.meta.url);
 const closedDirectory = new URL("../../test-results/us-024/", import.meta.url);
 const longDirectory = new URL("../../test-results/us-029/", import.meta.url);
+const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -46,8 +48,10 @@ async function within(promise, milliseconds) {
   }
 }
 
-async function startDemo(options = []) {
-  const child = spawn(executable, ["--demo", ...options], { stdio: ["ignore", "pipe", "ignore"] });
+const startDemo = (options = []) => start(["--demo", ...options]);
+
+async function start(args) {
+  const child = spawn(executable, args, { stdio: ["ignore", "pipe", "ignore"] });
   const exit = new Promise(resolve => {
     child.once("exit", resolve);
     child.once("error", resolve);
@@ -76,7 +80,7 @@ async function startDemo(options = []) {
     return { launch, origin: url.origin, stop, exit };
   } catch {
     await stop();
-    throw new Error("could not initialize synthetic demo");
+    throw new Error("could not start Between");
   }
 }
 
@@ -92,7 +96,9 @@ async function context(browser, callback) {
   }
 }
 
-async function ready(page, launch) {
+const demoComparison = { id: /^demo-a$/, text: "Synthetic comparison A: added greeting" };
+
+async function ready(page, launch, comparison = demoComparison) {
   await page.goto(launch, { waitUntil: "domcontentloaded" });
   await page.locator("#status").filter({ hasText: "Session connected" }).waitFor();
   const iframe = page.locator("iframe");
@@ -101,9 +107,9 @@ async function ready(page, launch) {
   check(await page.evaluate(() => location.hash === ""), "launch fragment removed");
   const frame = page.frameLocator("iframe");
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
-  check(await frame.locator("#comparison").textContent() === "demo-a", "comparison id");
+  check(comparison.id.test(await frame.locator("#comparison").textContent()), "comparison id");
   check(await frame.locator("#scopes").textContent() === "session:read, diff:read", "scopes");
-  check(await frame.locator("#diff").textContent() === "Synthetic comparison A: added greeting", "synthetic text");
+  check(await frame.locator("#diff").textContent() === comparison.text, "comparison text");
   const child = page.frames().find(candidate => candidate !== page.mainFrame());
   check(child && await child.evaluate(() => self.origin === "null"), "opaque origin");
   check(await frame.locator(".workspace").evaluate(node => getComputedStyle(node).display === "grid"), "embedded viewer stylesheet applied");
@@ -292,6 +298,100 @@ async function longDiff(page, launch, engine) {
   await more.press("Enter", { noWaitAfter: true });
   await page.locator("#status").filter({ hasText: "Invalid backend response" }).waitFor();
   check(await page.locator("iframe").count() === 0, "malformed page revokes the viewer");
+}
+
+// Real repositories, created by this suite. The names and contents are hostile.
+const shownFolder = "<img src=x onerror=alert(1)>\\u{202e}";
+const shownBranch = "<b>topic</b>\\u{202e}";
+const shownFile = "<script>alert(1)</script>\\x1b[2J.txt";
+
+async function repositoryComparison(browser, engine, args, title, scenario) {
+  const repository = createRepository();
+  let session;
+  try {
+    repository.write("edited.txt", "staged\n");
+    repository.write("Cargo.lock", "version = 3\n");
+    repository.git("add", "--all");
+    repository.write("edited.txt", "not staged\n");
+    session = await start([...args, "--repo", repository.path]);
+    await context(browser, async page => {
+      const problems = [];
+      page.on("pageerror", () => problems.push("pageerror"));
+      page.on("dialog", dialog => { problems.push("dialog"); void dialog.dismiss(); });
+      page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) problems.push("CSP"); });
+      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}` });
+      await scenario({ page, frame, repository, engine });
+      check(await frame.locator("img, script[src='x'], #diff *, .file-path *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
+      check(problems.length === 0, "no script, page error or policy report");
+    });
+  } finally {
+    try { await session?.stop(); } finally { repository.discard(); }
+  }
+}
+
+async function listed(frame, expected) {
+  const files = await frame.locator(".file-button").evaluateAll(buttons => buttons.map(button =>
+    `${button.querySelector(".file-path").textContent}|${button.querySelector(".file-kind").textContent}`));
+  check(files.sort().join("\n") === [...expected].sort().join("\n"), "changed files");
+}
+
+const topicFiles = ["Cargo.lock|Modified · Lockfile", `${shownFile}|Added`, "edited.txt|Modified", "image.bin|Modified",
+  "long.txt|Added", "new name.txt|Renamed", "removed.txt|Deleted"];
+
+async function committedComparison({ page, frame, engine }) {
+  await listed(frame, topicFiles);
+  const rows = frame.locator(".diff-row");
+  const capturing = visual && engine === "chromium";
+  await selectFile(frame, "edited.txt");
+  check(await frame.locator(".diff-row.addition .line-text").textContent() === "<img src=x onerror=alert(1)>\\u{202e}", "hostile line shown as text");
+  check(await frame.locator(".diff-row.deletion .line-text").textContent() === "two", "old line");
+  if (capturing) await capture(page, "repository-text", repositoryDirectory);
+  await selectFile(frame, "<script>");
+  check(await frame.locator("#selected-path").textContent() === shownFile, "hostile file name shown as text");
+  await selectFile(frame, "new name.txt");
+  check((await frame.locator(".metadata").textContent()).includes("old name.txt"), "rename");
+  await selectFile(frame, "removed.txt");
+  check(await rows.count() === 1 && await frame.locator(".diff-row.deletion").count() === 1, "deletion");
+  await selectFile(frame, "image.bin");
+  check(await frame.locator(".notice h3").textContent() === "Binary file", "binary file");
+  await selectFile(frame, "Cargo.lock");
+  check(await rows.count() === 0, "closed file not loaded");
+  await frame.locator("#load").click();
+  await frame.locator(".hunk").waitFor();
+  check((await frame.locator(".diff-row.addition").textContent()).includes("version = 2"), "closed file loaded");
+  await selectFile(frame, "long.txt");
+  for (const count of [4096, 5000]) {
+    await frame.locator("#more").click();
+    await rows.nth(count - 1).waitFor();
+  }
+  check(await rows.count() === 5000 && await frame.locator(".hunk").count() === 1 && await frame.locator("#more").count() === 0, "every page of a long diff");
+  check(await rows.last().locator(".line-text").textContent() === "line 5000", "last row");
+}
+
+async function directComparison({ frame }) {
+  await listed(frame, [...topicFiles, "main-only.txt|Deleted"]);
+}
+
+// Nothing after the start changes the comparison, except that an object can be lost.
+async function stagedComparison({ frame, repository: { git, write, remove } }) {
+  const expected = ["edited.txt|Modified", "Cargo.lock|Modified · Lockfile"];
+  await listed(frame, expected);
+  const lock = git("rev-parse", ":Cargo.lock");
+  git("commit", "--quiet", "-m", "moved");
+  git("branch", "--force", "main", "HEAD");
+  write("edited.txt", "changed later\n");
+  write("added later.txt", "changed later\n");
+  git("add", "--all");
+  remove(`.git/objects/${lock.slice(0, 2)}/${lock.slice(2)}`);
+  await frame.locator("#read").click();
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  await listed(frame, expected);
+  await selectFile(frame, "edited.txt");
+  check(await frame.locator(".diff-row.addition .line-text").textContent() === "staged", "captured content");
+  await selectFile(frame, "Cargo.lock");
+  await frame.locator("#load").click();
+  await frame.locator(".notice h3").filter({ hasText: "Diff unavailable" }).waitFor();
+  check((await frame.locator(".detail-content").textContent()).includes("missing, damaged"), "lost object reported");
 }
 
 // Generated RPC responses for lists the synthetic demo does not contain. The
@@ -501,6 +601,16 @@ async function main() {
         console.log("  PASS " + stage);
         await demo.stop();
         demo = undefined;
+      }
+
+      for (const [title, args, text, scenario] of [
+        ["committed comparison of a repository", ["main", hostile.branch], `main → ${shownBranch} (since they diverged)`, committedComparison],
+        ["direct comparison of a repository", ["main", "HEAD", "--mode", "direct"], "main → HEAD", directComparison],
+        ["staged comparison of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", stagedComparison],
+      ]) {
+        stage = title;
+        await repositoryComparison(browser, name, args, text, scenario);
+        console.log("  PASS " + stage);
       }
 
       stage = "browser credential hygiene and DOM isolation";

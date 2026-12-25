@@ -1,5 +1,6 @@
 // US-029 protocol v5. Keep independent of UI and transport.
-export type ComparisonId = "demo-a" | "demo-b";
+// A demo name, or 32 lowercase hexadecimal digits for a repository.
+export type ComparisonId = string;
 export type Mode = "100644" | "100755" | "120000" | "160000";
 export type Change = "added" | "deleted" | "modified" | "renamed" | "mode-changed" | "type-changed";
 export type Row = { kind: "context" | "addition" | "deletion"; old: number | null; new: number | null; text: string; ending: "lf" | "crlf" | "none" };
@@ -44,7 +45,7 @@ function family(mode: unknown) {
   return mode === "100644" || mode === "100755" ? "regular" : mode;
 }
 export function validComparisonId(value: unknown): value is ComparisonId {
-  return value === "demo-a" || value === "demo-b";
+  return typeof value === "string" && /^(?:demo-[ab]|[0-9a-f]{32})(?![\s\S])/.test(value);
 }
 function boundedArray(value: unknown, maximum: number): value is unknown[] {
   if (!Array.isArray(value) || value.length > maximum || Object.keys(value).length !== value.length) return false;

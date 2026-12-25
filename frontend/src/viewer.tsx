@@ -151,7 +151,7 @@ function Unlisted({ total }: { total: number }) {
 function Viewer({ view, read, ...actions }: { view: View; read: () => void } & Actions) {
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
-      <div><h1 id="diff">{view.comparison ? displayText(view.comparison.text) : "Synthetic comparison"}</h1>
+      <div><h1 id="diff">{view.comparison ? displayText(view.comparison.text) : "Comparison"}</h1>
         <div class="session-meta"><span>Comparison <strong id="comparison">{view.session?.comparison ?? "—"}</strong></span><span>Scopes <strong id="scopes">{view.session?.scopes.join(", ") ?? "—"}</strong></span>{view.comparison && <span>Generation <strong>{view.comparison.generation}</strong></span>}</div>
       </div>
       <button id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>

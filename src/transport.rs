@@ -1,6 +1,6 @@
 //! Standalone loopback transport. Authority remains in the session dispatcher.
 use crate::session::{
-    ComparisonId, EndReason, Policy, RpcRequest, Scope, SessionManager, TimeLimits,
+    ComparisonId, Credential, EndReason, Policy, RpcRequest, Scope, SessionManager, TimeLimits,
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes, Incoming};
@@ -13,9 +13,11 @@ use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
+use std::ffi::OsString;
 use std::future::Future;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -37,19 +39,22 @@ const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
 const STYLESHEET: &str = include_str!("web/style.css");
 const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
+#[cfg(unix)]
+mod repository;
+
 type Reply = Response<Full<Bytes>>;
 
 enum Backend {
     Demo(Arc<SessionManager>),
-    #[cfg(all(test, unix))]
+    #[cfg(unix)]
     Repository(Arc<crate::session::RepositorySessionManager>),
 }
 
 impl Backend {
-    fn redeem(&self, ticket: &str) -> Result<crate::session::Credential, crate::session::Error> {
+    fn redeem(&self, ticket: &str) -> Result<Credential, crate::session::Error> {
         match self {
             Self::Demo(manager) => manager.redeem(ticket),
-            #[cfg(all(test, unix))]
+            #[cfg(unix)]
             Self::Repository(manager) => manager.redeem(ticket),
         }
     }
@@ -57,7 +62,7 @@ impl Backend {
     fn poll(&self) -> Result<Option<EndReason>, crate::session::Error> {
         match self {
             Self::Demo(manager) => manager.poll(),
-            #[cfg(all(test, unix))]
+            #[cfg(unix)]
             Self::Repository(manager) => manager.poll(),
         }
     }
@@ -65,7 +70,7 @@ impl Backend {
     fn revoke(&self) -> Result<EndReason, crate::session::Error> {
         match self {
             Self::Demo(manager) => manager.revoke(),
-            #[cfg(all(test, unix))]
+            #[cfg(unix)]
             Self::Repository(manager) => manager.revoke(),
         }
     }
@@ -94,7 +99,7 @@ impl AsRef<[u8]> for ProtectedReply {
 
 enum Work {
     Demo(crate::session::DemoWork),
-    #[cfg(all(test, unix))]
+    #[cfg(unix)]
     Repository(
         Arc<crate::session::RepositorySessionManager>,
         String,
@@ -111,7 +116,7 @@ impl AdmittedWork {
     fn run(self) -> Result<ProtectedReply, crate::session::Error> {
         let bytes = match self.work {
             Work::Demo(work) => work.run(),
-            #[cfg(all(test, unix))]
+            #[cfg(unix)]
             Work::Repository(manager, token, call) => manager.dispatch_rpc(&token, &call),
         }?;
         Ok(ProtectedReply {
@@ -128,18 +133,70 @@ struct Server {
     origin: String,
 }
 
+/// What one invocation is allowed to open. Names and paths are raw bytes.
+pub struct RepositoryOptions {
+    pub base: OsString,
+    pub target: OsString,
+    pub repo: PathBuf,
+    pub mode: Option<Mode>,
+    pub git_dir: Option<PathBuf>,
+    pub common_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    MergeBase,
+    Direct,
+}
+
 /// Run the standalone synthetic demo with the selected lifetime and launch options.
 pub fn run_demo(limits: TimeLimits, open: bool) -> Result<&'static str, &'static str> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "runtime initialization failed")?;
-    runtime.block_on(run_async(
+    block_on(run_async(
         limits,
         open,
         &mut io::stdout().lock(),
         open_browser,
     ))
+}
+
+/// Capture the selected comparison, then serve it until the session ends.
+#[cfg(unix)]
+pub fn run_repository(
+    options: RepositoryOptions,
+    limits: TimeLimits,
+    open: bool,
+) -> Result<&'static str, String> {
+    block_on(async {
+        repository::run(
+            move |cancelled| repository::capture(&options, cancelled),
+            interrupt_signal()?,
+            limits,
+            open,
+            &mut io::stdout().lock(),
+            open_browser,
+        )
+        .await
+    })
+}
+
+#[cfg(not(unix))]
+pub fn run_repository(
+    _: RepositoryOptions,
+    _: TimeLimits,
+    _: bool,
+) -> Result<&'static str, String> {
+    Err("opening a repository is unsupported on this platform".into())
+}
+
+fn block_on<T, E: From<&'static str>>(task: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "runtime initialization failed")?;
+    let result = runtime.block_on(task);
+    // A cancelled worker that waits for the filesystem must not delay the exit.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
 }
 
 async fn run_async<F, Fut>(
@@ -152,7 +209,26 @@ where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = Result<(), &'static str>>,
 {
-    let interrupt = interrupt_signal()?;
+    let create = || {
+        let policy = Policy::new(ComparisonId::DemoA, &[Scope::SessionRead, Scope::DiffRead]);
+        SessionManager::create(policy, limits)
+            .map(|(manager, ticket)| (Backend::Demo(Arc::new(manager)), ticket))
+    };
+    launch(create, interrupt_signal()?, open, stdout, opener).await
+}
+
+/// Bind the listener, create the session and its ticket, deliver the URL, and serve.
+async fn launch<F, Fut>(
+    create: impl FnOnce() -> Result<(Backend, Credential), crate::session::Error>,
+    interrupt: impl Future<Output = Result<(), &'static str>>,
+    open: bool,
+    stdout: &mut impl Write,
+    opener: F,
+) -> Result<&'static str, &'static str>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<(), &'static str>>,
+{
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| "loopback listener initialization failed")?;
@@ -161,15 +237,13 @@ where
         .map_err(|_| "loopback address unavailable")?
         .to_string();
     let origin = format!("http://{authority}");
-    let policy = Policy::new(ComparisonId::DemoA, &[Scope::SessionRead, Scope::DiffRead]);
     let (sessions, launch_url) = {
-        let (sessions, ticket) =
-            SessionManager::create(policy, limits).map_err(|_| "session initialization failed")?;
+        let (sessions, ticket) = create().map_err(|_| "session initialization failed")?;
         let launch_url = format!("{origin}/#ticket={}", ticket.to_hex());
         (sessions, launch_url)
     };
     let server = Arc::new(Server {
-        sessions: Backend::Demo(Arc::new(sessions)),
+        sessions,
         busy: Arc::new(AtomicBool::new(false)),
         authority,
         origin,
@@ -451,7 +525,7 @@ impl Server {
         };
         let valid = match &self.sessions {
             Backend::Demo(_) => call.valid(),
-            #[cfg(all(test, unix))]
+            #[cfg(unix)]
             Backend::Repository(_) => call.repository_request().is_some(),
         };
         if !valid {
@@ -477,7 +551,7 @@ impl Server {
     ) -> Result<AdmittedWork, crate::session::Error> {
         let work = match &self.sessions {
             Backend::Demo(manager) => Work::Demo(manager.prepare_demo_rpc(token.to_owned(), call)?),
-            #[cfg(all(test, unix))]
+            #[cfg(unix)]
             Backend::Repository(manager) => {
                 manager.authorize_rpc(token, &call)?;
                 Work::Repository(Arc::clone(manager), token.to_owned(), call)
@@ -495,7 +569,7 @@ impl Server {
     fn deliver_rpc(&self, token: &str, reply: ProtectedReply) -> Reply {
         let active = match &self.sessions {
             Backend::Demo(manager) => manager.confirm_demo_delivery(token),
-            #[cfg(all(test, unix))]
+            #[cfg(unix)]
             Backend::Repository(manager) => manager.confirm_rpc_delivery(token),
         };
         if active.is_err() {

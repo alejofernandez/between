@@ -507,3 +507,24 @@ test("API document: the examples are valid and the limits are the real ones", as
   assert.equal(checked, 11);
   assert.equal(blocks.length, 23);
 });
+
+test("a comparison ID is a demo name or 32 lowercase hexadecimal digits", () => {
+  const session = comparison => validSession({ comparison, generation: 1, scopes: ["session:read", "diff:read"] });
+  const request = resource => validRequest({ v: 5, id: 2, op: "diff:manifest", resource, generation: 1, after: 0 });
+  const id = "0123456789abcdef".repeat(2);
+  for (const good of ["demo-a", "demo-b", id]) assert.ok(session(good) && request(good), good);
+  for (const bad of ["demo-c", "demo-a ", id.toUpperCase(), id.slice(1), id + "0", id + "\n", "\n" + id, "g" + id.slice(1), id.replace("0", "\u0660"), "", null, 1, [id]]) {
+    assert.equal(session(bad), false, String(bad));
+    assert.equal(request(bad), false, String(bad));
+  }
+  assert.ok(validPage({ ...demo(), id }, id, 1, 0));
+  assert.equal(validPage({ ...demo(), id }, id.replace("0", "1"), 1, 0), false, "another comparison");
+  assert.ok(validDetail({ ...detailReply(files[0]), id }, id, 1, files[0], false, 0));
+  assert.equal(validDetail({ ...detailReply(files[0]), id }, "demo-a", 1, files[0], false, 0), false);
+});
+
+test("a comparison description of 512 bytes is the longest", () => {
+  const list = text => validPage({ ...demo(), text }, "demo-a", 1, 0);
+  assert.ok(list("\u2192".repeat(170) + "ab"));
+  assert.equal(list("\u2192".repeat(171)), false);
+});

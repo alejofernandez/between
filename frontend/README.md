@@ -1,6 +1,6 @@
-# Synthetic viewer developer guide
+# Viewer developer guide
 
-The standalone demo uses Preact 11.3.0, TypeScript 5.9.3 and esbuild 0.27.2. The Preact dependency is bundled in the viewer only. The host and viewer share the runtime comparison validator without sharing authority or UI state. The embedded JavaScript includes the Preact MIT license. Rust embeds the generated `src/web/host.js`, `src/web/viewer.js` and `src/web/style.css`; Cargo builds require neither Node nor network access.
+The viewer uses Preact 11.3.0, TypeScript 5.9.3 and esbuild 0.27.2. The Preact dependency is bundled in the viewer only. The host and viewer share the runtime comparison validator without sharing authority or UI state. The embedded JavaScript includes the Preact MIT license. Rust embeds the generated `src/web/host.js`, `src/web/viewer.js` and `src/web/style.css`; Cargo builds require neither Node nor network access.
 
 ## Build and verification
 
@@ -18,13 +18,15 @@ npm --prefix tests/browser run unit
 npm --prefix tests/browser test
 ```
 
-The `check` script independently rebuilds assets in memory and compares exact bytes with the embedded files. Commit generated assets alongside their sources. The browser suite requires the pinned Playwright browsers to be installed separately. To generate initial local visual evidence, run `npm --prefix tests/browser test -- --visual`. It uses headless Chromium at 1280 × 720, device scale 1, light color scheme, and reduced motion. It saves text diff, binary detail, symlink detail and unavailable-backend captures in `test-results/us-017/`, and 2,000 file list and unlisted captures in `test-results/us-022/`, closed and opened file captures in `test-results/us-024/`, and long diff captures in `test-results/us-029/`, after two identical immediate captures. These local images are review evidence; a versioned visual baseline and cross-machine repeatability require a separate stable environment and Lead approval.
+The `check` script independently rebuilds assets in memory and compares exact bytes with the embedded files. Commit generated assets alongside their sources. The browser suite requires the pinned Playwright browsers to be installed separately. To generate initial local visual evidence, run `npm --prefix tests/browser test -- --visual`. It uses headless Chromium at 1280 × 720, device scale 1, light color scheme, and reduced motion. It saves text diff, binary detail, symlink detail and unavailable-backend captures in `test-results/us-017/`, and 2,000 file list and unlisted captures in `test-results/us-022/`, closed and opened file captures in `test-results/us-024/`, long diff captures in `test-results/us-029/`, and a repository capture in `test-results/us-031/`, after two identical immediate captures. These local images are review evidence; a versioned visual baseline and cross-machine repeatability require a separate stable environment and Lead approval.
 
 ## Contract and implementation notes
 
-[docs/API.md](../docs/API.md) is the reference for the routes, RPC version 5, the limits and the message channel. These notes cover only how the demo and viewer implement it.
+[docs/API.md](../docs/API.md) is the reference for the routes, RPC version 5, the limits and the message channel. These notes cover only how the backend and viewer implement it.
 
 **Demo data.** `--demo` builds fixed captured entries before it issues a ticket, without reading a repository or any file. Demo A has 14 changed files, including an empty file, a detail over the limits and three closed files: a lockfile, a large table, whose diff has two pages, and a table above 4 MiB. Demo B is an empty comparison. Object IDs are synthetic. `frontend/test-fixture.json` is used only by the frontend unit tests.
+
+**Repository data.** `src/transport/repository.rs` authorizes the layout and captures the comparison on a worker thread, before the listener and the ticket exist. An interruption cancels it. The session grants `session:read` and `diff:read`. The demo and repositories share the transport, the wire format and the viewer.
 
 **Backend.** A file list and a detail are computed separately, by the same `DiffManifest` algorithms. A single permit limits active work, which runs outside the HTTP runtime. The session is checked again after the work and immediately before the response is returned, although bytes already in flight cannot be recalled. A capped writer counts the exact JSON size, so a reply is complete or an error, never cut. Page boundaries are computed with the longest request ID, so they do not depend on the current one. Every page of a diff computes the complete diff again, and for a closed file also reads and verifies its content again. The backend keeps nothing between two pages. Lockfile names are listed in `src/diff.rs`. A repository setting cannot change which files are closed.
 
@@ -42,4 +44,6 @@ The `check` script independently rebuilds assets in memory and compares exact by
 - A long diff shows its first page at once, and `Show more` adds one page for each click. The rows already shown, the focus and the scroll position stay. The focus moves to the file content when the button disappears. If a later page is unavailable, that state replaces the rows.
 - Paths and symlink targets show printable ASCII, double a literal backslash and write other bytes as `\xNN`. Line text makes controls, bidi formatting marks, line separators and tabs visible. JSX text expressions render all of it, never HTML.
 
-Showing real data, the open M0 and M1 acceptance conditions, and Windows and Linux verification remain pending.
+The title is the `text` of the comparison, which contains folder and revision names, so it is escaped like line text.
+
+Working copy changes, refresh, the open M0 and M1 acceptance conditions, and Windows and Linux verification remain pending.

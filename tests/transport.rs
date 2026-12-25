@@ -1,4 +1,7 @@
 //! Tests only the child processes and synthetic data created by this suite.
+#[cfg(target_os = "macos")]
+mod repository;
+
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
@@ -33,14 +36,16 @@ struct Demo {
 
 impl Demo {
     fn start(options: &[&str]) -> Self {
-        let mut child = spawn_child(
+        Self::launch(
             Command::new(env!("CARGO_BIN_EXE_between"))
                 .arg("--demo")
-                .args(options)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped()),
+                .args(options),
         )
-        .expect("start local demo");
+    }
+
+    fn launch(command: &mut Command) -> Self {
+        let mut child = spawn_child(command.stdout(Stdio::piped()).stderr(Stdio::piped()))
+            .expect("start local process");
         let stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
         let (output_sender, output) = mpsc::channel();

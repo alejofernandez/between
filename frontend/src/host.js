@@ -65,7 +65,7 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
     }
   }
 
-  // Read the fixed synthetic response within a byte budget before JSON parsing.
+  // Read the response within a byte budget before JSON parsing.
   async function readJson(response) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -208,7 +208,7 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       marker = crypto.randomUUID();
       iframe = document.createElement("iframe");
       iframe.setAttribute("sandbox", "allow-scripts");
-      iframe.title = "Synthetic comparison viewer";
+      iframe.title = "Comparison viewer";
       iframe.src = "/viewer#" + marker;
       iframe.addEventListener("load", () => {
         if (state !== "loading") {

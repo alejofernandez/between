@@ -15,7 +15,7 @@ fn help_describes_the_available_options() {
     assert!(help.contains("Usage:"));
     assert!(help.contains("--help"));
     assert!(help.contains("--version"));
-    assert!(help.contains("synthetic browser viewer"));
+    assert!(help.contains("local Git repository"));
     assert!(output.stderr.is_empty());
 }
 
@@ -53,23 +53,17 @@ fn extra_argument_is_rejected() {
 }
 
 #[test]
-fn without_arguments_reports_that_git_comparisons_are_unavailable() {
-    let output = run(&[]);
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("Git comparisons are unavailable")
-    );
-}
-
-#[test]
 fn help_describes_demo_and_lifecycle_options() {
     let output = run(&["--help"]);
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).expect("UTF-8 help");
     for option in [
+        "between [BASE [TARGET]]",
+        "INDEX",
+        "--repo PATH",
+        "--mode MODE",
+        "--allow-git-dir PATH",
+        "--allow-common-git-dir PATH",
         "--demo",
         "--open",
         "--ticket-ttl",

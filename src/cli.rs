@@ -1,69 +1,155 @@
 use between::session::TimeLimits;
+use between::transport::{Mode, RepositoryOptions};
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::Duration;
 
-pub const HELP: &str = "Between local demo with a synthetic browser viewer.\n\n\
-    Usage: between --demo [OPTIONS]\n\n\
-    Options:\n  --demo              Start a synthetic comparison\n  \
-    --open              Open the browser explicitly\n  \
-    --ticket-ttl TIME    Ticket lifetime (default 60s, maximum 10m)\n  \
-    --session-ttl TIME   Absolute session lifetime (default 2h, maximum 24h)\n  \
-    --idle-timeout TIME  Inactivity timeout (default 15m, maximum 24h)\n  \
-    --help              Show this help\n  \
-    --version           Show the package version\n\n\
-    TIME is a positive integer followed by s, m or h.";
+pub const HELP: &str = "\
+Between shows the changes of a local Git repository in the browser.
+
+Usage: between [BASE [TARGET]] [OPTIONS]
+       between --demo [OPTIONS]
+
+BASE and TARGET are a branch, a tag, a full commit ID, HEAD, or INDEX for the
+staged changes. The defaults are main and HEAD. Working copy changes are not
+available yet. Opening a repository requires macOS.
+
+Examples:
+  between              Changes of the current branch since it diverged from main
+  between HEAD INDEX   Staged changes
+
+Repository options, not available with --demo:
+  --repo PATH                  Top folder of the worktree (default: current folder)
+  --mode MODE                  merge-base: since the endpoints diverged, the default
+                               direct: between the endpoints, the default with INDEX
+  --allow-git-dir PATH         Allow the Git directory of a linked worktree
+  --allow-common-git-dir PATH  Allow the common Git directory of a linked worktree
+
+Options:
+  --demo               Start a synthetic comparison without a repository
+  --open               Open the browser instead of printing the launch URL
+  --ticket-ttl TIME    Ticket lifetime (default 60s, maximum 10m)
+  --session-ttl TIME   Absolute session lifetime (default 2h, maximum 24h)
+  --idle-timeout TIME  Inactivity timeout (default 15m, maximum 24h)
+  --help               Show this help
+  --version            Show the package version
+
+TIME is a positive integer followed by s, m or h.";
 
 pub enum Invocation {
     Help,
     Version,
-    Demo(DemoOptions),
+    Demo(SessionOptions),
+    Repository(RepositoryOptions, SessionOptions),
 }
 
-pub struct DemoOptions {
+pub struct SessionOptions {
     pub open: bool,
     pub limits: TimeLimits,
 }
 
-const INVALID: &str = "unsupported arguments or invalid duration";
+const INVALID: &str = "unsupported arguments or invalid option value";
+const NO_WORK: &str = "working copy changes (WORK) are not available yet";
+const NO_REPOSITORY: &str = "opening a repository is available only on macOS";
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, &'static str> {
+    parse_on(args, cfg!(target_os = "macos"))
+}
+
+/// `repositories` tells whether this platform may open one.
+fn parse_on(
+    args: impl Iterator<Item = OsString>,
+    repositories: bool,
+) -> Result<Invocation, &'static str> {
     let args = args.collect::<Vec<_>>();
     match args.as_slice() {
-        [] => return Err("Git comparisons are unavailable; use --demo for the synthetic viewer"),
         [arg] if arg == "--help" => return Ok(Invocation::Help),
         [arg] if arg == "--version" => return Ok(Invocation::Version),
         _ => {}
     }
 
-    let mut args = args.iter();
-    let mut options = DemoOptions {
+    let mut args = args.into_iter();
+    let mut session = SessionOptions {
         open: false,
         limits: TimeLimits::default(),
     };
+    let (mut repo, mut mode, mut git_dir, mut common_dir) = (None, None, None, None);
+    let mut endpoints = Vec::new();
     let mut seen = Vec::new();
     while let Some(arg) = args.next() {
-        let flag = arg.to_str().ok_or(INVALID)?;
-        if seen.contains(&flag) {
+        if !is_option(&arg) {
+            endpoints.push(arg);
+            continue;
+        }
+        if seen.contains(&arg) {
             return Err(INVALID);
         }
-        seen.push(flag);
-        match flag {
+        match arg.to_str().ok_or(INVALID)? {
             "--demo" => {}
-            "--open" => options.open = true,
-            "--ticket-ttl" => options.limits.ticket = duration(args.next(), 600)?,
-            "--session-ttl" => options.limits.absolute = duration(args.next(), 86400)?,
-            "--idle-timeout" => options.limits.idle = duration(args.next(), 86400)?,
+            "--open" => session.open = true,
+            "--ticket-ttl" => session.limits.ticket = duration(args.next(), 600)?,
+            "--session-ttl" => session.limits.absolute = duration(args.next(), 86400)?,
+            "--idle-timeout" => session.limits.idle = duration(args.next(), 86400)?,
+            "--repo" => repo = Some(path(args.next())?),
+            "--allow-git-dir" => git_dir = Some(path(args.next())?),
+            "--allow-common-git-dir" => common_dir = Some(path(args.next())?),
+            "--mode" => {
+                mode = Some(match args.next().as_ref().and_then(|arg| arg.to_str()) {
+                    Some("merge-base") => Mode::MergeBase,
+                    Some("direct") => Mode::Direct,
+                    _ => return Err(INVALID),
+                });
+            }
             _ => return Err(INVALID),
         }
+        seen.push(arg);
     }
-    if !seen.contains(&"--demo") {
+    if seen.iter().any(|arg| arg == "--demo") {
+        let repository = [
+            "--repo",
+            "--mode",
+            "--allow-git-dir",
+            "--allow-common-git-dir",
+        ];
+        if !endpoints.is_empty() || seen.iter().any(|arg| repository.iter().any(|r| arg == r)) {
+            return Err(INVALID);
+        }
+        return Ok(Invocation::Demo(session));
+    }
+    if endpoints.len() > 2 {
         return Err(INVALID);
     }
-    Ok(Invocation::Demo(options))
+    if endpoints.iter().any(|endpoint| endpoint == "WORK") {
+        return Err(NO_WORK);
+    }
+    if !repositories {
+        return Err(NO_REPOSITORY);
+    }
+    let mut endpoints = endpoints.into_iter();
+    let options = RepositoryOptions {
+        base: endpoints.next().unwrap_or_else(|| "main".into()),
+        target: endpoints.next().unwrap_or_else(|| "HEAD".into()),
+        repo: repo.unwrap_or_else(|| ".".into()),
+        mode,
+        git_dir,
+        common_dir,
+    };
+    Ok(Invocation::Repository(options, session))
 }
 
-fn duration(arg: Option<&OsString>, max_seconds: u64) -> Result<Duration, &'static str> {
-    let text = arg.and_then(|arg| arg.to_str()).ok_or(INVALID)?;
+fn is_option(arg: &OsString) -> bool {
+    arg.as_encoded_bytes().starts_with(b"-")
+}
+
+/// A value like `--open` is more likely a forgotten path than a folder name.
+fn path(arg: Option<OsString>) -> Result<PathBuf, &'static str> {
+    arg.filter(|arg| !arg.is_empty() && !is_option(arg))
+        .map(PathBuf::from)
+        .ok_or(INVALID)
+}
+
+fn duration(arg: Option<OsString>, max_seconds: u64) -> Result<Duration, &'static str> {
+    let text = arg.as_ref().and_then(|arg| arg.to_str()).ok_or(INVALID)?;
     let (unit, digits) = text.as_bytes().split_last().ok_or(INVALID)?;
     let multiplier = match unit {
         b's' => 1,
@@ -124,7 +210,6 @@ mod tests {
     #[test]
     fn invalid_options_and_durations_never_create_demo() {
         for args in [
-            vec!["--open"],
             vec!["--demo", "--repo", "."],
             vec!["--demo", "--demo"],
             vec!["--demo", "--open", "--open"],
@@ -150,5 +235,107 @@ mod tests {
         ] {
             assert!(invocation(&["--demo", "--idle-timeout", text]).is_err());
         }
+    }
+
+    fn repository(args: &[OsString]) -> Result<(RepositoryOptions, SessionOptions), &'static str> {
+        match parse_on(args.iter().cloned(), true)? {
+            Invocation::Repository(options, session) => Ok((options, session)),
+            _ => panic!("expected a repository"),
+        }
+    }
+
+    fn words(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn repository_defaults_and_every_option() {
+        let (options, session) = repository(&[]).unwrap();
+        assert!(options.base == "main" && options.target == "HEAD");
+        assert_eq!(options.repo, PathBuf::from("."));
+        assert_eq!(options.mode, None);
+        assert!(options.git_dir.is_none() && options.common_dir.is_none());
+        assert!(!session.open && session.limits.ticket.as_secs() == 60);
+
+        let (options, _) = repository(&words(&["topic"])).unwrap();
+        assert!(options.base == "topic" && options.target == "HEAD");
+
+        let args = [
+            "--repo",
+            "/r",
+            "a",
+            "--mode",
+            "direct",
+            "--open",
+            "INDEX",
+            "--allow-git-dir",
+            "/g",
+            "--allow-common-git-dir",
+            "/c",
+            "--session-ttl",
+            "1h",
+        ];
+        let (options, session) = repository(&words(&args)).unwrap();
+        assert!(options.base == "a" && options.target == "INDEX");
+        assert_eq!(options.repo, PathBuf::from("/r"));
+        assert_eq!(options.mode, Some(Mode::Direct));
+        assert_eq!(options.git_dir, Some("/g".into()));
+        assert_eq!(options.common_dir, Some("/c".into()));
+        assert!(session.open && session.limits.absolute.as_secs() == 3600);
+        let (options, _) = repository(&words(&["--mode", "merge-base"])).unwrap();
+        assert_eq!(options.mode, Some(Mode::MergeBase));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn endpoints_and_paths_are_raw_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+        let args = [raw(b"\xff"), raw(b"--repo"), raw(b"/\xfe"), raw(b"b\xfd")];
+        let (options, _) = repository(&args).unwrap();
+        assert!(options.base == raw(b"\xff") && options.target == raw(b"b\xfd"));
+        assert_eq!(options.repo, PathBuf::from(raw(b"/\xfe")));
+        assert!(repository(&[raw(b"-\xff")]).is_err());
+    }
+
+    #[test]
+    fn refused_repository_arguments() {
+        for endpoints in [["WORK", "HEAD"], ["HEAD", "WORK"], ["INDEX", "WORK"]] {
+            assert_eq!(repository(&words(&endpoints)).err(), Some(NO_WORK));
+        }
+        for args in [
+            vec!["a", "b", "c"],
+            vec!["--mode"],
+            vec!["--mode", "Direct"],
+            vec!["--mode", "direct", "--mode", "direct"],
+            vec!["--repo"],
+            vec!["--repo", ""],
+            vec!["--repo", "--open"],
+            vec!["--allow-git-dir", "-x"],
+            vec!["--allow-common-git-dir"],
+            vec!["--"],
+            vec!["-"],
+            vec!["--help", "main"],
+        ] {
+            assert_eq!(repository(&words(&args)).err(), Some(INVALID), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn other_platforms_have_only_the_demo() {
+        let parse = |args: &[&str]| parse_on(words(args).into_iter(), false);
+        for args in [
+            vec![],
+            vec!["main", "HEAD"],
+            vec!["--repo", "."],
+            vec!["--open"],
+        ] {
+            assert_eq!(parse(&args).err(), Some(NO_REPOSITORY));
+        }
+        assert!(matches!(
+            parse(&["--demo", "--open"]),
+            Ok(Invocation::Demo(_))
+        ));
+        assert!(matches!(parse(&["--help"]), Ok(Invocation::Help)));
     }
 }
