@@ -923,9 +923,11 @@ async function main() {
         if (visual && name === "chromium") await capture(page, "backend-unavailable");
       });
       console.log("  PASS " + stage);
-    } catch {
-      // Browser exceptions can contain the single-use launch URL. Print only stage names.
-      console.log("  FAIL " + name + " " + stage);
+    } catch (error) {
+      // Browser exceptions can contain the single-use launch URL. Print only
+      // the stage and the lines of this file, never the message.
+      const lines = [...String(error?.stack).matchAll(/\/app\.mjs:(\d+):\d+\)?$/gm)].map(match => match[1]);
+      console.log(`  FAIL ${name} ${stage} (app.mjs line ${lines.slice(0, 4).join(" < ") || "unknown"})`);
       failed = true;
     } finally {
       try {
