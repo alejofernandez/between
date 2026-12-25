@@ -125,12 +125,21 @@ async function selectFile(frame, path, keyboard = false) {
   return await button.getAttribute("data-file-id");
 }
 
+// The kinds of the shown rows, from top to bottom, one letter each.
+async function rowKinds(rows) {
+  const boxes = await rows.evaluateAll(nodes => nodes.map(node =>
+    [node.getBoundingClientRect().top, node.classList.contains("deletion") ? "-" : node.classList.contains("addition") ? "+" : " "]));
+  return boxes.sort(([a], [b]) => a - b).map(([, kind]) => kind).join("");
+}
+
 async function inspectDetails(frame, captureText, captureLink) {
   const selections = [];
   check(await frame.locator(".file-button").count() === 14, "changed files visible");
   check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first sorted file selected");
   selections.push(await selectFile(frame,"src/greeting.ts"));
   check(await frame.locator(".hunk").count() === 2, "multiple computed hunks visible");
+  const blocks = (await rowKinds(frame.locator(".diff-row"))).split(" ").filter(Boolean);
+  check(blocks.length === 2 && blocks.every(block => /^-+\++$/.test(block)), "deletions above their replacement");
   check(await frame.locator(".diff-row.deletion .old-number").first().textContent() === "3", "old line number");
   check(await frame.locator(".diff-row.addition .new-number").first().textContent() === "3", "new line number");
   check((await frame.locator(".diff-row.addition .line-text").first().textContent()).includes('<em>literal markup</em> & "quotes"'), "literal markup row");
@@ -194,6 +203,7 @@ async function closedFiles(page, launch, engine) {
   await load.press("Enter");
   await frame.locator(".hunk").waitFor();
   check((await frame.locator(".diff-row.addition").textContent()).includes("1.0.1"), "loaded lockfile diff");
+  check(await rowKinds(frame.locator(".diff-row")) === "   -+   ", "deletion above its replacement");
   check(await frame.locator("body").evaluate(() => document.activeElement?.id) === "file-content", "focus moves to the loaded diff");
   await shot("opened-lockfile");
 
@@ -305,7 +315,7 @@ const shownFolder = "<img src=x onerror=alert(1)>\\u{202e}";
 const shownBranch = "<b>topic</b>\\u{202e}";
 const shownFile = "<script>alert(1)</script>\\x1b[2J.txt";
 
-async function repositoryComparison(browser, engine, args, title, scenario) {
+async function repositoryComparison(browser, engine, args, title, scenario, prepare) {
   const repository = createRepository();
   let session;
   try {
@@ -313,6 +323,7 @@ async function repositoryComparison(browser, engine, args, title, scenario) {
     repository.write("Cargo.lock", "version = 3\n");
     repository.git("add", "--all");
     repository.write("edited.txt", "not staged\n");
+    prepare?.(repository);
     session = await start([...args, "--repo", repository.path]);
     await context(browser, async page => {
       const problems = [];
@@ -392,6 +403,29 @@ async function stagedComparison({ frame, repository: { git, write, remove } }) {
   await frame.locator("#load").click();
   await frame.locator(".notice h3").filter({ hasText: "Diff unavailable" }).waitFor();
   check((await frame.locator(".detail-content").textContent()).includes("missing, damaged"), "lost object reported");
+}
+
+// The old side fills the first page and ends without a newline there, so every
+// added line follows it on the second page.
+function prepareUnfinished({ git, write }) {
+  write("unfinished.txt", Array.from({ length: 2048 }, (_, index) => `old ${index + 1}`).join("\n"));
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "unfinished");
+  write("unfinished.txt", "first\nsecond\n");
+  git("add", "--all");
+}
+
+async function unfinishedComparison({ page, frame }) {
+  await listed(frame, ["unfinished.txt|Modified"]);
+  const rows = frame.locator(".diff-row");
+  await rows.nth(2047).waitFor();
+  check(await rows.count() === 2048 && await frame.locator(".diff-row.deletion").count() === 2048, "a page of deletions");
+  check(await rows.last().locator(".line-ending").textContent() === " No newline", "old side ends on the first page");
+  await frame.locator("#more").click();
+  await rows.nth(2049).waitFor();
+  check(await rowKinds(rows) === "-".repeat(2048) + "++", "additions after every deletion");
+  check(await frame.locator(".hunk").count() === 1 && await frame.locator("#more").count() === 0, "one complete hunk");
+  check(await page.locator("#status").textContent() === "Session connected", "pages accepted");
 }
 
 // Generated RPC responses for lists the synthetic demo does not contain. The
@@ -603,13 +637,14 @@ async function main() {
         demo = undefined;
       }
 
-      for (const [title, args, text, scenario] of [
+      for (const [title, args, text, scenario, prepare] of [
         ["committed comparison of a repository", ["main", hostile.branch], `main → ${shownBranch} (since they diverged)`, committedComparison],
         ["direct comparison of a repository", ["main", "HEAD", "--mode", "direct"], "main → HEAD", directComparison],
         ["staged comparison of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", stagedComparison],
+        ["missing final newline across pages", ["HEAD", "INDEX"], "HEAD → staged changes", unfinishedComparison, prepareUnfinished],
       ]) {
         stage = title;
-        await repositoryComparison(browser, name, args, text, scenario);
+        await repositoryComparison(browser, name, args, text, scenario, prepare);
         console.log("  PASS " + stage);
       }
 

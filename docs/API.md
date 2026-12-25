@@ -231,6 +231,8 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 | `text` | The line as UTF-8, without its ending. It is untrusted and must never be used as HTML |
 | `ending` | `lf`, `crlf`, or `none` for a last line without a line ending |
 
+In each changed block (rows in a hunk with no `context` row between them), every `deletion` comes before every `addition`, also when the block continues on the next page.
+
 A page holds the next consecutive rows of the diff: as many as fit in one reply, with at most 2,048 rows and 128 hunks.
 
 | `text` field | Meaning |
@@ -294,8 +296,8 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
             {"kind": "context", "old": 13947, "new": 15993, "text": "015992,synthetic record for the demo,0", "ending": "lf"},
             {"kind": "context", "old": 13948, "new": 15994, "text": "015993,synthetic record for the demo,0", "ending": "lf"},
             {"kind": "context", "old": 13949, "new": 15995, "text": "015994,synthetic record for the demo,0", "ending": "lf"},
-            {"kind": "addition", "old": null, "new": 15996, "text": "015995,synthetic record for the demo,11", "ending": "lf"},
             {"kind": "deletion", "old": 13950, "new": null, "text": "015995,synthetic record for the demo,10", "ending": "lf"},
+            {"kind": "addition", "old": null, "new": 15996, "text": "015995,synthetic record for the demo,11", "ending": "lf"},
             {"kind": "context", "old": 13951, "new": 15997, "text": "015996,synthetic record for the demo,0", "ending": "lf"},
             {"kind": "context", "old": 13952, "new": 15998, "text": "015997,synthetic record for the demo,0", "ending": "lf"},
             {"kind": "context", "old": 13953, "new": 15999, "text": "015998,synthetic record for the demo,0", "ending": "lf"}
@@ -385,8 +387,8 @@ Loading it on request:
             {"kind": "context", "old": 3, "new": 3, "text": "  \"lockfileVersion\": 3,", "ending": "lf"},
             {"kind": "context", "old": 4, "new": 4, "text": "  \"packages\": {", "ending": "lf"},
             {"kind": "context", "old": 5, "new": 5, "text": "    \"node_modules/example\": {", "ending": "lf"},
-            {"kind": "addition", "old": null, "new": 6, "text": "      \"version\": \"1.0.1\"", "ending": "lf"},
             {"kind": "deletion", "old": 6, "new": null, "text": "      \"version\": \"1.0.0\"", "ending": "lf"},
+            {"kind": "addition", "old": null, "new": 6, "text": "      \"version\": \"1.0.1\"", "ending": "lf"},
             {"kind": "context", "old": 7, "new": 7, "text": "    }", "ending": "lf"},
             {"kind": "context", "old": 8, "new": 8, "text": "  }", "ending": "lf"},
             {"kind": "context", "old": 9, "new": 9, "text": "}", "ending": "lf"}

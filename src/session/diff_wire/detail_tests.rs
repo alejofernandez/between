@@ -387,6 +387,31 @@ fn pages_can_end_at_every_position() {
     });
 }
 
+// US-032: the old side ends without a newline, and every added line now follows
+// it, on the same page or on a later one.
+#[test]
+fn a_deletion_without_a_newline_can_end_a_page() {
+    for deleted in [2, MAX_ROWS] {
+        let mut old = numbered(deleted, |n| format!("old {n}"));
+        old.pop();
+        let new = numbered(100, |n| format!("new {n}"));
+        let pages = Fixture::new(Some(&old), Some(&new)).pages();
+        assert_eq!(pages.len(), 1 + usize::from(deleted == MAX_ROWS));
+        let rows: Vec<_> = pages.iter().flat_map(page_rows).collect();
+        assert_eq!(rows.len(), deleted + 100);
+        for (index, row) in rows.iter().enumerate() {
+            let kind = if index < deleted {
+                "deletion"
+            } else {
+                "addition"
+            };
+            assert_eq!(row["kind"], kind, "row {index}");
+            assert_eq!(row["ending"] == "none", index == deleted - 1);
+        }
+        assert!(applied(&old, &assembled(&pages)) == new);
+    }
+}
+
 #[test]
 fn a_page_holds_128_hunks() {
     let old = numbered(1300, |n| format!("entry {n}"));

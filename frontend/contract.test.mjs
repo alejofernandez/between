@@ -486,6 +486,17 @@ test("the sequence rules also hold between hunks of one page", () => {
   }
 });
 
+// US-032: deletions come first, so the old side can end before any addition.
+test("a deletion without a newline is followed by additions, on one page or the next", () => {
+  const rows = [line("deletion", 1, null), line("deletion", 2, null, "none"), line("addition", null, 1), line("addition", null, 2)];
+  const page = (after, continues, oldStart, oldCount, newStart, newCount, end) =>
+    ({ kind: "text", total: 4, after, hunks: [{ oldStart, oldCount, newStart, newCount, continues, rows: rows.slice(after, end) }] });
+  assert.ok(follow(page(0, false, 1, 2, 1, 2, 4)).every(Boolean), "one page");
+  assert.ok(follow(page(0, false, 1, 2, 0, 0, 2), page(2, true, 2, 0, 1, 2, 4)).every(Boolean), "split after the last deletion");
+  assert.ok(follow(page(0, false, 1, 1, 0, 0, 1), page(1, true, 2, 1, 1, 2, 4)).every(Boolean), "split between the deletions");
+  assert.ok(follow(page(0, false, 1, 2, 1, 1, 3), page(3, true, 2, 0, 2, 1, 4)).every(Boolean), "split between the additions");
+});
+
 // docs/API.md is the contract. The backend runs the same examples in demo_rpc.rs.
 test("API document: the examples are valid and the limits are the real ones", async () => {
   const document = await readFile(new URL("../docs/API.md", import.meta.url), "utf8");

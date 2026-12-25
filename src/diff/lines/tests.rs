@@ -65,6 +65,12 @@ fn reconstruct(old: &[u8], new: &[u8], hunks: &[Hunk<'_>]) -> usize {
         assert_eq!(old_pos - old_start, hunk.old.count);
         assert_eq!(new_pos - new_start, hunk.new.count);
         assert!(hunk.lines.iter().any(|row| row.kind != LineKind::Context));
+        assert!(
+            !hunk.lines.windows(2).any(
+                |pair| pair[0].kind == LineKind::Addition && pair[1].kind == LineKind::Deletion
+            ),
+            "an added line directly before a deleted line"
+        );
     }
     rebuilt.extend_from_slice(&old[old_pos..]);
     assert_eq!(rebuilt, new);
@@ -481,6 +487,143 @@ fn restarted_searches_rebuild_the_file_and_short_ones_are_optimal() {
     }
     // Both kinds of result must be common, or this test shows little.
     assert!(restarted > 40_000 && longer > 1_000, "{restarted} {longer}");
+}
+
+/// Each row as its sign and its text without the line ending.
+fn signed(hunks: &[Hunk<'_>]) -> Vec<String> {
+    rows(hunks)
+        .into_iter()
+        .map(|(kind, bytes, ..)| {
+            let sign = match kind {
+                LineKind::Context => ' ',
+                LineKind::Deletion => '-',
+                LineKind::Addition => '+',
+            };
+            format!("{sign}{}", String::from_utf8_lossy(bytes).trim_end())
+        })
+        .collect()
+}
+
+// US-032: in each changed block, the deleted lines come first. Unchanged lines
+// stay between their blocks, and each side keeps its own order.
+#[test]
+fn each_block_shows_deletions_before_additions() {
+    for (old, new, expected) in [
+        ("a\n", "b\n", "-a +b"),
+        ("k\na\nb\nz\n", "k\nc\nd\nz\n", " k -a -b +c +d  z"),
+        // Additions before an unchanged line stay before the deletions after it.
+        ("a\nb\nc\n", "c\nb\na\n", "+c +b  a -b -c"),
+        ("a\nk\nb\n", "x\nk\ny\n", "-a +x  k -b +y"),
+    ] {
+        let result = hunks(old.as_bytes(), new.as_bytes());
+        reconstruct(old.as_bytes(), new.as_bytes(), &result);
+        assert_eq!(signed(&result).join(" "), expected, "{old:?} {new:?}");
+    }
+}
+
+// A missing final newline stays with its row, which moves like any other.
+#[test]
+fn a_missing_final_newline_stays_with_its_line() {
+    for (old, new) in [
+        ("k\na\nb", "k\nc\nd\n"),
+        ("k\na\nb\n", "k\nc\nd"),
+        ("k\na\nb", "k\nc\nd"),
+    ] {
+        let result = hunks(old.as_bytes(), new.as_bytes());
+        reconstruct(old.as_bytes(), new.as_bytes(), &result);
+        assert_eq!(signed(&result), [" k", "-a", "-b", "+c", "+d"]);
+        let rows = rows(&result);
+        assert_eq!(rows[2].1.ends_with(b"\n"), old.ends_with('\n'));
+        assert_eq!(rows[4].1.ends_with(b"\n"), new.ends_with('\n'));
+    }
+}
+
+// A search can end and the next one start inside a block, so one search's order
+// says nothing about the whole block.
+#[test]
+fn a_block_with_search_restarts_is_ordered_as_one() {
+    let old = numbered(12, |n| format!("old {n}"));
+    let new = numbered(12, |n| format!("new {n}"));
+    let expected: Vec<_> = (0..12)
+        .map(|n| format!("-old {n}"))
+        .chain((0..12).map(|n| format!("+new {n}")))
+        .collect();
+    let cancel = AtomicBool::new(false);
+    for search_distance in [1, 2, 3, 5, 8] {
+        let mut limited = budget(&cancel);
+        limited.remaining.search_distance = search_distance;
+        let result = diff(&old, &new, &mut limited).unwrap();
+        assert_eq!(reconstruct(&old, &new, &result), 24);
+        assert_eq!(signed(&result), expected, "{search_distance}");
+    }
+}
+
+// The pass on its own, on any script: unchanged lines do not move, each block
+// keeps its number of each kind, and both files are rebuilt.
+#[test]
+fn any_script_is_reordered_within_its_blocks_only() {
+    let mut random = Random(0x5eed);
+    let cancel = AtomicBool::new(false);
+    let mut moved = 0;
+    for _ in 0..5_000 {
+        let script: Vec<_> = (0..random.below(20))
+            .map(|_| [Edit::Equal, Edit::Delete, Edit::Add][random.below(3)])
+            .collect();
+        // Each line is its own number, so a wrong position cannot match.
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for (n, &edit) in script.iter().enumerate() {
+            let line = Line {
+                bytes: b"x",
+                token: n as u32,
+            };
+            old.extend((edit != Edit::Add).then_some(line));
+            new.extend((edit != Edit::Delete).then_some(line));
+        }
+        let mut result = script.clone();
+        let mut budget = budget(&cancel);
+        deletions_first(&mut result, &mut budget).unwrap();
+        validate_edits(&old, &new, &result, &mut budget).unwrap();
+        let blocks = |edits: &[Edit]| -> Vec<(usize, usize)> {
+            edits
+                .split(|&edit| edit == Edit::Equal)
+                .map(|block| {
+                    let deleted = block.iter().filter(|&&edit| edit == Edit::Delete).count();
+                    (deleted, block.len() - deleted)
+                })
+                .collect()
+        };
+        assert_eq!(blocks(&result), blocks(&script), "{script:?}");
+        assert!(
+            !result
+                .windows(2)
+                .any(|pair| pair == [Edit::Add, Edit::Delete]),
+            "{script:?}"
+        );
+        moved += usize::from(result != script);
+    }
+    assert!(moved > 1_000, "{moved}");
+}
+
+// SR-31, SR-32: the pass charges each edit and notices cancellation.
+#[test]
+fn reordering_is_budgeted_and_cancellable() {
+    let cancel = AtomicBool::new(false);
+    let mut edits = [Edit::Add, Edit::Delete].repeat(CHECK_STEPS);
+    let mut exact = budget(&cancel);
+    exact.remaining.work = edits.len();
+    deletions_first(&mut edits, &mut exact).unwrap();
+    assert_eq!(exact.remaining.work, 0);
+    let mut short = budget(&cancel);
+    short.remaining.work = edits.len() - 1;
+    assert_eq!(
+        deletions_first(&mut edits, &mut short),
+        Err(DiffError::LimitExceeded(DiffLimit::Work))
+    );
+    cancel.store(true, Ordering::Relaxed);
+    assert_eq!(
+        deletions_first(&mut edits, &mut budget(&cancel)),
+        Err(DiffError::Cancelled)
+    );
 }
 
 #[test]

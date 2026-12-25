@@ -362,6 +362,27 @@ fn traceback(
     budget.check()
 }
 
+/// Put the deletions of each changed block before its additions, as Git does.
+/// This runs on the complete script, since a search can restart inside a block.
+/// Unchanged lines stay where they are.
+fn deletions_first(edits: &mut [Edit], budget: &mut Budget<'_>) -> Result<(), DiffError> {
+    // Where the next deletion of the current block goes. From here to the
+    // current position there are only additions.
+    let mut first_addition = 0;
+    for index in 0..edits.len() {
+        budget.step()?;
+        match edits[index] {
+            Edit::Equal => first_addition = index + 1,
+            Edit::Delete => {
+                edits.swap(first_addition, index);
+                first_addition += 1;
+            }
+            Edit::Add => {}
+        }
+    }
+    budget.check()
+}
+
 /// Verify the entire script before selecting display context. The same token
 /// equality used by the search must hold for every unchanged row, even when
 /// that row lies outside the hunks.
@@ -484,7 +505,8 @@ pub(super) fn diff<'a>(
     let old = tokenize(old, &mut tokens, budget)?;
     let new = tokenize(new, &mut tokens, budget)?;
     drop(tokens);
-    let edits = line_edits(&old, &new, budget)?;
+    let mut edits = line_edits(&old, &new, budget)?;
+    deletions_first(&mut edits, budget)?;
     make_hunks(&old, &new, &edits, budget)
 }
 
