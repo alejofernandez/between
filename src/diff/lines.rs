@@ -1,6 +1,6 @@
-//! Exact line edits, with bounded Myers frontier storage and work.
-use super::{Budget, CONTEXT_LINES, DiffError, DiffLimit, charge};
-use std::{collections::BTreeMap, fmt, ops::Range};
+//! Exact line edits, from Myers searches with bounded frontier storage and work.
+use super::{Budget, CHECK_STEPS, CONTEXT_LINES, DiffError, DiffLimit, charge};
+use std::{cmp::Reverse, collections::BTreeMap, fmt, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -34,12 +34,17 @@ pub struct LineRange {
 }
 
 impl LineRange {
-    fn from_offsets(start: usize, end: usize) -> Self {
+    /// The lines after `start` lines, up to and including line `end`.
+    pub(crate) fn from_offsets(start: usize, end: usize) -> Self {
         let count = end - start;
         Self {
             start: start + usize::from(count != 0),
             count,
         }
+    }
+
+    pub(crate) fn lines_before(&self) -> usize {
+        self.start - usize::from(self.count != 0)
     }
 }
 
@@ -62,12 +67,12 @@ impl fmt::Debug for Hunk<'_> {
 #[derive(Clone, Copy)]
 struct Line<'a> {
     bytes: &'a [u8],
-    token: usize,
+    token: u32,
 }
 
 fn tokenize<'a>(
     bytes: &'a [u8],
-    tokens: &mut BTreeMap<&'a [u8], usize>,
+    tokens: &mut BTreeMap<&'a [u8], u32>,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Line<'a>>, DiffError> {
     let mut result = Vec::new();
@@ -77,8 +82,10 @@ fn tokenize<'a>(
     }
     for bytes in bytes.split_inclusive(|&byte| byte == b'\n') {
         budget.step()?;
-        charge(&mut budget.remaining.input_lines, 1, DiffLimit::InputLines)?;
-        let next = tokens.len();
+        if result.len() == budget.remaining.input_lines {
+            return Err(DiffError::LimitExceeded(DiffLimit::InputLines));
+        }
+        let next = tokens.len() as u32;
         let token = *tokens.entry(bytes).or_insert(next);
         result.push(Line { bytes, token });
     }
@@ -103,7 +110,7 @@ impl Edit {
     }
 }
 
-const UNREACHABLE: usize = usize::MAX;
+const UNREACHABLE: u32 = u32::MAX;
 
 fn diagonal(distance: usize, index: usize) -> isize {
     2 * index as isize - distance as isize
@@ -117,7 +124,7 @@ fn y_at(x: usize, diagonal: isize) -> usize {
 /// The same deterministic predecessor selection is used by traceback. An
 /// unreachable or out-of-grid predecessor cannot hide a valid path.
 fn predecessor(
-    previous: &[usize],
+    previous: &[u32],
     distance: usize,
     index: usize,
     old_len: usize,
@@ -126,12 +133,15 @@ fn predecessor(
     let k = diagonal(distance, index);
     let addition = previous
         .get(index)
-        .copied()
-        .filter(|&x| x != UNREACHABLE && y_at(x, k + 1) < new_len);
+        .filter(|&&x| x != UNREACHABLE)
+        .map(|&x| x as usize)
+        .filter(|&x| y_at(x, k + 1) < new_len);
     let deletion = index
         .checked_sub(1)
-        .and_then(|i| previous.get(i).copied())
-        .filter(|&x| x != UNREACHABLE && x < old_len)
+        .and_then(|i| previous.get(i))
+        .filter(|&&x| x != UNREACHABLE)
+        .map(|&x| x as usize)
+        .filter(|&x| x < old_len)
         .map(|x| x + 1);
     match (addition, deletion) {
         (Some(add), Some(delete)) if add > delete => Some((add, Edit::Add)),
@@ -141,7 +151,7 @@ fn predecessor(
     }
 }
 
-fn shortest_edits(
+fn line_edits(
     old: &[Line<'_>],
     new: &[Line<'_>],
     budget: &mut Budget<'_>,
@@ -163,30 +173,17 @@ fn shortest_edits(
         }
         suffix += 1;
     }
-    let old_middle = &old[prefix..old.len() - suffix];
-    let new_middle = &new[prefix..new.len() - suffix];
     let mut result = Vec::with_capacity(old.len() + new.len());
     for _ in 0..prefix {
         budget.step()?;
         result.push(Edit::Equal);
     }
-    if old_middle.is_empty() || new_middle.is_empty() {
-        let kind = if old_middle.is_empty() {
-            Edit::Add
-        } else {
-            Edit::Delete
-        };
-        for _ in 0..old_middle.len() + new_middle.len() {
-            budget.step()?;
-            result.push(kind);
-        }
-    } else {
-        let middle = myers(old_middle, new_middle, budget)?;
-        for edit in middle {
-            budget.step()?;
-            result.push(edit);
-        }
-    }
+    changed_edits(
+        &old[prefix..old.len() - suffix],
+        &new[prefix..new.len() - suffix],
+        &mut result,
+        budget,
+    )?;
     for _ in 0..suffix {
         budget.step()?;
         result.push(Edit::Equal);
@@ -195,62 +192,135 @@ fn shortest_edits(
     Ok(result)
 }
 
-fn myers(
+/// Search repeatedly, each time from where the previous search stopped. One
+/// search gives the shortest script. Several give a complete and correct script
+/// that is not always the shortest.
+fn changed_edits(
     old: &[Line<'_>],
     new: &[Line<'_>],
+    edits: &mut Vec<Edit>,
     budget: &mut Budget<'_>,
-) -> Result<Vec<Edit>, DiffError> {
-    let mut trace: Vec<Vec<usize>> = Vec::new();
+) -> Result<(), DiffError> {
+    let tokens = |lines: &[Line<'_>]| lines.iter().map(|line| line.token).collect::<Vec<_>>();
+    let (old, new) = (tokens(old), tokens(new));
+    let mut trace = Vec::new();
+    let (mut x, mut y) = (0, 0);
+    while x < old.len() && y < new.len() {
+        let reached = search(&old[x..], &new[y..], &mut trace, edits, budget)?;
+        if reached == (0, 0) {
+            return Err(DiffError::InconsistentEdit);
+        }
+        x += reached.0;
+        y += reached.1;
+    }
+    // Only one side has lines left, so no search is needed for them.
+    for _ in x..old.len() {
+        budget.step()?;
+        edits.push(Edit::Delete);
+    }
+    for _ in y..new.len() {
+        budget.step()?;
+        edits.push(Edit::Add);
+    }
+    Ok(())
+}
+
+/// Frontier cells of all rows before `distance`. Row d has d+1 diagonals,
+/// spaced by two.
+const fn cells_before(distance: usize) -> usize {
+    distance * (distance + 1) / 2
+}
+
+/// Append the edits of one Myers search and return how far they reach. The
+/// search ends at the end of both sides, or at the restart distance.
+fn search(
+    old: &[u32],
+    new: &[u32],
+    trace: &mut Vec<u32>,
+    edits: &mut Vec<Edit>,
+    budget: &mut Budget<'_>,
+) -> Result<(usize, usize), DiffError> {
     let (n, m) = (old.len(), new.len());
-    // Row d has d+1 diagonals spaced by two. Account for all stored cells
-    // before allocating each row, and count both frontier and snake work.
-    for distance in 0..=n + m {
-        budget.check()?;
-        charge(
-            &mut budget.remaining.trace_cells,
-            distance + 1,
-            DiffLimit::TraceCells,
-        )?;
-        let mut row = vec![UNREACHABLE; distance + 1];
+    trace.clear();
+    for distance in 0..=budget.remaining.search_distance {
+        // Account for all stored cells before allocating each row, and count
+        // both frontier and matching work.
+        let start = cells_before(distance);
+        let end = cells_before(distance + 1);
+        if end > budget.remaining.trace_cells {
+            return Err(DiffError::LimitExceeded(DiffLimit::TraceCells));
+        }
+        trace.resize(end, UNREACHABLE);
+        let (earlier, row) = trace.split_at_mut(start);
+        let previous = &earlier[start - distance..];
+        let mut steps = 0;
         for (index, cell) in row.iter_mut().enumerate() {
-            budget.step()?;
+            steps += 1;
             let mut x = if distance == 0 {
                 0
             } else {
-                let Some((x, _)) = predecessor(&trace[distance - 1], distance, index, n, m) else {
+                let Some((x, _)) = predecessor(previous, distance, index, n, m) else {
                     continue;
                 };
                 x
             };
             let mut y = y_at(x, diagonal(distance, index));
             while x < n && y < m {
-                budget.step()?;
-                if old[x].token != new[y].token {
+                steps += 1;
+                if old[x] != new[y] {
                     break;
                 }
                 x += 1;
                 y += 1;
             }
-            *cell = x;
+            *cell = x as u32;
+            if steps >= CHECK_STEPS {
+                budget.steps(steps)?;
+                steps = 0;
+            }
             if x == n && y == m {
-                // Traceback needs only the earlier full rows.
-                return traceback(&trace, n, m, budget);
+                budget.steps(steps)?;
+                traceback(trace, distance, (n, m), (n, m), edits, budget)?;
+                return Ok((n, m));
             }
         }
-        trace.push(row);
+        budget.steps(steps)?;
     }
-    Err(DiffError::InconsistentEdit)
+    let reached = furthest(trace, budget.remaining.search_distance, n, m)
+        .ok_or(DiffError::InconsistentEdit)?;
+    let distance = budget.remaining.search_distance;
+    traceback(trace, distance, (n, m), reached, edits, budget)?;
+    Ok(reached)
 }
 
+/// The point of the last row that covers the most lines. Points in a long block
+/// without matches all cover the same number. Of those, take the one closest to
+/// the diagonal on which both sides end, so that the next search can find the
+/// unchanged lines after the block. Then take the first.
+fn furthest(trace: &[u32], distance: usize, n: usize, m: usize) -> Option<(usize, usize)> {
+    let end = n as isize - m as isize;
+    trace[cells_before(distance)..]
+        .iter()
+        .enumerate()
+        .filter(|&(_, &x)| x != UNREACHABLE)
+        .map(|(index, &x)| (x as usize, diagonal(distance, index)))
+        .min_by_key(|&(x, k)| (Reverse(x + y_at(x, k)), (k - end).abs()))
+        .map(|(x, k)| (x, y_at(x, k)))
+}
+
+/// Append the edits from the start of the search to `reached`, which is a point
+/// on row `distance`.
 fn traceback(
-    trace: &[Vec<usize>],
-    n: usize,
-    m: usize,
+    trace: &[u32],
+    distance: usize,
+    (n, m): (usize, usize),
+    reached: (usize, usize),
+    edits: &mut Vec<Edit>,
     budget: &mut Budget<'_>,
-) -> Result<Vec<Edit>, DiffError> {
-    let (mut x, mut y) = (n, m);
-    let mut edits = Vec::with_capacity(n + m);
-    for distance in (1..=trace.len()).rev() {
+) -> Result<(), DiffError> {
+    let (mut x, mut y) = reached;
+    let first = edits.len();
+    for distance in (1..=distance).rev() {
         budget.step()?;
         let k = x as isize - y as isize;
         let offset =
@@ -259,8 +329,9 @@ fn traceback(
             return Err(DiffError::InconsistentEdit);
         }
         let index = offset / 2;
-        let (start_x, edit) = predecessor(&trace[distance - 1], distance, index, n, m)
-            .ok_or(DiffError::InconsistentEdit)?;
+        let previous = &trace[cells_before(distance - 1)..cells_before(distance)];
+        let (start_x, edit) =
+            predecessor(previous, distance, index, n, m).ok_or(DiffError::InconsistentEdit)?;
         let start_y = y_at(start_x, k);
         while x > start_x && y > start_y {
             budget.step()?;
@@ -287,9 +358,8 @@ fn traceback(
         edits.push(Edit::Equal);
         x -= 1;
     }
-    edits.reverse();
-    budget.check()?;
-    Ok(edits)
+    edits[first..].reverse();
+    budget.check()
 }
 
 /// Verify the entire script before selecting display context. The same token
@@ -340,12 +410,14 @@ fn context_ranges(edits: &[Edit], budget: &mut Budget<'_>) -> Result<Vec<Range<u
     Ok(ranges)
 }
 
+/// The hunks of a script, which is checked first and in full.
 fn make_hunks<'a>(
     old: &[Line<'a>],
     new: &[Line<'a>],
     edits: &[Edit],
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Hunk<'a>>, DiffError> {
+    validate_edits(old, new, edits, budget)?;
     let ranges = context_ranges(edits, budget)?;
     let mut result = Vec::new();
     let (mut old_pos, mut new_pos, mut cursor) = (0, 0, 0);
@@ -412,8 +484,7 @@ pub(super) fn diff<'a>(
     let old = tokenize(old, &mut tokens, budget)?;
     let new = tokenize(new, &mut tokens, budget)?;
     drop(tokens);
-    let edits = shortest_edits(&old, &new, budget)?;
-    validate_edits(&old, &new, &edits, budget)?;
+    let edits = line_edits(&old, &new, budget)?;
     make_hunks(&old, &new, &edits, budget)
 }
 

@@ -31,6 +31,8 @@ pub enum RpcRequest {
         file_id: String,
         /// Load the content of a closed file.
         open: bool,
+        /// Number of rows the caller already received.
+        after: u64,
     },
 }
 
@@ -54,8 +56,13 @@ impl RpcRequest {
                 Self::Detail {
                     generation,
                     file_id,
+                    after,
                     ..
-                } => wire::valid_generation(*generation) && wire::selection(file_id).is_some(),
+                } => {
+                    wire::valid_generation(*generation)
+                        && wire::selection(file_id).is_some()
+                        && wire::valid_row(*after)
+                }
             }
     }
 }
@@ -183,12 +190,18 @@ impl DemoWork {
                 wire::ConversionError::Selection => Error::Denied,
                 _ => Error::Unavailable,
             }),
-            RpcRequest::Detail { file_id, open, .. } => wire::detail_reply(
+            RpcRequest::Detail {
+                file_id,
+                open,
+                after,
+                ..
+            } => wire::detail_reply(
                 id,
                 comparison.as_str(),
                 &manifest,
                 file_id,
                 *open,
+                *after,
                 // Every demo entry already holds its content.
                 |change| Ok([change.base().cloned(), change.target().cloned()]),
                 &mut budget,
@@ -233,7 +246,7 @@ mod tests {
     }
     fn manifest() -> RpcRequest {
         RpcRequest::Manifest {
-            v: 4,
+            v: 5,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -242,12 +255,13 @@ mod tests {
     }
     fn detail(id: &str) -> RpcRequest {
         RpcRequest::Detail {
-            v: 4,
+            v: 5,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
             file_id: id.into(),
             open: false,
+            after: 0,
         }
     }
     fn read(manager: &Arc<SessionManager>, token: &str, call: RpcRequest) -> Value {
@@ -279,7 +293,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Session {
-                    v: 4,
+                    v: 5,
                     id: 1,
                     resource: Value::Null
                 }
@@ -294,7 +308,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 4,
+                    v: 5,
                     id: 1,
                     resource: "demo-b".into(),
                     generation: 1,
@@ -307,7 +321,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 4,
+                    v: 5,
                     id: 1,
                     resource: "demo-a".into(),
                     generation: 2,
@@ -450,7 +464,7 @@ mod tests {
     fn denies_positions_outside_the_list() {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let at = |after| RpcRequest::Manifest {
-            v: 4,
+            v: 5,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -460,6 +474,57 @@ mod tests {
         for after in [14, 1999, 2000, u64::MAX] {
             let result = manager
                 .prepare_demo_rpc(token.clone(), at(after))
+                .and_then(DemoWork::run);
+            assert!(matches!(result, Err(Error::Denied)), "after {after}");
+        }
+    }
+
+    // US-029, SR-31: the demo has a file with a second page. Positions that no
+    // page has are denied, and every page of a closed file needs `open`.
+    #[test]
+    fn pages_of_a_long_detail() {
+        let (manager, token, _) = setup(&[Scope::DiffRead]);
+        let list = read(&manager, &token, manifest());
+        let at = |path: &[u8], open, after| RpcRequest::Detail {
+            v: 5,
+            id: 2,
+            resource: "demo-a".into(),
+            generation: 1,
+            file_id: file_id(&list, path),
+            open,
+            after,
+        };
+        let records = b"data/records.csv".as_slice();
+        let first = read(&manager, &token, at(records, true, 0))["detail"].clone();
+        assert_eq!(
+            (&first["total"], &first["after"]),
+            (&json!(2060), &json!(0))
+        );
+        assert_eq!(first["hunks"].as_array().unwrap().len(), 1);
+        assert_eq!(first["hunks"][0]["rows"].as_array().unwrap().len(), 2048);
+        assert_eq!(first["hunks"][0]["continues"], false);
+        let second = read(&manager, &token, at(records, true, 2048))["detail"].clone();
+        assert_eq!(
+            (&second["total"], &second["after"]),
+            (&json!(2060), &json!(2048))
+        );
+        assert_eq!(second["hunks"].as_array().unwrap().len(), 2);
+        assert_eq!(second["hunks"][0]["continues"], true);
+        assert_eq!(second["hunks"][0]["rows"][0]["kind"], "addition");
+        assert_eq!(second["hunks"][1]["continues"], false);
+        for (path, open, after) in [
+            (records, true, 2060),
+            (records, true, 262_143),
+            (records, true, 262_144),
+            (records, true, u64::MAX),
+            (records, false, 2048),
+            (b"src/greeting.ts", false, 100),
+            (b"src/empty.ts", false, 1),
+            (b"assets/icon.bin", false, 1),
+            (b"scripts/check.sh", false, 1),
+        ] {
+            let result = manager
+                .prepare_demo_rpc(token.clone(), at(path, open, after))
                 .and_then(DemoWork::run);
             assert!(matches!(result, Err(Error::Denied)), "after {after}");
         }
@@ -531,6 +596,6 @@ mod tests {
             }
         }
         assert!(request.is_none());
-        assert_eq!(checked, 10);
+        assert_eq!(checked, 11);
     }
 }

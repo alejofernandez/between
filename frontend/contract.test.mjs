@@ -5,13 +5,17 @@ import test from "node:test";
 import { build } from "esbuild";
 
 const built = await build({ entryPoints: ["src/contract.ts"], bundle: true, write: false, platform: "node", format: "esm" });
-const { validPage, createListAssembly, validSession, validDetail, validRequest, validReply, displayText, displayBytes, limits } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const { validPage, createListAssembly, createDetailAssembly, joinPage, validSession, validDetail, validRequest, validReply, displayText, displayBytes, limits } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 const files = JSON.parse(await readFile(new URL("./test-fixture.json", import.meta.url), "utf8"));
 const demo = () => ({ id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files: files.map(({ detail, ...file }) => structuredClone(file)) });
 // One complete single-page list: the page rules plus the assembly rules.
 const valid = result => validPage(result, "demo-a", 1, 0) && createListAssembly().add(result);
 const detailReply = (file, detail = file.detail) => ({ id: "demo-a", generation: 1, fileId: file.id, detail });
-const goodDetail = (file, detail, open = false) => validDetail(detailReply(file, detail), "demo-a", 1, file, open);
+// The first page of a detail: the page rules plus the assembly rules.
+const goodDetail = (file, detail = file.detail, open = false) => validDetail(detailReply(file, detail), "demo-a", 1, file, open, 0) &&
+  (detail.kind !== "text" || createDetailAssembly().add(detail));
+// A complete first page with these hunks.
+const text = hunks => ({ kind: "text", total: hunks.reduce((sum, hunk) => sum + hunk.rows.length, 0), after: 0, hunks: hunks.map(({ rows, ...ranges }) => ({ ...ranges, continues: false, rows })) });
 
 test("all synthetic detail variants, empty comparison and byte representations", () => {
   assert.ok(valid(demo()));
@@ -70,7 +74,7 @@ test("file, row, field and serialized response limits reject excess", () => {
   const metadata = count => ({ ...demo(), total: count, files: Array.from({ length: count }, (_, index) => ({ id: `f${index + 1}`, change: "added", oldPath: null, oldMode: null, newPath: Buffer.from(`file-${index}`).toString("hex"), newMode: "100644", closed: null })) });
   assert.ok(valid(metadata(limits.files)));
   assert.equal(valid(metadata(limits.files + 1)), false);
-  const manyRows = count => ({ kind: "text", hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: count, rows: Array.from({ length: count }, (_, index) => ({ kind: "addition", old: null, new: index + 1, text: "x", ending: "lf" })) }] });
+  const manyRows = count => text([{ oldStart: 0, oldCount: 0, newStart: 1, newCount: count, rows: Array.from({ length: count }, (_, index) => ({ kind: "addition", old: null, new: index + 1, text: "x", ending: "lf" })) }]);
   assert.ok(goodDetail(files[1], manyRows(limits.rows)));
   assert.equal(goodDetail(files[1], manyRows(limits.rows + 1)), false);
   const large = manyRows(1);
@@ -85,13 +89,13 @@ test("file, row, field and serialized response limits reject excess", () => {
 
 
 test("aggregate hunk count is bounded and duplicate or sparse arrays fail", () => {
-  const manyHunks = count => ({ kind: "text", hunks: Array.from({ length: count }, (_, index) => {
+  const manyHunks = count => text(Array.from({ length: count }, (_, index) => {
     const line = index * 3 + 1;
     return { oldStart: line, oldCount: 1, newStart: line, newCount: 1, rows: [
       { kind: "deletion", old: line, new: null, text: "old", ending: "lf" },
       { kind: "addition", old: null, new: line, text: "new", ending: "lf" },
     ] };
-  }) });
+  }));
   assert.ok(goodDetail(files[0], manyHunks(limits.hunks)));
   assert.equal(goodDetail(files[0], manyHunks(limits.hunks + 1)), false);
   const sparse = demo();
@@ -105,23 +109,23 @@ test("aggregate hunk count is bounded and duplicate or sparse arrays fail", () =
 
 test("manifest/detail correlation, missing fields, scope-independent request shape, and empty addition", () => {
   const file = files[1];
-  assert.ok(goodDetail(file, { kind: "text", hunks: [] }));
-  assert.equal(goodDetail(files[0], { kind: "text", hunks: [] }), false);
-  assert.equal(validDetail({...detailReply(file), fileId: "f1"}, "demo-a", 1, file, false), false);
-  assert.equal(validDetail({...detailReply(file), generation: 2}, "demo-a", 1, file, false), false);
+  assert.ok(goodDetail(file, text([])));
+  assert.equal(goodDetail(files[0], text([])), false);
+  assert.equal(validDetail({...detailReply(file), fileId: "f1"}, "demo-a", 1, file, false, 0), false);
+  assert.equal(validDetail({...detailReply(file), generation: 2}, "demo-a", 1, file, false, 0), false);
   assert.equal(goodDetail(files[6], { kind: "symlink", old: "zz", new: "aa" }), false);
   assert.equal(goodDetail(files[7], { kind: "gitlink", old: "deadbeef", new: "aa" }), false);
-  assert.ok(validRequest({v:4, id:1, op:"session:read", resource:null}));
-  assert.equal(validRequest({v:4,id:1,op:"session:read"}), false);
-  assert.equal(validRequest({v:3,id:1,op:"session:read",resource:null}), false);
-  const manifest = {v:4,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0};
+  assert.ok(validRequest({v:5, id:1, op:"session:read", resource:null}));
+  assert.equal(validRequest({v:5,id:1,op:"session:read"}), false);
+  assert.equal(validRequest({v:4,id:1,op:"session:read",resource:null}), false);
+  const manifest = {v:5,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0};
   assert.ok(validRequest(manifest));
   assert.ok(validRequest({...manifest, after: 1999}));
   for (const after of [-1, 1.5, 2000, "0", undefined]) assert.equal(validRequest({...manifest, after}), false, `after ${after}`);
-  for (const fileId of ["f65", "f2000"]) assert.ok(validRequest({v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId,open:false}));
-  assert.equal(validRequest({v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f2001",open:false}), false);
-  assert.ok(validRequest({v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false}));
-  assert.equal(validRequest({v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f01",open:false}), false);
+  for (const fileId of ["f65", "f2000"]) assert.ok(validRequest({v:5,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId,open:false,after:0}));
+  assert.equal(validRequest({v:5,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f2001",open:false,after:0}), false);
+  assert.ok(validRequest({v:5,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false,after:0}));
+  assert.equal(validRequest({v:5,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f01",open:false,after:0}), false);
 });
 
 
@@ -165,13 +169,13 @@ test("a closed file is described until it is opened, and no other file is", () =
     assert.equal(accepts("lockfile", small, bad), false, JSON.stringify(bad));
   }
   const file = closedFile("lockfile"), detail = closedDetail("lockfile", small, small);
-  const { detail: text } = files[0];
+  const { detail: loaded } = files[0];
   assert.equal(goodDetail(file, detail, true), false, "closed reply to an open");
   assert.equal(goodDetail(closedFile("large"), closedDetail("deferred", small, small)), false, "other reason");
   assert.equal(goodDetail(closedFile(null), detail), false, "closed reply for another file");
-  assert.equal(goodDetail(file, text), false, "content without an open");
-  assert.ok(goodDetail(file, text, true));
-  assert.equal(goodDetail(closedFile(null), text, true), false, "open for another file");
+  assert.equal(goodDetail(file, loaded), false, "content without an open");
+  assert.ok(goodDetail(file, loaded, true));
+  assert.equal(goodDetail(closedFile(null), loaded, true), false, "open for another file");
   assert.equal(goodDetail(file, { kind: "metadata" }, true), false, "an opened file is never only metadata");
   const added = { ...files[1], closed: "large" };
   assert.ok(goodDetail(added, closedDetail("large", null, large)));
@@ -194,17 +198,24 @@ test("binary sides and unavailable reasons are exact", () => {
 });
 
 test("a detail request always says whether to open", () => {
-  const request = { v: 4, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1" };
+  const request = { v: 5, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", after: 0 };
   for (const open of [true, false]) assert.ok(validRequest({ ...request, open }));
   for (const open of [undefined, null, 1, "true"]) assert.equal(validRequest({ ...request, open }), false);
   assert.equal(validRequest(request), false);
 });
 
+test("a detail request always has a row position", () => {
+  const { after: _, ...request } = { v: 5, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", open: false, after: 0 };
+  for (const after of [0, 1, limits.detailRows - 1]) assert.ok(validRequest({ ...request, after }), `after ${after}`);
+  for (const after of [-1, 1.5, limits.detailRows, "0", null, undefined]) assert.equal(validRequest({ ...request, after }), false, `after ${after}`);
+  assert.equal(validRequest(request), false);
+});
+
 test("full validated RPC envelope at exact 256 KiB boundary", () => {
   const file = files[1];
-  const request = {v:4,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:file.id,open:false};
+  const request = {v:5,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:file.id,open:false,after:0};
   const rows = Array.from({length:64}, (_,index) => ({kind:"addition",old:null,new:index+1,text:"a".repeat(3900),ending:"lf"}));
-  const reply = {v:4,id:2,result:detailReply(file,{kind:"text",hunks:[{oldStart:0,oldCount:0,newStart:1,newCount:64,rows}]})};
+  const reply = {v:5,id:2,result:detailReply(file,text([{oldStart:0,oldCount:0,newStart:1,newCount:64,rows}]))};
   let remaining = limits.responseBytes - Buffer.byteLength(JSON.stringify(reply));
   for (const row of rows) {
     const append = Math.min(remaining, 4095 - row.text.length);
@@ -331,6 +342,150 @@ test("path limits: 8,192 per field and 2 MiB across the assembled list", () => {
   assert.equal(fill(129, page(128, 1, 129, { files: [added(129, "z")] })), false);
 });
 
+// US-029: a modified file and its rows. Old lines 1-3 are context, 4-6 are
+// deleted, new 4-6 are added, 7-9 are context, and line 20 changes.
+const line = (kind, old, next, ending = "lf") => ({ kind, old, new: next, text: `line ${old ?? next}`, ending });
+const longRows = () => [
+  ...[1, 2, 3].map(n => line("context", n, n)), ...[4, 5, 6].map(n => line("addition", null, n)), ...[4, 5, 6].map(n => line("deletion", n, null)),
+  ...[7, 8, 9].map(n => line("context", n, n)), "gap", ...[17, 18, 19].map(n => line("context", n, n)), line("addition", null, 20), line("deletion", 20, null), line("context", 21, 21, "none"),
+];
+// Cut the rows into pages of the given sizes, as the backend does.
+function cut(...sizes) {
+  const rows = longRows();
+  const total = rows.length - 1;
+  let after = 0, old = 0, next = 0;
+  return sizes.map(size => {
+    const page = { kind: "text", total, after, hunks: [] };
+    let fresh = after === 0;
+    for (let count = 0; count < size; count++) {
+      if (rows[0] === "gap") { rows.shift(); old += 7; next += 7; fresh = true; }
+      const row = rows.shift();
+      if (count === 0 || fresh) page.hunks.push({ oldStart: old, oldCount: 0, newStart: next, newCount: 0, continues: !fresh, rows: [] });
+      fresh = false;
+      const hunk = page.hunks.at(-1);
+      if (row.old !== null) { old++; if (!hunk.oldCount++) hunk.oldStart = old; }
+      if (row.new !== null) { next++; if (!hunk.newCount++) hunk.newStart = next; }
+      hunk.rows.push(row);
+    }
+    after += size;
+    return page;
+  });
+}
+const follow = (...pages) => {
+  const assembly = createDetailAssembly();
+  return pages.map(page => validDetail(detailReply(files[0], page), "demo-a", 1, files[0], false, page.after) && assembly.add(page));
+};
+
+test("pages that end at every position are accepted and join to the whole diff", () => {
+  const [whole] = cut(18);
+  assert.equal(whole.hunks.length, 2);
+  const expected = whole.hunks.map(({ continues, ...hunk }) => hunk);
+  for (let first = 1; first < 18; first++) {
+    for (let second = 1; first + second <= 18; second++) {
+      const pages = cut(first, second, ...(first + second < 18 ? [18 - first - second] : []));
+      assert.ok(follow(...pages).every(Boolean), `${first} ${second}`);
+      const joined = pages.reduce(joinPage, undefined);
+      assert.deepEqual(joined.hunks.map(({ pieces, ...ranges }) => ({ ...ranges, rows: pieces.flat() })), expected, `${first} ${second}`);
+      assert.deepEqual([joined.received, joined.total], [18, 18]);
+    }
+  }
+});
+
+test("the assembly gives the next position until the diff is complete", () => {
+  const pages = cut(5, 13);
+  const assembly = createDetailAssembly();
+  assert.equal(assembly.next(), undefined);
+  assert.ok(assembly.add(pages[0]));
+  assert.equal(assembly.next(), 5);
+  assert.ok(assembly.add(pages[1]));
+  assert.equal(assembly.next(), undefined);
+  assert.equal(assembly.add(pages[1]), false, "a page after the last one");
+  const empty = createDetailAssembly();
+  assert.ok(empty.add(text([])));
+  assert.equal(empty.next(), undefined);
+  assert.equal(empty.add(text([])), false);
+});
+
+test("one page of a diff is exact and echoes its position", () => {
+  const good = (page, after = page.after) => validDetail(detailReply(files[0], page), "demo-a", 1, files[0], false, after);
+  const [first, second] = cut(5, 13);
+  assert.ok(good(first)); assert.ok(good(second));
+  for (const [name, change, base = second] of [
+    ["another position", page => { page.after = 4; }],
+    ["more rows than the total", page => { page.total = 17; }],
+    ["total above the limit", page => { page.total = limits.detailRows + 1; }],
+    ["fractional total", page => { page.total = 18.5; }],
+    ["missing total", page => { delete page.total; }],
+    ["extra field", page => { page.extra = 1; }],
+    ["no rows", page => { page.hunks = []; }],
+    ["continues is not a boolean", page => { page.hunks[0].continues = 1; }],
+    ["missing continues", page => { delete page.hunks[0].continues; }],
+    ["a later hunk of a page continues", page => { page.hunks[1].continues = true; }],
+    ["line above the limit", page => { page.hunks.splice(1); page.hunks[0].oldStart = limits.line; }],
+  ]) {
+    const page = structuredClone(base);
+    change(page);
+    assert.equal(good(page, 5), false, name);
+  }
+  // Only text has later pages, but any page can be unavailable.
+  const closed = closedFile("large");
+  assert.ok(validDetail(detailReply(closed, { kind: "unavailable", reason: "changed" }), "demo-a", 1, closed, true, 5));
+  assert.ok(good({ kind: "unavailable", reason: "limit" }, 5));
+  assert.equal(good({ kind: "metadata" }, 5), false);
+  assert.equal(validDetail(detailReply(closed, closedDetail("large", content(600000), content(1))), "demo-a", 1, closed, false, 5), false);
+  const binary = files.find(entry => entry.detail.kind === "binary");
+  assert.equal(validDetail(detailReply(binary), "demo-a", 1, binary, false, 5), false);
+  assert.equal(validDetail(detailReply(files[1], { ...text([]), after: 5 }), "demo-a", 1, files[1], false, 5), false, "empty page");
+});
+
+// SR-17, SR-31, T-11: each case breaks one rule, and both sides use this check.
+test("malformed sequences of pages are rejected", () => {
+  const shift = (hunk, by) => { hunk.oldStart += by; hunk.newStart += by; for (const row of hunk.rows) { if (row.old !== null) row.old += by; if (row.new !== null) row.new += by; } };
+  const last = (page, side) => page.hunks.at(-1).rows.findLast(row => row[side] !== null);
+  for (const [name, sizes, change] of [
+    ["gap", [5, 13], ([, second]) => { second.after = 6; second.total = 19; }],
+    ["overlap", [5, 13], ([, second]) => { second.after = 4; }],
+    ["repeated page", [5, 13], pages => { pages[1] = structuredClone(pages[0]); }],
+    ["changed total", [5, 6, 7], pages => { pages[1].total = 19; }],
+    ["a piece that does not say that it continues", [5, 13], ([, second]) => { second.hunks[0].continues = false; }],
+    ["a new hunk that says that it continues", [12, 6], ([, second]) => { second.hunks[0].continues = true; }],
+    ["a first page that continues", [5, 13], ([first]) => { first.hunks[0].continues = true; }],
+    ["lines skipped inside a hunk", [5, 13], ([, second]) => { second.hunks.splice(1); second.total = 18; shift(second.hunks[0], 1); }],
+    ["lines repeated inside a hunk", [5, 13], ([, second]) => { second.hunks.splice(1); shift(second.hunks[0], -1); }],
+    ["lines skipped on one side only", [12, 6], ([, second]) => { const [hunk] = second.hunks; hunk.oldStart++; for (const row of hunk.rows) if (row.old !== null) row.old++; }],
+    ["lines repeated by a new hunk", [12, 6], ([, second]) => { shift(second.hunks[0], -8); }],
+    ["a new hunk without a gap", [12, 6], ([, second]) => { shift(second.hunks[0], -7); }],
+    ["rows after the end of the old side", [8, 10], ([first]) => { last(first, "old").ending = "none"; }],
+    ["rows after the end of the new side", [8, 10], ([first]) => { last(first, "new").ending = "none"; }],
+    ["a hunk after the end of the old side", [9, 9], ([first, second]) => { last(first, "old").ending = "none"; second.hunks.shift(); second.after = 9; }],
+    ["a complete hunk without a change, before a new page", [3, 15], ([first, second]) => { second.hunks.shift(); second.total = first.total = 9; }],
+    ["a complete hunk without a change, within a page", [3, 15], ([, second]) => { const [hunk] = second.hunks; hunk.rows.splice(0, 6); shift(hunk, -3); Object.assign(hunk, { oldStart: 4, oldCount: 3, newStart: 4, newCount: 3 }); }],
+    ["a complete hunk without a change, at the end", [14, 4], pages => { const [, second] = pages; second.hunks[0].rows = [line("context", 19, 19)]; Object.assign(second.hunks[0], { oldCount: 1, newCount: 1 }); pages[0].total = second.total = 15; }],
+  ]) {
+    const pages = cut(...sizes);
+    assert.ok(follow(...structuredClone(pages)).every(Boolean), `${name}: before`);
+    change(pages);
+    const results = follow(...pages);
+    assert.ok(results.includes(false), name);
+    // The page itself is valid. Only the sequence is wrong.
+    for (const page of pages) assert.ok(validDetail(detailReply(files[0], page), "demo-a", 1, files[0], false, page.after), `${name}: page alone`);
+  }
+});
+
+test("the sequence rules also hold between hunks of one page", () => {
+  for (const [name, change] of [
+    ["one side skips lines", ([, second]) => { second.oldStart++; for (const row of second.rows) if (row.old !== null) row.old++; }],
+    ["a hunk without a change", ([, second]) => { second.rows.splice(3); second.oldCount = second.newCount = 3; }],
+    ["a hunk after a final line", ([first]) => { first.rows.at(-1).ending = "none"; }],
+  ]) {
+    const [page] = cut(18);
+    assert.ok(goodDetail(files[0], page));
+    change(page.hunks);
+    page.total = page.hunks.reduce((sum, hunk) => sum + hunk.rows.length, 0);
+    assert.equal(goodDetail(files[0], page), false, name);
+  }
+});
+
 // docs/API.md is the contract. The backend runs the same examples in demo_rpc.rs.
 test("API document: the examples are valid and the limits are the real ones", async () => {
   const document = await readFile(new URL("../docs/API.md", import.meta.url), "utf8");
@@ -349,6 +504,6 @@ test("API document: the examples are valid and the limits are the real ones", as
       checked++;
     }
   }
-  assert.equal(checked, 10);
-  assert.equal(blocks.length, 21);
+  assert.equal(checked, 11);
+  assert.equal(blocks.length, 23);
 });

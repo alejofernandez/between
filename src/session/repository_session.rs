@@ -42,6 +42,8 @@ pub enum RepositoryRequest<'a> {
         file_id: &'a str,
         /// Load the content of a closed file. Denied for any other file.
         open: bool,
+        /// Number of rows the caller already received.
+        after: u64,
     },
     Refresh {
         comparison_id: &'a str,
@@ -313,11 +315,13 @@ impl RepositorySessionManager {
                 generation,
                 request_id,
                 file_id,
+                after,
                 ..
             } => {
                 wire::valid_generation(generation)
                     && wire::valid_request_id(request_id)
                     && wire::selection(file_id).is_some()
+                    && wire::valid_row(after)
             }
             _ => true,
         };
@@ -471,6 +475,7 @@ impl RepositorySessionManager {
                 request_id,
                 file_id,
                 open,
+                after,
                 ..
             } => {
                 let snapshot = owner.snapshot(generation)?;
@@ -484,6 +489,7 @@ impl RepositorySessionManager {
                     &manifest,
                     file_id,
                     open,
+                    after,
                     |change| Ok(owner.load(change, cancelled)?),
                     &mut budget,
                 )?;

@@ -10,6 +10,7 @@ const visual = process.argv.includes("--visual");
 const visualDirectory = new URL("../../test-results/us-017/", import.meta.url);
 const listDirectory = new URL("../../test-results/us-022/", import.meta.url);
 const closedDirectory = new URL("../../test-results/us-024/", import.meta.url);
+const longDirectory = new URL("../../test-results/us-029/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -198,11 +199,99 @@ async function closedFiles(page, launch, engine) {
   await shot("closed-large");
   await load.click();
   await frame.locator(".hunk").waitFor();
-  check(await frame.locator(".diff-row.addition").count() === 1, "loaded large diff");
+  check(await frame.locator(".diff-row.addition").count() === 2045, "loaded large diff");
   await selectFile(frame, "data/archive.csv");
   check((await frame.locator("#closed-file").textContent()).includes("above the 4 MiB limit") && await load.count() === 0, "too large to load");
   await shot("closed-above-limit");
   check(details.join(",") === "false,false,true,false,false,true,false", "only a load opens a file");
+}
+
+// A diff with two pages in the real demo: 2,048 rows, then 12 that start inside
+// the same hunk. Rows, focus and scroll position stay while the second page loads.
+async function longDiff(page, launch, engine) {
+  const details = [];
+  let backend = async route => route.continue();
+  await page.route("**/api/rpc", async route => {
+    const call = route.request().postDataJSON();
+    if (call.op !== "diff:detail") return route.continue();
+    details.push(`${call.open}:${call.after}`);
+    return call.after > 0 ? backend(route, call) : route.continue();
+  });
+  const frame = await ready(page, launch);
+  const shot = name => visual && engine === "chromium" ? capture(page, name, longDirectory) : undefined;
+  const rows = frame.locator(".diff-row");
+  const more = frame.locator("#more");
+  const scroller = frame.locator(".file-detail");
+  const focused = () => frame.locator("body").evaluate(() => document.activeElement?.id);
+  // The scroll position, and where the last row of the first page is on screen.
+  const position = () => scroller.evaluate(node => [node.scrollTop, node.querySelectorAll(".diff-row")[2047].getBoundingClientRect().top].join());
+  const header = index => frame.locator(".hunk-header").nth(index).textContent();
+  const firstPage = async () => {
+    await frame.locator("#load").click();
+    await more.waitFor();
+    check(await rows.count() === 2048 && await frame.locator(".hunk").count() === 1, "first page shown at once");
+    check(await frame.locator("#rows-shown").textContent() === "Showing 2,048 of 2,060 rows", "missing rows stated");
+    check(await header(0) === "@@ -4999,3 +4999,2048 @@", "header for the rows loaded so far");
+    await more.scrollIntoViewIfNeeded();
+  };
+  const complete = async () => {
+    await rows.nth(2059).waitFor();
+    check(await rows.count() === 2060 && await frame.locator(".hunk").count() === 2, "pieces appear as one hunk");
+    check(await header(0) === "@@ -4999,6 +4999,2052 @@" && await header(1) === "@@ -13947,7 +15993,7 @@", "complete headers");
+    check(await more.count() === 0 && await frame.locator("#rows-shown").count() === 0, "nothing more to show");
+    const numbers = await frame.locator(".hunk").first().locator(".new-number").allTextContents();
+    check(numbers.every((number, index) => Number(number) === 4999 + index), "every line once and in order");
+  };
+
+  await selectFile(frame, "data/records.csv");
+  await firstPage();
+  await shot("long-partial");
+  const held = gate(() => true);
+  backend = async (route, call) => { await held.hold(call); await route.continue(); };
+  await more.focus();
+  const before = await position();
+  check(!before.startsWith("0,"), "diff scrolled");
+  await page.keyboard.press("Enter");
+  await within(held.waiting, 8000);
+  await frame.locator("#status").filter({ hasText: "Reading more rows" }).waitFor();
+  check(await rows.count() === 2048 && await more.getAttribute("aria-disabled") === "true", "rows stay while reading");
+  check(await focused() === "more" && await position() === before, "focus and scroll kept while reading");
+  await page.keyboard.press("Enter");
+  held.release();
+  await complete();
+  check(await focused() === "file-content" && await position() === before, "focus and scroll kept after reading");
+  await shot("long-complete");
+  check(details.join() === "false:0,false:0,true:0,true:2048", "one page for each request");
+
+  // With the mouse, after the file was closed by reading again.
+  backend = async route => route.continue();
+  await frame.locator("#read").click();
+  await firstPage();
+  const clicked = await position();
+  await more.click();
+  await complete();
+  check(await position() === clicked, "scroll kept after click");
+
+  // The working file changed between two pages.
+  const answer = (route, call, detail) => route.fulfill({ status: 200, contentType: "application/json",
+    body: JSON.stringify({ v: 5, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
+  backend = async (route, call) => answer(route, call, { kind: "unavailable", reason: "changed" });
+  await frame.locator("#read").click();
+  await firstPage();
+  await more.press("Enter");
+  await frame.locator(".notice h3").filter({ hasText: "Diff unavailable" }).waitFor();
+  check(await rows.count() === 0 && await more.count() === 0, "no rows of an unavailable diff");
+  check(await focused() === "file-content", "focus kept on the unavailable state");
+  await shot("long-unavailable");
+
+  // A page that does not follow ends the session in the host.
+  backend = async (route, call) => answer(route, call, { kind: "text", total: 2060, after: 2048, hunks: [{ oldStart: 5001, oldCount: 0, newStart: 7048, newCount: 1, continues: true,
+    rows: [{ kind: "addition", old: null, new: 7048, text: "skipped a line", ending: "lf" }] }] });
+  await frame.locator("#read").click();
+  await firstPage();
+  await more.press("Enter", { noWaitAfter: true });
+  await page.locator("#status").filter({ hasText: "Invalid backend response" }).waitFor();
+  check(await page.locator("iframe").count() === 0, "malformed page revokes the viewer");
 }
 
 // Generated RPC responses for lists the synthetic demo does not contain. The
@@ -226,12 +315,12 @@ async function generatedBackend(page, total, listed) {
       result = { id: "demo-a", text: "Generated comparison", generation: 1, listed, total, after: call.after,
         files: Array.from({ length: count }, (_, index) => generatedFile(call.after + index + 1)) };
     } else {
-      result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1,
+      result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", total: 1, after: 0, hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, continues: false,
         rows: [{ kind: "addition", old: null, new: 1, text: `generated line for ${call.fileId}`, ending: "lf" }] }] } };
     }
     await backend.hold?.(call);
     backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 4, id: call.id, result }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 5, id: call.id, result }) });
   });
   return backend;
 }
@@ -268,7 +357,7 @@ async function largeList(page, launch, engine) {
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   await child.waitForFunction(() => window.listShownAt);
   const listTime = await child.evaluate(() => window.listShownAt) - backend.sentAt[`diff:manifest:${2 * pageFiles}`];
-  check(backend.calls.map(call => call.after).filter(after => after !== undefined).join(",") === "0,700,1400", "pages requested in order");
+  check(backend.calls.filter(call => call.op === "diff:manifest").map(call => call.after).join(",") === "0,700,1400", "pages requested in order");
   check(await frame.locator(".file-button").count() === 2000, "all files listed");
   check(await frame.locator(".file-panel h2 span").textContent() === "2000", "file count");
 
@@ -384,7 +473,7 @@ async function main() {
         if (visual && name === "chromium") await capture(page, "binary-detail");
         check(diagnostics.length === 0, "no page errors or CSP diagnostics");
         check(operations.length === 4 + selections.length && operations.every(item => item.fromHost), "host-only requests");
-        check(operations.slice(3).every((item,i)=>item.call.op === "diff:detail" && item.call.open === false && item.call.resource === "demo-a" && item.call.generation === 1 && item.call.fileId === [initial,...selections][i]), "one generation-bound detail request per selection");
+        check(operations.slice(3).every((item,i)=>item.call.op === "diff:detail" && item.call.open === false && item.call.after === 0 && item.call.resource === "demo-a" && item.call.generation === 1 && item.call.fileId === [initial,...selections][i]), "one generation-bound detail request per selection");
         check(operations[0].path === "/api/session/redeem" &&
           operations.slice(1).every(item => item.path === "/api/rpc"), "operation order");
         console.log("  PASS " + stage);
@@ -405,7 +494,7 @@ async function main() {
       await demo.stop();
       demo = undefined;
 
-      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList], ["closed files", closedFiles]]) {
+      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList], ["closed files", closedFiles], ["long diff in pages", longDiff]]) {
         stage = title;
         demo = await startDemo();
         await context(browser, page => scenario(page, demo.launch, name));

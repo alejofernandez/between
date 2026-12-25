@@ -1,13 +1,15 @@
-// US-024 protocol v4. Keep independent of UI and transport.
+// US-029 protocol v5. Keep independent of UI and transport.
 export type ComparisonId = "demo-a" | "demo-b";
 export type Mode = "100644" | "100755" | "120000" | "160000";
 export type Change = "added" | "deleted" | "modified" | "renamed" | "mode-changed" | "type-changed";
 export type Row = { kind: "context" | "addition" | "deletion"; old: number | null; new: number | null; text: string; ending: "lf" | "crlf" | "none" };
-export type Hunk = { oldStart: number; oldCount: number; newStart: number; newCount: number; rows: Row[] };
+export type Hunk = { oldStart: number; oldCount: number; newStart: number; newCount: number; continues: boolean; rows: Row[] };
+// One page of a text diff. Each hunk describes only its rows on this page.
+export type TextPage = { kind: "text"; total: number; after: number; hunks: Hunk[] };
 export type ClosedReason = "lockfile" | "large" | "deferred";
 // The recorded size and object ID of one side.
 export type Content = { size: number; oid: string };
-export type Detail = { kind: "text"; hunks: Hunk[] } | { kind: "metadata" } |
+export type Detail = TextPage | { kind: "metadata" } |
   { kind: "binary"; old: Content | null; new: Content | null } |
   { kind: "closed"; reason: ClosedReason; old: Content | null; new: Content | null; openable: boolean } |
   { kind: "unavailable"; reason: "limit" | "changed" | "unreadable" } |
@@ -18,11 +20,11 @@ export type ListPage = Comparison & { after: number };
 export type Progress = { received: number; total: number };
 export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read")[] };
 export type DetailReply = { id: ComparisonId; generation: number; fileId: string; detail: Detail };
-export type Request = { v: 4; id: number; op: "session:read"; resource: null } |
-  { v: 4; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
-  { v: 4; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean };
+export type Request = { v: 5; id: number; op: "session:read"; resource: null } |
+  { v: 5; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
+  { v: 5; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number };
 
-export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 32768, field: 4096, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
+export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 131072, field: 4096, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
 const modes = ["100644", "100755", "120000", "160000"];
 const changes = ["added", "deleted", "modified", "renamed", "mode-changed", "type-changed"];
@@ -58,7 +60,6 @@ export function validSession(value: unknown): value is Session {
 }
 
 class Budget {
-  hunks = 0;
   rows = 0;
   textBytes = 0;
 
@@ -73,57 +74,54 @@ class Budget {
   }
 }
 
-function validateHunks(value: unknown, budget: Budget, oldAbsent: boolean, newAbsent: boolean): boolean {
-  if (!boundedArray(value, limits.hunks - budget.hunks)) return false;
-  if (value.length === 0) return oldAbsent || newAbsent;
-  budget.hunks += value.length;
-  let previousOldEnd = 0;
-  let previousNewEnd = 0;
+// One page of a text diff, and each hunk alone. Rules that span hunks and pages
+// are in createDetailAssembly.
+function validateText(detail: unknown, after: number, budget: Budget, oldAbsent: boolean, newAbsent: boolean): detail is TextPage {
+  if (!exact(detail, ["kind", "total", "after", "hunks"]) || detail.kind !== "text" ||
+      !integer(detail.total, 0, limits.detailRows) || detail.after !== after || !boundedArray(detail.hunks, limits.hunks)) return false;
+  // Only an empty file that was added or deleted has no rows.
+  if (detail.hunks.length === 0) return detail.total === 0 && after === 0 && (oldAbsent || newAbsent);
+  return detail.hunks.every((hunk, index) => validateHunk(hunk, budget, oldAbsent, newAbsent) && (index === 0 || !hunk.continues)) &&
+    after + budget.rows <= detail.total;
+}
+
+const linesBefore = (start: number, count: number) => start - (count > 0 ? 1 : 0);
+
+function validateHunk(hunk: unknown, budget: Budget, oldAbsent: boolean, newAbsent: boolean): hunk is Hunk {
+  if (!exact(hunk, ["oldStart", "oldCount", "newStart", "newCount", "continues", "rows"]) || typeof hunk.continues !== "boolean" ||
+      !integer(hunk.oldStart, 0, limits.line) || !integer(hunk.newStart, 0, limits.line) ||
+      !integer(hunk.oldCount, 0, limits.rows) || !integer(hunk.newCount, 0, limits.rows) ||
+      !boundedArray(hunk.rows, limits.rows - budget.rows) || hunk.rows.length === 0) return false;
+  if ((hunk.oldCount > 0 && hunk.oldStart === 0) || (hunk.newCount > 0 && hunk.newStart === 0) ||
+      (oldAbsent && (hunk.oldCount !== 0 || hunk.oldStart !== 0)) ||
+      (newAbsent && (hunk.newCount !== 0 || hunk.newStart !== 0))) return false;
+  const oldEnd = linesBefore(hunk.oldStart, hunk.oldCount) + hunk.oldCount;
+  const newEnd = linesBefore(hunk.newStart, hunk.newCount) + hunk.newCount;
+  if (oldEnd > limits.line || newEnd > limits.line) return false;
+  let old = oldEnd - hunk.oldCount;
+  let next = newEnd - hunk.newCount;
   let oldFinished = false;
   let newFinished = false;
-  for (const hunk of value) {
-    if (!exact(hunk, ["oldStart", "oldCount", "newStart", "newCount", "rows"]) ||
-        !integer(hunk.oldStart, 0, limits.line) || !integer(hunk.newStart, 0, limits.line) ||
-        !integer(hunk.oldCount, 0, limits.rows) || !integer(hunk.newCount, 0, limits.rows) ||
-        !boundedArray(hunk.rows, limits.rows - budget.rows) || hunk.rows.length === 0) return false;
-    if ((hunk.oldCount > 0 && hunk.oldStart === 0) || (hunk.newCount > 0 && hunk.newStart === 0) ||
-        (oldAbsent && (hunk.oldCount !== 0 || hunk.oldStart !== 0)) ||
-        (newAbsent && (hunk.newCount !== 0 || hunk.newStart !== 0))) return false;
-    const oldBefore = hunk.oldStart - (hunk.oldCount > 0 ? 1 : 0);
-    const newBefore = hunk.newStart - (hunk.newCount > 0 ? 1 : 0);
-    if (oldBefore < previousOldEnd || newBefore < previousNewEnd ||
-        oldBefore - previousOldEnd !== newBefore - previousNewEnd ||
-        oldBefore + hunk.oldCount > limits.line || newBefore + hunk.newCount > limits.line ||
-        (oldFinished && (oldBefore !== previousOldEnd || hunk.oldCount > 0)) ||
-        (newFinished && (newBefore !== previousNewEnd || hunk.newCount > 0))) return false;
-    let old = oldBefore;
-    let next = newBefore;
-    let changed = false;
-    budget.rows += hunk.rows.length;
-    for (const row of hunk.rows) {
-      if (!exact(row, ["kind", "old", "new", "text", "ending"]) ||
-          !oneOf(row.kind, ["context", "addition", "deletion"]) ||
-          !oneOf(row.ending, ["lf", "crlf", "none"]) ||
-          !budget.text(row.text) || /[\n\0]/.test(row.text)) return false;
-      if (row.kind === "addition") {
-        if (row.old !== null) return false;
-      } else {
-        if (oldFinished || row.old !== ++old) return false;
-        oldFinished = row.ending === "none";
-      }
-      if (row.kind === "deletion") {
-        if (row.new !== null) return false;
-      } else {
-        if (newFinished || row.new !== ++next) return false;
-        newFinished = row.ending === "none";
-      }
-      changed ||= row.kind !== "context";
+  budget.rows += hunk.rows.length;
+  for (const row of hunk.rows) {
+    if (!exact(row, ["kind", "old", "new", "text", "ending"]) ||
+        !oneOf(row.kind, ["context", "addition", "deletion"]) ||
+        !oneOf(row.ending, ["lf", "crlf", "none"]) ||
+        !budget.text(row.text) || /[\n\0]/.test(row.text)) return false;
+    if (row.kind === "addition") {
+      if (row.old !== null) return false;
+    } else {
+      if (oldFinished || row.old !== ++old) return false;
+      oldFinished = row.ending === "none";
     }
-    if (!changed || old - oldBefore !== hunk.oldCount || next - newBefore !== hunk.newCount) return false;
-    previousOldEnd = old;
-    previousNewEnd = next;
+    if (row.kind === "deletion") {
+      if (row.new !== null) return false;
+    } else {
+      if (newFinished || row.new !== ++next) return false;
+      newFinished = row.ending === "none";
+    }
   }
-  return true;
+  return old === oldEnd && next === newEnd;
 }
 
 function validateFile(value: unknown, budget: Budget): value is FileChange {
@@ -167,7 +165,7 @@ function validateClosed(detail: unknown, file: FileChange, budget: Budget): bool
 }
 
 // A closed file is only described until it is opened, and no other file is opened.
-function validateDetail(detail: unknown, file: FileChange, open: boolean, budget: Budget): detail is Detail {
+function validateDetail(detail: unknown, file: FileChange, open: boolean, after: number, budget: Budget): detail is Detail {
   if (open && file.closed === null) return false;
   const { oldPath, newPath, oldMode, newMode, change } = file;
   const oldAbsent = oldPath === null;
@@ -176,6 +174,8 @@ function validateDetail(detail: unknown, file: FileChange, open: boolean, budget
     // Only opening a file reads the repository.
     return detail.reason === "limit" || (open && oneOf(detail.reason, ["changed", "unreadable"]));
   }
+  // Only text has a later page.
+  if (after !== 0 && (detail as { kind?: unknown } | null)?.kind !== "text") return false;
   if (file.closed !== null && !open) return validateClosed(detail, file, budget);
   const kind = family(oldMode ?? newMode);
   if (change === "type-changed" || change === "mode-changed") return exact(detail, ["kind"]) && detail.kind === "metadata";
@@ -185,7 +185,7 @@ function validateDetail(detail: unknown, file: FileChange, open: boolean, budget
       return detail.kind === "binary" && validateContent(detail.old, oldAbsent, limits.openBytes, budget) &&
         validateContent(detail.new, newAbsent, limits.openBytes, budget);
     }
-    return exact(detail, ["kind", "hunks"]) && detail.kind === "text" && validateHunks(detail.hunks, budget, oldAbsent, newAbsent);
+    return validateText(detail, after, budget, oldAbsent, newAbsent);
   }
   if (!exact(detail, ["kind", "old", "new"])) return false;
   if (kind === "120000") {
@@ -253,6 +253,70 @@ export function createListAssembly() {
   };
 }
 
+// Checks that validated pages of one diff follow each other. The host and the
+// viewer each keep their own instance. It holds positions, never rows.
+export function createDetailAssembly() {
+  let total: number | undefined;
+  let received = 0;
+  // The last line received of each side, and whether the file ends there.
+  let old = 0;
+  let next = 0;
+  let oldFinished = false;
+  let newFinished = false;
+  // Whether the last hunk has a change so far. A page can end before it.
+  let changed = true;
+  return {
+    /** The position to request next, while a started diff is incomplete. */
+    next: (): number | undefined => total !== undefined && received < total ? received : undefined,
+    add(page: TextPage): boolean {
+      if (received === total || page.after !== received || (total !== undefined && page.total !== total)) return false;
+      total = page.total;
+      for (const { oldStart, oldCount, newStart, newCount, continues, rows } of page.hunks) {
+        const oldBefore = linesBefore(oldStart, oldCount);
+        const newBefore = linesBefore(newStart, newCount);
+        // Unchanged lines that no row shows. Separate hunks have at least one
+        // between them, and the pieces of one hunk have none.
+        const skipped = oldBefore - old;
+        if (skipped < 0 || newBefore - next !== skipped || continues !== (received > 0 && skipped === 0) ||
+            (oldFinished && skipped + oldCount > 0) || (newFinished && skipped + newCount > 0) ||
+            (!continues && !changed)) return false;
+        changed = (continues && changed) || rows.some(row => row.kind !== "context");
+        oldFinished ||= rows.some(row => row.kind !== "addition" && row.ending === "none");
+        newFinished ||= rows.some(row => row.kind !== "deletion" && row.ending === "none");
+        old = oldBefore + oldCount;
+        next = newBefore + newCount;
+        received += rows.length;
+      }
+      return received < total || (received === total && changed);
+    },
+  };
+}
+
+// The rows loaded so far. The pieces of one hunk appear as one hunk, and each
+// piece keeps its array, so that rows already shown need no new rendering.
+export type JoinedHunk = Omit<Hunk, "continues" | "rows"> & { pieces: Row[][] };
+export type JoinedText = { kind: "text"; total: number; received: number; hunks: JoinedHunk[] };
+
+// A detail as the viewer keeps it, with the joined pages of a text diff.
+export type ShownDetail = Omit<DetailReply, "id" | "detail"> & { detail: JoinedText | Exclude<Detail, TextPage> };
+
+export function joinPage(earlier: JoinedText | undefined, page: TextPage): JoinedText {
+  const hunks = earlier ? [...earlier.hunks] : [];
+  let received = page.after;
+  for (const { continues, rows, ...ranges } of page.hunks) {
+    received += rows.length;
+    const last = continues ? hunks.pop() : undefined;
+    hunks.push(last ? {
+      oldStart: last.oldCount > 0 ? last.oldStart : ranges.oldStart,
+      oldCount: last.oldCount + ranges.oldCount,
+      newStart: last.newCount > 0 ? last.newStart : ranges.newStart,
+      newCount: last.newCount + ranges.newCount,
+      pieces: [...last.pieces, rows],
+    } : { ...ranges, pieces: [rows] });
+  }
+  return { kind: "text", total: page.total, received, hunks };
+}
+
 // Raw path/link bytes are printable ASCII or explicit escaped bytes. Literal
 // backslashes are doubled, so the byte representation is unambiguous.
 export function displayBytes(hex: string): string {
@@ -277,27 +341,27 @@ function validFileId(value: unknown): value is string {
 export function validRequest(value: unknown): value is Request {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as Record<string, unknown>;
-  if (request.v !== 4 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.v !== 5 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
   const keys = ["v", "id", "op", "resource", "generation"];
-  if (request.op === "diff:detail") keys.push("fileId", "open");
+  if (request.op === "diff:detail") keys.push("fileId", "open", "after");
   else if (request.op === "diff:manifest") keys.push("after");
   else return false;
   return exact(request, keys) && validComparisonId(request.resource) && integer(request.generation, 1, limits.generation) &&
     (request.op !== "diff:manifest" || integer(request.after, 0, limits.files - 1)) &&
-    (request.op !== "diff:detail" || (validFileId(request.fileId) && typeof request.open === "boolean"));
+    (request.op !== "diff:detail" || (validFileId(request.fileId) && typeof request.open === "boolean" && integer(request.after, 0, limits.detailRows - 1)));
 }
 
-export function validDetail(value: unknown, expected: ComparisonId, generation: number, file: FileChange, open: boolean): value is DetailReply {
+export function validDetail(value: unknown, expected: ComparisonId, generation: number, file: FileChange, open: boolean, after: number): value is DetailReply {
   return exact(value, ["id", "generation", "fileId", "detail"]) && value.id === expected && value.generation === generation &&
-    value.fileId === file.id && validateDetail(value.detail, file, open, new Budget()) &&
+    value.fileId === file.id && validateDetail(value.detail, file, open, after, new Budget()) &&
     encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }
 
-export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 4, id: number, result: unknown} {
-  if (!exact(value, ["v", "id", "result"]) || value.v !== 4 || value.id !== request.id) return false;
+export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 5, id: number, result: unknown} {
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 5 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
-    file !== undefined && file.id === request.fileId && validDetail(value.result, request.resource, request.generation, file, request.open);
+    file !== undefined && file.id === request.fileId && validDetail(value.result, request.resource, request.generation, file, request.open, request.after);
   return valid && encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }

@@ -1,7 +1,7 @@
 //! Bounded wire conversion of a computed manifest or a single selected detail.
 use crate::diff::{
-    ClosedReason, DiffError, DiffManifest, FileChange, FileChangeKind, FileDetail, Hunk, LineKind,
-    MAX_LISTED_FILES as MAX_FILES,
+    ClosedReason, DiffError, DiffLine, DiffManifest, FileChange, FileChangeKind, FileDetail, Hunk,
+    LineKind, LineRange, MAX_LISTED_FILES as MAX_FILES, MAX_ROWS as MAX_DETAIL_ROWS,
 };
 use crate::repository::{CapturedEntry, CapturedEntryKind};
 use serde::Serialize;
@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 4;
+pub(super) const VERSION: u32 = 5;
 /// The largest integer that the viewer can represent exactly.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_REQUEST_ID: u64 = MAX_SAFE_INTEGER;
@@ -27,6 +27,11 @@ pub(super) fn valid_generation(generation: u64) -> bool {
 /// A list position: the number of files the caller already received.
 pub(super) fn valid_position(after: u64) -> bool {
     after < MAX_FILES as u64
+}
+
+/// A diff position: the number of rows the caller already received.
+pub(super) fn valid_row(after: u64) -> bool {
+    after < MAX_DETAIL_ROWS as u64
 }
 
 pub(super) fn selection(id: &str) -> Option<usize> {
@@ -49,11 +54,11 @@ pub(super) fn selection(id: &str) -> Option<usize> {
 const MAX_PATH_TOTAL: usize = 2 * 1024 * 1024;
 /// Hexadecimal bytes of one path: the repository reader accepts 4096 raw bytes.
 const MAX_PATH_FIELD: usize = 8192;
+/// Hunks and rows in one page.
 const MAX_HUNKS: usize = 128;
 const MAX_ROWS: usize = 2048;
 const MAX_FIELD: usize = 4096;
 const MAX_RESPONSE: usize = 256 * 1024;
-const MAX_LINE: usize = 32768;
 /// The host and the connection both give up after five seconds, so a limit
 /// reached here can still be reported.
 const DEADLINE: Duration = Duration::from_millis(4500);
@@ -88,7 +93,6 @@ impl From<DiffError> for ConversionError {
 pub(super) struct Budget<'a> {
     cancelled: &'a AtomicBool,
     deadline: Instant,
-    text: usize,
 }
 
 impl<'a> Budget<'a> {
@@ -96,7 +100,6 @@ impl<'a> Budget<'a> {
         Self {
             cancelled,
             deadline: Instant::now() + DEADLINE,
-            text: MAX_RESPONSE,
         }
     }
     fn check(&self) -> Result<(), ConversionError> {
@@ -108,16 +111,16 @@ impl<'a> Budget<'a> {
         }
         Ok(())
     }
-    fn charge(&mut self, len: usize) -> Result<(), ConversionError> {
+    /// A page is bounded by its exact encoded size, so only one field is
+    /// checked here.
+    fn field(&self, len: usize) -> Result<(), ConversionError> {
         self.check()?;
         if len > MAX_FIELD {
             return Err(ConversionError::Limit);
         }
-        self.text = self.text.checked_sub(len).ok_or(ConversionError::Limit)?;
         Ok(())
     }
-    /// Paths have their own field limit. A page is bounded by its exact encoded
-    /// size, so they do not draw on the aggregate text budget.
+    /// Paths have their own field limit.
     fn path(&self, bytes: &[u8]) -> Result<String, ConversionError> {
         self.check()?;
         if bytes.len() > MAX_PATH_FIELD / 2 {
@@ -125,9 +128,9 @@ impl<'a> Budget<'a> {
         }
         Ok(super::encode_hex(bytes))
     }
-    fn hex(&mut self, bytes: &[u8]) -> Result<String, ConversionError> {
+    fn hex(&self, bytes: &[u8]) -> Result<String, ConversionError> {
         let len = bytes.len().checked_mul(2).ok_or(ConversionError::Limit)?;
-        self.charge(len)?;
+        self.field(len)?;
         Ok(super::encode_hex(bytes))
     }
 }
@@ -205,6 +208,8 @@ fn listable(changes: &[FileChange<'_>]) -> bool {
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Detail<'a> {
     Text {
+        total: usize,
+        after: usize,
         hunks: Vec<WireHunk<'a>>,
     },
     Binary {
@@ -256,6 +261,7 @@ fn contents(change: &FileChange<'_>) -> Result<[Option<Content>; 2], ConversionE
     ])
 }
 
+/// The part of one hunk that a page holds. Its ranges cover only these rows.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WireHunk<'a> {
@@ -263,7 +269,22 @@ struct WireHunk<'a> {
     old_count: usize,
     new_start: usize,
     new_count: usize,
+    /// Whether earlier rows of this hunk were on the previous page.
+    continues: bool,
     rows: Vec<WireRow<'a>>,
+}
+
+impl WireHunk<'_> {
+    fn new(old: LineRange, new: LineRange, continues: bool) -> Self {
+        Self {
+            old_start: old.start,
+            old_count: old.count,
+            new_start: new.start,
+            new_count: new.count,
+            continues,
+            rows: Vec::new(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -275,65 +296,102 @@ struct WireRow<'a> {
     ending: &'static str,
 }
 
-fn text_hunks<'a>(
-    hunks: Vec<Hunk<'a>>,
-    budget: &mut Budget<'_>,
-) -> Result<Vec<WireHunk<'a>>, ConversionError> {
-    if hunks.len() > MAX_HUNKS {
-        return Err(ConversionError::Limit);
+fn without_ending(line: &[u8]) -> (&[u8], &'static str) {
+    if let Some(bytes) = line.strip_suffix(b"\r\n") {
+        (bytes, "crlf")
+    } else if let Some(bytes) = line.strip_suffix(b"\n") {
+        (bytes, "lf")
+    } else {
+        (line, "none")
     }
-    let mut remaining = MAX_ROWS;
-    let mut result = Vec::with_capacity(hunks.len());
-    for hunk in hunks {
-        budget.check()?;
-        remaining = remaining
-            .checked_sub(hunk.lines.len())
-            .ok_or(ConversionError::Limit)?;
-        if hunk.old.start > MAX_LINE || hunk.new.start > MAX_LINE {
-            return Err(ConversionError::Limit);
-        }
-        let mut rows = Vec::with_capacity(hunk.lines.len());
-        for line in hunk.lines {
-            let (bytes, ending) = if let Some(bytes) = line.bytes.strip_suffix(b"\r\n") {
-                (bytes, "crlf")
-            } else if let Some(bytes) = line.bytes.strip_suffix(b"\n") {
-                (bytes, "lf")
-            } else {
-                (line.bytes, "none")
-            };
-            budget.charge(bytes.len())?;
-            if line.old_line.is_some_and(|n| n > MAX_LINE)
-                || line.new_line.is_some_and(|n| n > MAX_LINE)
-            {
-                return Err(ConversionError::Limit);
-            }
-            rows.push(WireRow {
-                kind: match line.kind {
-                    LineKind::Addition => "addition",
-                    LineKind::Deletion => "deletion",
-                    LineKind::Context => "context",
-                },
-                old: line.old_line,
-                new: line.new_line,
-                text: std::str::from_utf8(bytes).map_err(|_| ConversionError::Invalid)?,
-                ending,
-            });
-        }
-        result.push(WireHunk {
-            old_start: hunk.old.start,
-            old_count: hunk.old.count,
-            new_start: hunk.new.start,
-            new_count: hunk.new.count,
-            rows,
-        });
-    }
-    Ok(result)
 }
 
+fn wire_row<'a>(line: &DiffLine<'a>) -> Result<WireRow<'a>, ConversionError> {
+    let (bytes, ending) = without_ending(line.bytes);
+    Ok(WireRow {
+        kind: match line.kind {
+            LineKind::Addition => "addition",
+            LineKind::Deletion => "deletion",
+            LineKind::Context => "context",
+        },
+        old: line.old_line,
+        new: line.new_line,
+        text: std::str::from_utf8(bytes).map_err(|_| ConversionError::Invalid)?,
+        ending,
+    })
+}
+
+fn encoded_len(value: &impl Serialize) -> Result<usize, ConversionError> {
+    let bytes = serde_json::to_vec(value).map_err(|_| ConversionError::Invalid)?;
+    Ok(bytes.len())
+}
+
+/// The consecutive rows after `after`, as many as fit in `max_rows` and in
+/// `room` encoded bytes. Each row is encoded once to measure it.
+fn text_page<'a>(
+    hunks: &[Hunk<'a>],
+    after: usize,
+    max_rows: usize,
+    mut room: usize,
+    budget: &Budget<'_>,
+) -> Result<Vec<WireHunk<'a>>, ConversionError> {
+    let mut page: Vec<WireHunk<'a>> = Vec::new();
+    let mut skipped = after;
+    let mut free_rows = max_rows;
+    for hunk in hunks {
+        if skipped >= hunk.lines.len() {
+            skipped -= hunk.lines.len();
+            continue;
+        }
+        if page.len() == MAX_HUNKS {
+            break;
+        }
+        budget.check()?;
+        let (earlier, lines) = hunk.lines.split_at(skipped);
+        let old = hunk.old.lines_before() + earlier.iter().filter_map(|l| l.old_line).count();
+        let new = hunk.new.lines_before() + earlier.iter().filter_map(|l| l.new_line).count();
+        let (mut old_end, mut new_end) = (old, new);
+        let mut rows = Vec::new();
+        let mut rows_len = 0;
+        let mut piece = None;
+        for line in lines.iter().take(free_rows) {
+            let row = wire_row(line)?;
+            old_end += usize::from(row.old.is_some());
+            new_end += usize::from(row.new.is_some());
+            // The ranges grow with the rows, and so can their digits.
+            let ranges = WireHunk::new(
+                LineRange::from_offsets(old, old_end),
+                LineRange::from_offsets(new, new_end),
+                skipped > 0,
+            );
+            let added = usize::from(!rows.is_empty()) + encoded_len(&row)?;
+            let len = usize::from(!page.is_empty()) + encoded_len(&ranges)? + rows_len + added;
+            if len > room {
+                break;
+            }
+            rows_len += added;
+            rows.push(row);
+            piece = Some((ranges, len));
+        }
+        let Some((mut piece, len)) = piece else { break };
+        let complete = rows.len() == lines.len();
+        room -= len;
+        free_rows -= rows.len();
+        piece.rows = rows;
+        page.push(piece);
+        if !complete {
+            break;
+        }
+        skipped = 0;
+    }
+    Ok(page)
+}
+
+/// Every kind of detail except text, which has pages.
 fn detail<'a>(
     change: &FileChange<'_>,
-    value: FileDetail<'a>,
-    budget: &mut Budget<'_>,
+    value: FileDetail<'_>,
+    budget: &Budget<'_>,
 ) -> Result<Detail<'a>, ConversionError> {
     budget.check()?;
     Ok(match value {
@@ -350,9 +408,7 @@ fn detail<'a>(
             old: base.map(|id| id.to_string()),
             new: target.map(|id| id.to_string()),
         },
-        FileDetail::Text(hunks) => Detail::Text {
-            hunks: text_hunks(hunks, budget)?,
-        },
+        FileDetail::Text(_) => return Err(ConversionError::Invalid),
     })
 }
 
@@ -530,6 +586,8 @@ pub(super) struct DetailReply {
 /// Resolve a selection only within a comparison that can be listed. A closed
 /// file is described unless `open` is set, and only then may `load` read what
 /// the snapshot omitted. A selected file may independently exceed its budget.
+/// Only a text diff has rows after a position other than 0. Every page is
+/// computed again from the content.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn detail_reply(
     request_id: u64,
@@ -537,6 +595,7 @@ pub(super) fn detail_reply(
     value: &DiffManifest<'_>,
     file_id: &str,
     open: bool,
+    after: u64,
     load: impl FnOnce(&FileChange<'_>) -> Result<LoadedSides, ConversionError>,
     budget: &mut Budget<'_>,
 ) -> Result<DetailReply, ConversionError> {
@@ -552,20 +611,50 @@ pub(super) fn detail_reply(
         return Err(ConversionError::Invalid);
     }
 
-    let reply = |detail: Detail<'_>, budget: &Budget<'_>| {
+    let after = usize::try_from(after).map_err(|_| ConversionError::Selection)?;
+    let encode_detail = |id: u64, detail: Detail<'_>, budget: &Budget<'_>| {
         let result = DetailResult {
             id: comparison_id,
             generation: value.generation(),
             file_id,
             detail,
         };
-        encode(request_id, result, budget)
+        encode(id, result, budget)
     };
-    let compute = |change: &FileChange<'_>, budget: &mut Budget<'_>| {
-        let value = change.detail_by(budget.deadline, budget.cancelled)?;
-        reply(detail(change, value, budget)?, budget)
+    let compute = |change: &FileChange<'_>, budget: &Budget<'_>| {
+        let hunks = match change.detail_by(budget.deadline, budget.cancelled)? {
+            FileDetail::Text(hunks) => hunks,
+            _ if after != 0 => return Err(ConversionError::Selection),
+            other => return encode_detail(request_id, detail(change, other, budget)?, budget),
+        };
+        let total = hunks.iter().map(|hunk| hunk.lines.len()).sum();
+        if after != 0 && after >= total {
+            return Err(ConversionError::Selection);
+        }
+        // Check the whole diff, so that no page is shown of a diff that cannot
+        // be completed.
+        for hunk in &hunks {
+            budget.check()?;
+            if (hunk.lines.iter()).any(|line| without_ending(line.bytes).0.len() > MAX_FIELD) {
+                return Err(ConversionError::Limit);
+            }
+        }
+        let page = |hunks| Detail::Text {
+            total,
+            after,
+            hunks,
+        };
+        // Size the page with the longest correlation ID, as for the file list.
+        let empty = encode_detail(MAX_REQUEST_ID, page(Vec::new()), budget)?.len();
+        let hunks = text_page(&hunks, after, MAX_ROWS, MAX_RESPONSE - empty, budget)?;
+        if hunks.is_empty() && total > 0 {
+            return Err(ConversionError::Limit);
+        }
+        encode_detail(request_id, page(hunks), budget)
     };
     let encoded = match closed {
+        // A description has no rows.
+        Some(_) if !open && after != 0 => Err(ConversionError::Selection),
         None => compute(change, budget),
         Some(_) if open => load(change).and_then(|[base, target]| {
             compute(&change.with_content(base.as_ref(), target.as_ref()), budget)
@@ -577,7 +666,7 @@ pub(super) fn detail_reply(
                 new,
                 openable: change.openable(),
             };
-            reply(detail, budget)
+            encode_detail(request_id, detail, budget)
         }),
     };
     let reason = match encoded {
@@ -593,7 +682,8 @@ pub(super) fn detail_reply(
         Err(error) => return Err(error),
     };
     // No partial rows or metadata survive a failed or exhausted detail.
-    let bytes = reply(
+    let bytes = encode_detail(
+        request_id,
         Detail::Unavailable { reason },
         &Budget::new(budget.cancelled),
     )?;
@@ -604,9 +694,11 @@ pub(super) fn detail_reply(
 }
 
 #[cfg(test)]
+mod detail_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::{DiffLine, LineRange};
 
     #[test]
     fn bounded_writer_counts_full_envelope_and_escaping() {
@@ -645,7 +737,8 @@ mod tests {
             ("hunks", MAX_HUNKS),
             ("rows", MAX_ROWS),
             ("field", MAX_FIELD),
-            ("line", MAX_LINE),
+            ("line", crate::diff::MAX_LINES),
+            ("detailRows", MAX_DETAIL_ROWS),
             ("textBytes", MAX_RESPONSE),
             ("responseBytes", MAX_RESPONSE),
         ] {
@@ -699,7 +792,7 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let load = |_: &FileChange<'_>| panic!("not opened");
         let mut budget = Budget::new(&cancelled);
-        detail_reply(1, CMP, value, file, false, load, &mut budget)
+        detail_reply(1, CMP, value, file, false, 0, load, &mut budget)
     }
 
     fn decoded(bytes: &[u8]) -> serde_json::Value {
@@ -927,6 +1020,7 @@ mod tests {
                         manifest,
                         "f1",
                         false,
+                        0,
                         |_| panic!("not opened"),
                         &mut budget
                     ),
@@ -969,44 +1063,15 @@ mod tests {
     }
 
     #[test]
-    fn wire_conversion_row_hunk_field_and_hex_limits() {
+    fn wire_conversion_field_and_hex_limits() {
         let cancelled = AtomicBool::new(false);
-        let mut budget = Budget::new(&cancelled);
+        let budget = Budget::new(&cancelled);
         assert_eq!(
             budget.hex(&vec![0; MAX_FIELD / 2]).unwrap().len(),
             MAX_FIELD
         );
         assert_eq!(
             budget.hex(&vec![0; MAX_FIELD / 2 + 1]),
-            Err(ConversionError::Limit)
-        );
-        let hunks = |n: usize| Hunk {
-            old: LineRange { start: 0, count: 0 },
-            new: LineRange { start: 1, count: n },
-            lines: (1..=n)
-                .map(|i| DiffLine {
-                    kind: LineKind::Addition,
-                    old_line: None,
-                    new_line: Some(i),
-                    bytes: b"x\n",
-                })
-                .collect(),
-        };
-        assert!(text_hunks(vec![hunks(MAX_ROWS)], &mut Budget::new(&cancelled)).is_ok());
-        assert!(matches!(
-            text_hunks(vec![hunks(MAX_ROWS + 1)], &mut Budget::new(&cancelled)),
-            Err(ConversionError::Limit)
-        ));
-        assert!(matches!(
-            text_hunks(
-                (0..=MAX_HUNKS).map(|_| hunks(1)).collect(),
-                &mut Budget::new(&cancelled)
-            ),
-            Err(ConversionError::Limit)
-        ));
-        assert!(Budget::new(&cancelled).charge(MAX_FIELD).is_ok());
-        assert_eq!(
-            Budget::new(&cancelled).charge(MAX_FIELD + 1),
             Err(ConversionError::Limit)
         );
     }

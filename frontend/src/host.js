@@ -1,4 +1,4 @@
-import { exact, validRequest, validReply, createListAssembly, limits } from "./contract";
+import { exact, validRequest, validReply, createListAssembly, createDetailAssembly, limits } from "./contract";
 
 (() => {
   "use strict";
@@ -15,6 +15,8 @@ import { exact, validRequest, validReply, createListAssembly, limits } from "./c
   let pending;
   let session;
   let list;
+  // The file, open value and position of the diff that is being read.
+  let detail;
 
   function credential(value) {
     return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
@@ -32,6 +34,7 @@ import { exact, validRequest, validReply, createListAssembly, limits } from "./c
     token = undefined;
     session = undefined;
     list = undefined;
+    detail = undefined;
     iframe?.remove();
     iframe = undefined;
     status.textContent = message;
@@ -85,6 +88,15 @@ import { exact, validRequest, validReply, createListAssembly, limits } from "./c
     }
   }
 
+  // Rules that span replies. Each reply was already validated alone.
+  function follows(request, result) {
+    if (request.op === "diff:manifest") return list.add(result);
+    if (request.op === "diff:detail" && result.detail.kind === "text") return detail.pages.add(result.detail);
+    // No other kind has a next page.
+    detail = undefined;
+    return true;
+  }
+
   async function onRequest(event, channel) {
     for (const unexpected of event.ports) unexpected.close();
     if (state !== "connected" || port !== channel) return;
@@ -113,13 +125,21 @@ import { exact, validRequest, validReply, createListAssembly, limits } from "./c
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
     }
+    // A later page must be the exact next one of the detail read just before.
+    // Every other request discards that detail.
+    const { fileId, open, after } = request;
+    if (request.op !== "diff:detail") detail = undefined;
+    else if (after === 0) detail = { fileId, open, pages: createDetailAssembly() };
+    else if (detail?.fileId !== fileId || detail.open !== open || detail.pages.next() !== after) {
+      revoke("Viewer request denied. Start a new Between invocation.");
+      return;
+    }
     try {
       const reply = await post("/api/rpc", request, token);
       if (state !== "connected" || port !== channel) return;
       if (reply === null) {
         revoke("Request denied or session expired. Start a new Between invocation.");
-      } else if (validReply(reply, request, file || undefined) &&
-          (request.op !== "diff:manifest" || list.add(reply.result))) {
+      } else if (validReply(reply, request, file || undefined) && follows(request, reply.result)) {
         if (request.op === "session:read") session = reply.result;
         channel.postMessage(reply);
       } else {

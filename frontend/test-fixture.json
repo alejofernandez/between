@@ -9,12 +9,15 @@
     "closed": null,
     "detail": {
       "kind": "text",
+      "total": 10,
+      "after": 0,
       "hunks": [
         {
           "oldStart": 1,
           "oldCount": 5,
           "newStart": 1,
           "newCount": 6,
+          "continues": false,
           "rows": [
             {
               "kind": "context",
@@ -72,6 +75,7 @@
           "oldCount": 2,
           "newStart": 13,
           "newCount": 2,
+          "continues": false,
           "rows": [
             {
               "kind": "context",
@@ -109,18 +113,21 @@
     "closed": null,
     "detail": {
       "kind": "text",
+      "total": 2,
+      "after": 0,
       "hunks": [
         {
           "oldStart": 0,
           "oldCount": 0,
           "newStart": 1,
           "newCount": 2,
+          "continues": false,
           "rows": [
             {
               "kind": "addition",
               "old": null,
               "new": 1,
-              "text": "// tab\t and bidi \u202e control",
+              "text": "// tab\t and bidi ‮ control",
               "ending": "lf"
             },
             {
@@ -145,12 +152,15 @@
     "closed": null,
     "detail": {
       "kind": "text",
+      "total": 1,
+      "after": 0,
       "hunks": [
         {
           "oldStart": 1,
           "oldCount": 1,
           "newStart": 0,
           "newCount": 0,
+          "continues": false,
           "rows": [
             {
               "kind": "deletion",

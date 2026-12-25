@@ -1,8 +1,8 @@
 // The dedicated viewer channel is independent of Preact and UI state.
-import { exact, validReply, createListAssembly, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply } from "./contract";
+import { exact, validReply, createListAssembly, createDetailAssembly, joinPage, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply, type ShownDetail } from "./contract";
 export type ViewerEvents = {
-  loading(session?: Session, comparison?: Comparison, selected?: string, progress?: Progress): void;
-  ready(session: Session, comparison: Comparison, selected?: string, detail?: DetailReply): void;
+  loading(session?: Session, comparison?: Comparison, selected?: string, progress?: Progress, detail?: ShownDetail): void;
+  ready(session: Session, comparison: Comparison, selected?: string, detail?: ShownDetail): void;
   closed(message: string): void;
 };
 
@@ -16,7 +16,9 @@ export function createViewerChannel(events: ViewerEvents) {
   let comparison: Comparison | undefined;
   let list: ReturnType<typeof createListAssembly> | undefined;
   let selected: string | undefined;
-  let detail: DetailReply | undefined;
+  let detail: ShownDetail | undefined;
+  let pages: ReturnType<typeof createDetailAssembly> | undefined;
+  let opened = false;
   let nextId = 0;
   let timer = window.setTimeout(() => close("Viewer initialization timed out."), 5000);
 
@@ -32,17 +34,18 @@ export function createViewerChannel(events: ViewerEvents) {
     list = undefined;
     selected = undefined;
     detail = undefined;
+    pages = undefined;
     events.closed(message);
   }
 
-  function request(op: Request["op"], fileId?: string, open = false) {
+  function request(op: Request["op"], fileId?: string, open = false, after = 0) {
     if (state !== "connected" || pending || !port) return;
     if (nextId >= Number.MAX_SAFE_INTEGER) { close("Viewer request denied."); return; }
-    const base = { v: 4 as const, id: ++nextId };
+    const base = { v: 5 as const, id: ++nextId };
     if (op === "session:read") pending = { ...base, op, resource: null };
     else if (!session) { close("Viewer request denied."); return; }
     else if (op === "diff:manifest") pending = { ...base, op, resource: session.comparison, generation: session.generation, after: list?.next() ?? 0 };
-    else if (fileId) pending = { ...base, op, resource: session.comparison, generation: session.generation, fileId, open };
+    else if (fileId) pending = { ...base, op, resource: session.comparison, generation: session.generation, fileId, open, after };
     else { close("Viewer request denied."); return; }
     timer = window.setTimeout(() => close("Backend unavailable. Start a new Between invocation."), 6000);
     port.postMessage(pending);
@@ -50,6 +53,8 @@ export function createViewerChannel(events: ViewerEvents) {
 
   function readComparison() {
     if (state !== "connected" || pending) return;
+    detail = undefined;
+    pages = undefined;
     events.loading();
     request("session:read");
   }
@@ -66,9 +71,19 @@ export function createViewerChannel(events: ViewerEvents) {
   function readDetail(fileId: string, open: boolean) {
     if (state !== "connected" || pending || !session || !comparison || !comparison.files.some(file => file.id === fileId)) return;
     selected = fileId;
+    opened = open;
     detail = undefined;
+    pages = createDetailAssembly();
     events.loading(session, comparison, selected);
     request("diff:detail", fileId, open);
+  }
+
+  /** Load the next page of the selected diff, if there is one. */
+  function loadMore() {
+    const after = pages?.next();
+    if (state !== "connected" || pending || !session || !comparison || !selected || after === undefined) return;
+    events.loading(session, comparison, selected, undefined, detail);
+    request("diff:detail", selected, opened, after);
   }
 
   function onReply(event: MessageEvent) {
@@ -110,7 +125,16 @@ export function createViewerChannel(events: ViewerEvents) {
       if (next) selectFile(next.id);
       else { selected = undefined; events.ready(session, comparison); }
     } else if (operation.op === "diff:detail" && session && comparison && selected === operation.fileId) {
-      detail = data.result as DetailReply;
+      const { fileId, generation, detail: result } = data.result as DetailReply;
+      if (result.kind === "text") {
+        if (!pages?.add(result)) { close("Viewer response invalid."); return; }
+        const earlier = operation.after > 0 && detail?.detail.kind === "text" ? detail.detail : undefined;
+        detail = { fileId, generation, detail: joinPage(earlier, result) };
+      } else {
+        // Any page can be unavailable. The rows before it are then not shown.
+        pages = undefined;
+        detail = { fileId, generation, detail: result };
+      }
       events.ready(session, comparison, selected, detail);
     } else close("Viewer response invalid.");
   }
@@ -139,5 +163,5 @@ export function createViewerChannel(events: ViewerEvents) {
     if (event.source === parent) close("Viewer initialization denied.");
   });
   window.addEventListener("pagehide", () => close("Viewer closed."));
-  return { readComparison, selectFile, loadSelected };
+  return { readComparison, selectFile, loadSelected, loadMore };
 }

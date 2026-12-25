@@ -41,6 +41,7 @@ fn computed_manifest_and_detail_from_authorized_capture() {
                 request_id: 18,
                 file_id: "f1",
                 open: false,
+                after: 0,
             },
         )
         .expect("authorized selected detail")
@@ -78,22 +79,27 @@ pub(super) fn detail<'a>(
     generation: u64,
     selection: &'a str,
 ) -> RepositoryRequest<'a> {
-    RepositoryRequest::Detail {
-        comparison_id: id,
-        generation,
-        request_id: 18,
-        file_id: selection,
-        open: false,
-    }
+    detail_page(id, generation, selection, false, 0)
 }
 
 pub(super) fn open<'a>(id: &'a str, generation: u64, selection: &'a str) -> RepositoryRequest<'a> {
+    detail_page(id, generation, selection, true, 0)
+}
+
+pub(super) fn detail_page<'a>(
+    id: &'a str,
+    generation: u64,
+    selection: &'a str,
+    open: bool,
+    after: u64,
+) -> RepositoryRequest<'a> {
     RepositoryRequest::Detail {
         comparison_id: id,
         generation,
         request_id: 18,
         file_id: selection,
-        open: true,
+        open,
+        after,
     }
 }
 
@@ -107,7 +113,7 @@ pub(super) fn json_response(response: RepositoryResponse) -> Value {
     };
     assert!(bytes.len() <= 256 * 1024);
     let json: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["v"], 4);
+    assert_eq!(json["v"], 5);
     assert_eq!(json["result"]["generation"], generation);
     json
 }
@@ -356,7 +362,9 @@ fn authorization_and_invalid_selection_precede_protected_work() {
                 request_id: 9_007_199_254_740_992,
                 file_id: "f1",
                 open: false,
+                after: 0,
             },
+            detail_page(&id, 1, "f1", false, 262_144),
         ] {
             assert_eq!(a.dispatch(&a_token, request), Err(DENIED));
         }
@@ -567,8 +575,8 @@ fn later_pages_recheck_generation_session_and_cancellation() {
 #[test]
 fn detail_limits_are_correlated_unavailable_and_other_files_remain_usable() {
     let repo = Repo::new();
-    // Each line and total raw text are below their budgets. JSON escaping pushes
-    // the encoded row array over the 256 KiB complete response ceiling.
+    // Each line is below its limit. JSON escaping pushes the encoded rows over
+    // the 256 KiB of one response, so they need a second page.
     let mut escaped = Vec::new();
     for _ in 0..64 {
         escaped.extend_from_slice(&vec![1; 700]);
@@ -576,7 +584,11 @@ fn detail_limits_are_correlated_unavailable_and_other_files_remain_usable() {
     }
     fs::write(root(&repo).join("a-escaped"), escaped).unwrap();
     fs::write(root(&repo).join("b-field"), vec![b'x'; 4096]).unwrap();
-    fs::write(root(&repo).join("c-over-field"), vec![b'y'; 4097]).unwrap();
+    fs::write(
+        root(&repo).join("c-over-field"),
+        [b"y\n".as_slice(), &[b'y'; 4097]].concat(),
+    )
+    .unwrap();
     fs::write(root(&repo).join("d-good"), b"fixture\n").unwrap();
     fs::write(root(&repo).join("e-rows"), b"x\n".repeat(2049)).unwrap();
     let (manager, token, clock) = redeemed(owner(&repo, b"INDEX", b"WORK"), SCOPES, limits(), 1);
@@ -585,19 +597,37 @@ fn detail_limits_are_correlated_unavailable_and_other_files_remain_usable() {
     let good = selection(&files, b"d-good");
     let field = selected_detail(&manager, &token, &id, 1, selection(&files, b"b-field"));
     assert_eq!(reconstructed(&field, "new").len(), 4096);
-    assert_eq!(
-        selected_detail(&manager, &token, &id, 1, selection(&files, b"a-escaped")),
-        json!({"kind":"unavailable","reason":"limit"})
-    );
+    for (path, total, first) in [(b"a-escaped".as_slice(), 64, 61), (b"e-rows", 2049, 2048)] {
+        let file = selection(&files, path);
+        let mut rows = Vec::new();
+        for after in [0, first] {
+            let request = detail_page(&id, 1, file, false, after);
+            let page = json_response(manager.dispatch(&token, request).unwrap());
+            let page = &page["result"]["detail"];
+            assert_eq!(
+                (&page["total"], &page["after"]),
+                (&json!(total), &json!(after))
+            );
+            rows.extend(reconstructed(page, "new"));
+        }
+        assert_eq!(
+            rows,
+            fs::read(root(&repo).join(std::str::from_utf8(path).unwrap())).unwrap()
+        );
+        let request = detail_page(&id, 1, file, false, total);
+        assert_eq!(manager.dispatch(&token, request), Err(DENIED));
+    }
     clock.advance(4);
     assert_eq!(
         selected_detail(&manager, &token, &id, 1, good)["kind"],
         "text"
     ); // successful renewal
     clock.advance(4);
-    for path in [b"a-escaped".as_slice(), b"c-over-field", b"e-rows"] {
-        let f = selection(&files, path);
-        let response = manager.dispatch(&token, detail(&id, 1, f)).unwrap();
+    // Any page can answer that the detail is unavailable.
+    for after in [0, 1] {
+        let f = selection(&files, b"c-over-field");
+        let request = detail_page(&id, 1, f, false, after);
+        let response = manager.dispatch(&token, request).unwrap();
         assert!(matches!(
             response,
             RepositoryResponse::Detail {

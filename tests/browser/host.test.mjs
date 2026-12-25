@@ -70,7 +70,7 @@ async function setup({ fragment = "#ticket=" + ticket, rpc } = {}) {
       if (path === "/api/session/redeem") return jsonResponse({ token });
       pending = options.signal;
       return rpc ? rpc(options) : jsonResponse({
-        v: 4, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read"] },
+        v: 5, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read"] },
       });
     },
   };
@@ -121,7 +121,7 @@ test("launch clears fragment, iframe receives only marker and RPC mediates crede
   const channel = connect(host);
   assert.equal(host.sent[0].origin, "*");
   assert.equal(host.sent[0].data.nonce, marker);
-  await channel.request({ v: 4, id: 1, op: "session:read", resource: null });
+  await channel.request({ v: 5, id: 1, op: "session:read", resource: null });
   assert.equal(host.calls[1].path, "/api/rpc");
   assert.equal(host.calls[1].headers.Authorization === "Bearer " + token, true);
   assert.equal(channel.messages[1].result.comparison, "demo-a");
@@ -162,10 +162,10 @@ test("unrelated window cannot bootstrap; duplicate readiness revokes", async () 
 
 test("invalid operation, resource shape and request id stay out of backend", async () => {
   for (const data of [
-    { v: 4, id: 1, op: "other", resource: null },
-    { v: 4, id: 1, op: "diff:read", resource: {} },
-    { v: 4, id: 1, op: "session:read", resource: null, extra: true },
-    { v: 4, id: Number.MAX_SAFE_INTEGER + 1, op: "session:read", resource: null },
+    { v: 5, id: 1, op: "other", resource: null },
+    { v: 5, id: 1, op: "diff:read", resource: {} },
+    { v: 5, id: 1, op: "session:read", resource: null, extra: true },
+    { v: 5, id: Number.MAX_SAFE_INTEGER + 1, op: "session:read", resource: null },
   ]) {
     const host = await setup();
     const channel = connect(host);
@@ -178,7 +178,7 @@ test("invalid operation, resource shape and request id stay out of backend", asy
 test("backend denial revokes the viewer", async () => {
   const host = await setup({ rpc: () => ({ status: 403 }) });
   const channel = connect(host);
-  await channel.request({ v: 4, id: 1, op: "session:read", resource: null });
+  await channel.request({ v: 5, id: 1, op: "session:read", resource: null });
   assert.equal(host.calls.length, 2);
   assert.equal(channel.closed, true);
   assert.equal(host.removed, true);
@@ -189,11 +189,11 @@ test("subsequent load cancels a pending operation and suppresses late response",
   let finish;
   const host = await setup({ rpc: () => new Promise(resolve => { finish = resolve; }) });
   const channel = connect(host);
-  const request = channel.request({ v: 4, id: 1, op: "session:read", resource: null });
+  const request = channel.request({ v: 5, id: 1, op: "session:read", resource: null });
   host.load();
   assert.equal(host.pending.aborted, true);
   finish(jsonResponse({
-    v: 4, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] },
+    v: 5, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] },
   }));
   await request;
   assert.equal(channel.messages.length, 1);
@@ -213,13 +213,13 @@ test("concurrent request and message deserialization failure revoke the channel"
   let finish;
   const host = await setup({ rpc: () => new Promise(resolve => { finish = resolve; }) });
   const channel = connect(host);
-  const request = channel.request({ v: 4, id: 1, op: "session:read", resource: null });
-  await channel.request({ v: 4, id: 2, op: "session:read", resource: null });
+  const request = channel.request({ v: 5, id: 1, op: "session:read", resource: null });
+  await channel.request({ v: 5, id: 2, op: "session:read", resource: null });
   assert.equal(host.pending.aborted, true);
   assert.equal(host.calls.length, 2);
   assert.equal(channel.closed, true);
   finish(jsonResponse({
-    v: 4, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] },
+    v: 5, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] },
   }));
   await request;
   assert.equal(channel.messages.length, 1);
@@ -238,15 +238,15 @@ test("host forwards only a validated bounded manifest and selected detail", asyn
     const call = JSON.parse(options.body);
     const data = call.op === "session:read" ? { comparison:"demo-a", generation:1, scopes:["session:read","diff:read"] } :
       call.op === "diff:manifest" ? result : { id:"demo-a",generation:1,fileId:call.fileId,detail:fixture[0].detail };
-    return jsonResponse({v:4,id:call.id,result:data});
+    return jsonResponse({v:5,id:call.id,result:data});
   }});
   const channel = connect(host);
-  await channel.request({v:4,id:1,op:"session:read",resource:null});
-  await channel.request({v:4,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0});
+  await channel.request({v:5,id:1,op:"session:read",resource:null});
+  await channel.request({v:5,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0});
   assert.equal(channel.messages[2].result.files.length, demoFiles.length);
-  await channel.request({v:4,id:3,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false});
+  await channel.request({v:5,id:3,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false,after:0});
   assert.equal(channel.messages[3].result.fileId, "f1");
-  await channel.request({v:4,id:4,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f64",open:false});
+  await channel.request({v:5,id:4,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f64",open:false,after:0});
   assert.equal(channel.closed,true);
   assert.equal(host.calls.length,4);
 });
@@ -260,11 +260,11 @@ test("invalid and oversized responses fail closed without forwarding partial dat
   ]) {
     const host = await setup({ rpc: options => {
       const call = JSON.parse(options.body);
-      return jsonResponse({v:4,id:call.id,result: call.op === "session:read" ? { comparison:"demo-a", generation:1, scopes:["session:read","diff:read"] } : result});
+      return jsonResponse({v:5,id:call.id,result: call.op === "session:read" ? { comparison:"demo-a", generation:1, scopes:["session:read","diff:read"] } : result});
     }});
     const channel = connect(host);
-    await channel.request({v:4,id:1,op:"session:read",resource:null});
-    await channel.request({v:4,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0});
+    await channel.request({v:5,id:1,op:"session:read",resource:null});
+    await channel.request({v:5,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0});
     assert.equal(channel.messages.length, 2);
     assert.equal(channel.closed, true);
     assert.equal(host.removed, true);
@@ -277,23 +277,23 @@ const page = (after, count, total, extra = {}) => ({ id: "demo-a", text: "Synthe
 
 // A host whose backend answers manifest requests with the given pages in order.
 async function paged(...pages) {
-  return respond(() => ({ kind: "text", hunks: [] }), ...pages);
+  return respond(() => ({ kind: "text", total: 0, after: 0, hunks: [] }), ...pages);
 }
 async function respond(detail, ...pages) {
   const host = await setup({ rpc: options => {
     const call = JSON.parse(options.body);
     const result = call.op === "session:read" ? { comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read"] } :
       call.op === "diff:manifest" ? pages.shift() : { id: "demo-a", generation: 1, fileId: call.fileId, detail: detail(call) };
-    return jsonResponse({ v: 4, id: call.id, result });
+    return jsonResponse({ v: 5, id: call.id, result });
   } });
   const channel = connect(host);
   let id = 0;
-  const send = (op, fields = {}) => channel.request({ v: 4, id: ++id, op, resource: op === "session:read" ? null : "demo-a", ...(op === "session:read" ? {} : { generation: 1 }), ...fields });
+  const send = (op, fields = {}) => channel.request({ v: 5, id: ++id, op, resource: op === "session:read" ? null : "demo-a", ...(op === "session:read" ? {} : { generation: 1 }), ...fields });
   await send("session:read");
   return { host, channel,
     session: () => send("session:read"),
     manifest: after => send("diff:manifest", { after }),
-    detail: (fileId, open = false) => send("diff:detail", { fileId, open }) };
+    detail: (fileId, open = false, after = 0) => send("diff:detail", { fileId, open, after }) };
 }
 function denied(run, calls, message) {
   assert.equal(run.channel.closed, true, message);
@@ -374,7 +374,7 @@ test("host forwards an unlisted result and denies its details", async () => {
 test("host opens only a listed closed file and checks each reply against the list", async () => {
   const listed = () => page(0, 2, 2, { files: [{ ...added(1), closed: "large" }, added(2)] });
   const closed = { kind: "closed", reason: "large", old: null, new: { size: 600000, oid: "ab".repeat(20) }, openable: true };
-  const text = { kind: "text", hunks: [] };
+  const text = { kind: "text", total: 0, after: 0, hunks: [] };
   const run = await respond(call => call.fileId === "f1" && !call.open ? closed : text, listed());
   await run.manifest(0); await run.detail("f1"); await run.detail("f1", true);
   assert.equal(run.channel.closed, false);
@@ -393,4 +393,89 @@ test("host opens only a listed closed file and checks each reply against the lis
     denied(bad, 4, name);
     assert.match(bad.host.status.textContent, /Invalid backend response/, name);
   }
+});
+
+// US-029: pages of a diff that only adds lines, 4 rows for f1 and f3 and 2 for
+// f2. f3 is closed.
+const listed = () => page(0, 3, 3, { files: [added(1), added(2), { ...added(3), closed: "lockfile" }] });
+const rows = (after, count, total, extra = {}) => ({ kind: "text", total, after, hunks: [{ oldStart: 0, oldCount: 0, newStart: after + 1, newCount: count, continues: after > 0,
+  rows: Array.from({ length: count }, (_, index) => ({ kind: "addition", old: null, new: after + index + 1, text: "line", ending: "lf" })), ...extra }] });
+const pageOf = call => call.fileId === "f2" ? rows(0, 2, 2) : rows(call.after, 2, 4);
+async function detailed(detail = pageOf, ...lists) {
+  const run = await respond(detail, listed(), ...lists);
+  await run.manifest(0);
+  return run;
+}
+
+test("host relays the consecutive pages of one detail", async () => {
+  const run = await detailed();
+  await run.detail("f1"); await run.detail("f1", false, 2);
+  await run.detail("f3", true); await run.detail("f3", true, 2);
+  await run.detail("f1"); await run.detail("f1");
+  assert.equal(run.channel.closed, false, "a detail may be read again from the start");
+  assert.deepEqual(run.channel.messages.slice(3).map(message => message.result.detail.after), [0, 2, 0, 2, 0, 0]);
+});
+
+// SR-17: the viewer cannot make the host skip or join pages.
+test("host allows only the first or the exact next page of the same detail", async () => {
+  for (const [name, before, last] of [
+    ["a later page first", [], ["f1", false, 2]],
+    ["gap", [["f1", false, 0]], ["f1", false, 3]],
+    ["overlap", [["f1", false, 0]], ["f1", false, 1]],
+    ["another file", [["f1", false, 0]], ["f2", false, 2]],
+    ["another open value", [["f3", true, 0]], ["f3", false, 2]],
+    ["after the last page", [["f1", false, 0], ["f1", false, 2]], ["f1", false, 4]],
+    ["repeated last page", [["f1", false, 0], ["f1", false, 2]], ["f1", false, 2]],
+    ["after another detail", [["f1", false, 0], ["f2", false, 0]], ["f1", false, 2]],
+  ]) {
+    const run = await detailed();
+    for (const call of before) await run.detail(...call);
+    assert.equal(run.channel.closed, false, name);
+    await run.detail(...last);
+    denied(run, 3 + before.length, name);
+    assert.match(run.host.status.textContent, /Viewer request denied/, name);
+  }
+});
+
+test("a list or session request discards the pages of a detail", async () => {
+  const relisted = await detailed(pageOf, listed());
+  await relisted.detail("f1"); await relisted.manifest(0); await relisted.detail("f1", false, 2);
+  denied(relisted, 5);
+  const reread = await detailed(pageOf, listed());
+  await reread.detail("f1"); await reread.session(); await reread.manifest(0); await reread.detail("f1", false, 2);
+  denied(reread, 6);
+});
+
+test("an unavailable page ends its detail, not the session", async () => {
+  const run = await detailed(call => call.after === 0 ? rows(0, 2, 4) : { kind: "unavailable", reason: "changed" });
+  await run.detail("f3", true); await run.detail("f3", true, 2);
+  assert.equal(run.channel.closed, false);
+  assert.equal(run.channel.messages.at(-1).result.detail.reason, "changed");
+  await run.detail("f3", true, 2);
+  denied(run, 5);
+});
+
+test("host rejects inconsistent detail pages from the backend", async () => {
+  for (const [name, second] of [
+    ["gap", rows(3, 1, 4)],
+    ["overlap", rows(1, 2, 4)],
+    ["repeated page", rows(0, 2, 4)],
+    ["changed total", rows(2, 2, 5)],
+    ["empty page", { kind: "text", total: 4, after: 2, hunks: [] }],
+    ["wrong continues", rows(2, 2, 4, { continues: false })],
+    ["lines that do not follow", { ...rows(3, 1, 4), after: 2 }],
+    ["another kind", { kind: "metadata" }],
+  ]) {
+    const run = await detailed(call => call.after === 0 ? rows(0, 2, 4) : second);
+    await run.detail("f1"); await run.detail("f1", false, 2);
+    denied(run, 5, name);
+    assert.equal(run.channel.messages.length, 4, name);
+    assert.match(run.host.status.textContent, /Invalid backend response/, name);
+  }
+  const ended = await detailed(call => { const page = rows(call.after, 2, 4); page.hunks[0].rows[1].ending = "none"; return page; });
+  await ended.detail("f1"); await ended.detail("f1", false, 2);
+  denied(ended, 5, "rows after the end of the file");
+  const first = await detailed(() => rows(0, 2, 4, { continues: true }));
+  await first.detail("f1");
+  denied(first, 4, "a first page that continues");
 });

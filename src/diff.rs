@@ -57,6 +57,26 @@ const LOCKFILES: [&[u8]; 25] = [
     b"MODULE.bazel.lock",
 ];
 const CONTEXT_LINES: usize = 3;
+/// Lines on each side of one text diff.
+pub(crate) const MAX_LINES: usize = 131_072;
+/// Rows of one text diff: each row holds at least one line of one side.
+pub(crate) const MAX_ROWS: usize = 2 * MAX_LINES;
+/// Edits in one search before the next one starts from the furthest point.
+const SEARCH_DISTANCE: usize = 2000;
+/// Row d of a search has d+1 cells.
+const MAX_TRACE_CELLS: usize = (SEARCH_DISTANCE + 1) * (SEARCH_DISTANCE + 2) / 2;
+/// The largest number of counted steps for two sides of `lines`:
+/// - Each search covers at least `distance` of the lines on both sides. Each of
+///   its cells costs one step and at most one comparison without a match.
+/// - A match advances one line on both sides. On each of the search's diagonals,
+///   the matches stay within the lines that the search covers.
+/// - The passes before and after the searches read each line at most 10 times.
+const fn work_limit(lines: usize, distance: usize) -> usize {
+    let cells = (distance + 1) * (distance + 2) / 2;
+    2 * cells * (2 * lines).div_ceil(distance) + (2 * distance + 1) * lines + 20 * lines
+}
+/// Steps between two reads of the clock and the cancellation flag.
+const CHECK_STEPS: usize = 1024;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,8 +125,11 @@ struct Limits {
     entries: usize,
     path_bytes: usize,
     file_bytes: usize,
+    /// For each side.
     input_lines: usize,
     work: usize,
+    search_distance: usize,
+    /// For one search. The next one uses the same memory.
     trace_cells: usize,
     output_rows: usize,
     hunks: usize,
@@ -119,18 +142,22 @@ impl Default for Limits {
             entries: MAX_ENTRIES,
             path_bytes: MAX_PATH_BYTES,
             file_bytes: MAX_FILE_BYTES,
-            input_lines: 32768,
-            work: 8_000_000,
-            trace_cells: 2_000_000,
-            output_rows: 16384,
-            hunks: 2048,
-            output_bytes: MAX_FILE_BYTES,
+            input_lines: MAX_LINES,
+            work: work_limit(MAX_LINES, SEARCH_DISTANCE),
+            search_distance: SEARCH_DISTANCE,
+            trace_cells: MAX_TRACE_CELLS,
+            output_rows: MAX_ROWS,
+            // More unchanged lines than the context of both hunks separate them.
+            hunks: MAX_LINES / (2 * CONTEXT_LINES + 1) + 1,
+            output_bytes: 2 * MAX_FILE_BYTES,
         }
     }
 }
 
 struct Budget<'a> {
     remaining: Limits,
+    /// Steps since the last read of the clock.
+    unchecked: usize,
     deadline: Instant,
     cancelled: &'a AtomicBool,
 }
@@ -139,6 +166,7 @@ impl<'a> Budget<'a> {
     fn new(cancelled: &'a AtomicBool) -> Self {
         Self {
             remaining: Limits::default(),
+            unchecked: 0,
             deadline: Instant::now() + DEADLINE,
             cancelled,
         }
@@ -155,8 +183,16 @@ impl<'a> Budget<'a> {
     }
 
     fn step(&mut self) -> Result<(), DiffError> {
-        self.check()?;
-        charge(&mut self.remaining.work, 1, DiffLimit::Work)
+        self.steps(1)
+    }
+
+    fn steps(&mut self, count: usize) -> Result<(), DiffError> {
+        self.unchecked += count;
+        if self.unchecked >= CHECK_STEPS {
+            self.unchecked = 0;
+            self.check()?;
+        }
+        charge(&mut self.remaining.work, count, DiffLimit::Work)
     }
 }
 

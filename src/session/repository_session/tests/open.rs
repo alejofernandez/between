@@ -194,3 +194,52 @@ fn ending_the_session_during_an_open_is_not_a_file_failure() {
     );
     assert_eq!(result, Err(DENIED));
 }
+
+// US-029, SR-10–SR-14, SR-40: the backend keeps nothing between pages. Each one
+// needs `open`, reads and verifies the content again, and can find it changed.
+#[test]
+fn every_page_reads_and_verifies_the_content_again() {
+    let (repo, manager, token, _) = mixed();
+    let long: Vec<u8> = (0..3000)
+        .flat_map(|n| format!("lock {n}\n").into_bytes())
+        .collect();
+    fs::write(root(&repo).join("Cargo.lock"), &long).unwrap();
+    let id = manager.comparison_id.clone();
+    assert!(manager.dispatch(&token, refresh(&id, 1)).is_ok());
+    let list = files(&manager, &token, &id, 2);
+    let lockfile = selection(&list, b"Cargo.lock");
+    let read = |open, after| {
+        let request = detail_page(&id, 2, lockfile, open, after);
+        with_capture_clock(usize::MAX, || manager.dispatch(&token, request))
+    };
+    let (first, first_reads) = read(true, 0);
+    let first = detail_of(first.unwrap());
+    assert_eq!(
+        (&first["total"], &first["after"]),
+        (&json!(3001), &json!(0))
+    );
+    let (second, second_reads) = read(true, 2048);
+    let second = detail_of(second.unwrap());
+    assert_eq!(
+        (&second["total"], &second["after"]),
+        (&json!(3001), &json!(2048))
+    );
+    assert!(first_reads > 0 && second_reads == first_reads);
+    let rows = [&first, &second]
+        .map(|page| reconstructed(page, "new"))
+        .concat();
+    assert_eq!(rows, long);
+
+    // A later page without `open` is denied before any read.
+    assert_eq!(read(false, 2048), (Err(DENIED), 0));
+    let (beyond, _) = read(true, 3001);
+    assert_eq!(beyond, Err(DENIED));
+
+    let mut changed = long.clone();
+    changed[0] = b'L';
+    fs::write(root(&repo).join("Cargo.lock"), &changed).unwrap();
+    let unavailable = json!({"kind":"unavailable","reason":"changed"});
+    assert_eq!(detail_of(read(true, 2048).0.unwrap()), unavailable);
+    fs::write(root(&repo).join("Cargo.lock"), &long).unwrap();
+    assert_eq!(detail_of(read(true, 2048).0.unwrap()), second);
+}

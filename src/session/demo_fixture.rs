@@ -1,6 +1,7 @@
 //! Fixed captured bytes for the standalone demo. No repository discovery or I/O.
 use crate::repository::{CapturedEntry, CapturedEntryKind as Kind};
 use gix_hash::ObjectId;
+use std::ops::Range;
 
 pub(super) struct DemoSnapshot {
     pub(super) base: Vec<CapturedEntry>,
@@ -24,10 +25,11 @@ fn file(path: &[u8], identity: u8, bytes: &[u8]) -> CapturedEntry {
     entry(path, Kind::Regular, identity, Some(bytes))
 }
 
-/// A generated table with one line changed near its end.
-fn records(lines: usize, changed: &str) -> Vec<u8> {
+/// A generated table without the `missing` records, and with one value to
+/// change near its end.
+fn records(lines: usize, missing: Range<usize>, changed: &str) -> Vec<u8> {
     let mut text = String::from("id,name,value\n");
-    for n in 1..=lines {
+    for n in (1..=lines).filter(|n| !missing.contains(n)) {
         let value = if n == lines - 5 { changed } else { "0" };
         text += &format!("{n:06},synthetic record for the demo,{value}\n");
     }
@@ -48,8 +50,13 @@ impl DemoSnapshot {
         }
         let old = b"export function greet(name: string) {\n  const prefix = \"Hello\";\n  return prefix + name;\r\n}\n\n// Demonstration\n// Unchanged one\n// Unchanged two\n// Unchanged three\n// Unchanged four\n// Unchanged five\n// Display example\nconsole.log(greet(\"world\"));";
         let new = b"export function greet(name: string) {\n  const prefix = \"Hello\";\n  const message = `<em>literal markup</em> & \"quotes\"`;\r\n  return `${prefix}, ${name}!`;\n}\n\n// Demonstration\n// Unchanged one\n// Unchanged two\n// Unchanged three\n// Unchanged four\n// Unchanged five\n// Display example\nconsole.log(greet(\"Between\"));";
-        let table = [records(16_000, "10"), records(16_000, "11")];
-        let archive = [records(110_000, "10"), records(110_000, "11")];
+        // One hunk of 2,052 rows and one of 8, so the second page starts inside
+        // the added records.
+        let table = [
+            records(16_000, 5_001..7_047, "10"),
+            records(16_000, 0..0, "11"),
+        ];
+        let archive = [records(110_000, 0..0, "10"), records(110_000, 0..0, "11")];
         let mut base = vec![
             file(b"package-lock.json", 18, &lockfile("1.0.0")),
             file(b"data/records.csv", 19, &table[0]),

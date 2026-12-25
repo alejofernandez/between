@@ -9,8 +9,12 @@ fn budget(cancelled: &AtomicBool) -> Budget<'_> {
     Budget::new(cancelled)
 }
 
+// These tests are about results. A busy machine must not end them early.
 fn hunks<'a>(old: &'a [u8], new: &'a [u8]) -> Vec<Hunk<'a>> {
-    diff(old, new, &mut budget(&AtomicBool::new(false))).unwrap()
+    let cancelled = AtomicBool::new(false);
+    let mut budget = budget(&cancelled);
+    budget.deadline += std::time::Duration::from_secs(60);
+    diff(old, new, &mut budget).unwrap()
 }
 
 // Rebuild the updated stream from the input and the actual hunk ranges and
@@ -223,7 +227,11 @@ fn large_mostly_unchanged_files_use_small_trace() {
     limits.remaining.trace_cells = 6;
     let result = diff(&old, &new, &mut limits).unwrap();
     assert_eq!(reconstruct(&old, &new, &result), 2);
-    assert_eq!(limits.remaining.trace_cells, 0);
+    limits.remaining.trace_cells = 5;
+    assert_eq!(
+        diff(&old, &new, &mut limits).unwrap_err(),
+        DiffError::LimitExceeded(DiffLimit::TraceCells)
+    );
     assert_eq!(
         result[0].old,
         LineRange {
@@ -243,7 +251,7 @@ fn exact_limits_and_deadline_fail_closed() {
     let defaults = Limits::default();
     let steps = defaults.work - measured.remaining.work;
     let exact = Limits {
-        input_lines: 2,
+        input_lines: 1,
         work: steps,
         trace_cells: 6,
         output_rows: 2,
@@ -257,7 +265,7 @@ fn exact_limits_and_deadline_fail_closed() {
     for (reduced, expected) in [
         (
             Limits {
-                input_lines: 1,
+                input_lines: 0,
                 ..exact
             },
             DiffLimit::InputLines,
@@ -312,7 +320,7 @@ fn exact_limits_and_deadline_fail_closed() {
     cancel.store(true, Ordering::Relaxed);
     // Cancel between phases of a per-file operation, with a working budget.
     assert_eq!(
-        shortest_edits(&old, &new, &mut interrupted).unwrap_err(),
+        line_edits(&old, &new, &mut interrupted).unwrap_err(),
         DiffError::Cancelled
     );
     assert_eq!(
@@ -335,9 +343,269 @@ fn inconsistent_scripts_fail_before_hunk_assembly() {
         vec![Edit::Delete, Edit::Add, Edit::Equal],
     ] {
         assert_eq!(
-            validate_edits(&old, &new, &script, &mut budget),
-            Err(DiffError::InconsistentEdit)
+            make_hunks(&old, &new, &script, &mut budget).unwrap_err(),
+            DiffError::InconsistentEdit
         );
     }
-    assert!(validate_edits(&old, &new, &[Edit::Delete, Edit::Add], &mut budget).is_ok());
+    assert!(make_hunks(&old, &new, &[Edit::Delete, Edit::Add], &mut budget).is_ok());
+}
+
+fn numbered(lines: usize, text: impl Fn(usize) -> String) -> Vec<u8> {
+    (0..lines)
+        .flat_map(|n| (text(n) + "\n").into_bytes())
+        .collect()
+}
+
+// M2-06, SR-31: a change beyond one search is completed by further searches.
+#[test]
+fn long_changes_are_complete() {
+    let lock = numbered(20_000, |n| format!("entry {n}"));
+    let updated = numbered(20_000, |n| {
+        let version = if n % 4 == 1 { " updated" } else { "" };
+        format!("entry {n}{version}")
+    });
+    assert_eq!(
+        reconstruct(&lock, &updated, &hunks(&lock, &updated)),
+        10_000
+    );
+    let rewritten = numbered(10_000, |n| format!("other {n}"));
+    let old = numbered(10_000, |n| format!("entry {n}"));
+    assert_eq!(
+        reconstruct(&old, &rewritten, &hunks(&old, &rewritten)),
+        20_000
+    );
+}
+
+// A block longer than one search must not lose the unchanged lines after it.
+#[test]
+fn long_blocks_keep_the_unchanged_lines_after_them() {
+    let line = |n: usize| format!("entry {n}\n");
+    let lines = |range: std::ops::Range<usize>| range.map(line).collect::<String>();
+    let other = |count| String::from_utf8(numbered(count, |n| format!("other {n}"))).unwrap();
+    for (removed, added) in [
+        (0, 5000),
+        (5000, 0),
+        (5000, 5000),
+        (1000, 7000),
+        (7000, 1000),
+    ] {
+        let old = lines(0..12_000) + "old end\nlast\n";
+        let new = lines(0..100) + &other(added) + &lines(100 + removed..12_000) + "new end\nlast\n";
+        let result = hunks(old.as_bytes(), new.as_bytes());
+        assert_eq!(
+            reconstruct(old.as_bytes(), new.as_bytes(), &result),
+            removed + added + 2,
+            "{removed} removed, {added} added"
+        );
+        assert_eq!(result.len(), 2);
+    }
+}
+
+#[test]
+fn each_side_has_its_own_line_limit() {
+    let full = b"x\n".repeat(131_072);
+    let over = b"x\n".repeat(131_073);
+    let changed = [&full[2..], b"y\n"].concat();
+    assert_eq!(reconstruct(&full, &changed, &hunks(&full, &changed)), 2);
+    let cancel = AtomicBool::new(false);
+    for (old, new) in [(&over, &full), (&full, &over)] {
+        assert_eq!(
+            diff(old, new, &mut budget(&cancel)).unwrap_err(),
+            DiffError::LimitExceeded(DiffLimit::InputLines)
+        );
+    }
+}
+
+/// A small reproducible generator (xorshift). The tests need no better one.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit as u64) as usize
+    }
+
+    /// Up to `lines` lines from an alphabet, the last one possibly unfinished.
+    fn text(&mut self, lines: usize, alphabet: usize) -> Vec<u8> {
+        let mut text: Vec<u8> = (0..self.below(lines + 1))
+            .flat_map(|_| [b'a' + self.below(alphabet) as u8, b'\n'])
+            .collect();
+        if self.below(4) == 0 {
+            text.pop();
+        }
+        text
+    }
+}
+
+type Row<'a> = (LineKind, &'a [u8], Option<usize>, Option<usize>);
+
+fn rows<'a>(hunks: &'a [Hunk<'_>]) -> Vec<Row<'a>> {
+    hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .map(|row| (row.kind, row.bytes, row.old_line, row.new_line))
+        .collect()
+}
+
+// M2-06, SR-31: a new search never loses or invents a line, stays within the
+// calculated work, and changes nothing below the search distance.
+#[test]
+fn restarted_searches_rebuild_the_file_and_short_ones_are_optimal() {
+    let cancel = AtomicBool::new(false);
+    let mut random = Random(0x5eed);
+    let (mut restarted, mut longer) = (0, 0);
+    for round in 0..20_000 {
+        let alphabet = 2 + round % 5;
+        let old = random.text(24, alphabet);
+        let new = random.text(24, alphabet);
+        let shortest = distance(&old, &new);
+        let complete = hunks(&old, &new);
+        assert_eq!(reconstruct(&old, &new, &complete), shortest);
+        for search_distance in [1, 2, 3, 5, 8, 13] {
+            let mut limited = budget(&cancel);
+            limited.remaining.search_distance = search_distance;
+            limited.remaining.trace_cells = (search_distance + 1) * (search_distance + 2) / 2;
+            limited.remaining.work = crate::diff::work_limit(24, search_distance);
+            let result = diff(&old, &new, &mut limited).unwrap();
+            let edits = reconstruct(&old, &new, &result);
+            if shortest <= search_distance {
+                assert_eq!(rows(&result), rows(&complete));
+            } else {
+                assert!(edits >= shortest);
+                restarted += 1;
+                longer += usize::from(edits > shortest);
+            }
+        }
+    }
+    // Both kinds of result must be common, or this test shows little.
+    assert!(restarted > 40_000 && longer > 1_000, "{restarted} {longer}");
+}
+
+#[test]
+fn cancellation_and_deadline_are_noticed_within_the_check_interval() {
+    let cancel = AtomicBool::new(false);
+    for expected in [DiffError::DeadlineExceeded, DiffError::Cancelled] {
+        let mut stopped = budget(&cancel);
+        for _ in 0..3 * crate::diff::CHECK_STEPS {
+            stopped.step().unwrap();
+        }
+        if expected == DiffError::Cancelled {
+            cancel.store(true, Ordering::Relaxed);
+        } else {
+            stopped.deadline = Instant::now();
+        }
+        let error = (0..crate::diff::CHECK_STEPS).find_map(|_| stopped.step().err());
+        assert_eq!(error, Some(expected));
+    }
+}
+
+/// Release-only measurement of the engine's worst inputs. Run with
+/// `cargo test --release --lib -- --ignored --nocapture measure_worst`.
+#[test]
+#[ignore = "measures time in a release build"]
+fn measure_worst_engine_inputs() {
+    let full = crate::diff::MAX_LINES;
+    let mut random = Random(0x5eed);
+    let mut noise = |alphabet: usize| {
+        let values: Vec<_> = (0..full).map(|_| random.below(alphabet)).collect();
+        numbered(full, |n| values[n].to_string())
+    };
+    let cases = [
+        (
+            "different",
+            numbered(full, |n| format!("a{n}")),
+            numbered(full, |n| format!("b{n}")),
+        ),
+        ("noise of 2", noise(2), noise(2)),
+        ("noise of 8", noise(8), noise(8)),
+        ("noise of 50", noise(50), noise(50)),
+        ("noise of 1000", noise(1000), noise(1000)),
+        (
+            "one repeated",
+            numbered(full, |_| "a".into()),
+            numbered(full, |n| {
+                if n % 2 == 0 {
+                    "a".into()
+                } else {
+                    format!("b{n}")
+                }
+            }),
+        ),
+        (
+            "thirds",
+            numbered(full, |n| {
+                if n % 3 == 0 {
+                    format!("c{n}")
+                } else {
+                    "a".into()
+                }
+            }),
+            numbered(full, |n| {
+                if n % 3 == 0 {
+                    format!("b{n}")
+                } else {
+                    "a".into()
+                }
+            }),
+        ),
+        (
+            "runs",
+            numbered(full, |n| {
+                if n % 100 == 0 {
+                    format!("c{n}")
+                } else {
+                    "a".into()
+                }
+            }),
+            numbered(full, |n| {
+                if n % 100 == 0 {
+                    format!("b{n}")
+                } else {
+                    "a".into()
+                }
+            }),
+        ),
+        (
+            "long runs",
+            numbered(full, |n| {
+                if n % 1000 < 20 {
+                    format!("c{n}")
+                } else {
+                    "a".into()
+                }
+            }),
+            numbered(full, |n| {
+                if n % 1000 < 20 {
+                    format!("b{n}")
+                } else {
+                    "a".into()
+                }
+            }),
+        ),
+        (
+            "shifted period",
+            numbered(full, |n| (n % 7).to_string()),
+            numbered(full, |n| ((n * 3) % 11).to_string()),
+        ),
+    ];
+    let cancel = AtomicBool::new(false);
+    for (name, old, new) in cases {
+        for search_distance in [1000, 2000] {
+            let mut measured = budget(&cancel);
+            measured.deadline += std::time::Duration::from_secs(60);
+            measured.remaining.search_distance = search_distance;
+            let before = measured.remaining.work;
+            let started = Instant::now();
+            let result = diff(&old, &new, &mut measured).unwrap();
+            let time = started.elapsed();
+            let steps = before - measured.remaining.work;
+            let edits = reconstruct(&old, &new, &result);
+            println!(
+                "{name:15} {search_distance} {time:>10.1?} {:>5} M steps {edits} edits",
+                steps / 1_000_000
+            );
+        }
+    }
 }

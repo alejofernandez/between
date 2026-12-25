@@ -1,6 +1,6 @@
 import { render } from "preact";
-import { useRef } from "preact/hooks";
-import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Hunk, type Content, type Detail, type DetailReply } from "./contract";
+import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Row, type JoinedHunk, type JoinedText, type Content, type ShownDetail } from "./contract";
 import { createViewerChannel } from "./channel";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
@@ -19,29 +19,49 @@ const unavailableReasons = {
   unreadable: "A Git object of this file is missing, damaged or does not match its ID.",
 } as const;
 
-type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; session?: Session; comparison?: Comparison; selected?: string; detail?: DetailReply };
+type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; session?: Session; comparison?: Comparison; selected?: string; detail?: ShownDetail };
+type Detail = ShownDetail["detail"];
 
 function count(value: number) { return value.toLocaleString("en-US"); }
-function loadingMessage(comparison?: Comparison, progress?: Progress) {
+function loadingMessage(comparison?: Comparison, progress?: Progress, detail?: ShownDetail) {
   if (progress) return `Reading changed files… ${count(progress.received)} of ${count(progress.total)}`;
+  if (detail) return "Reading more rows…";
   return comparison ? "Reading file detail…" : "Reading comparison…";
 }
 function pathLabel(hex: string | null) { return hex === null ? "—" : displayBytes(hex); }
 function filePath(file: FileChange) { return pathLabel(file.newPath ?? file.oldPath); }
 function modeLabel(mode: FileChange["oldMode"]) { return mode === null ? "—" : `${modeLabels[mode]} (${mode})`; }
 
-function TextHunk({ hunk }: { hunk: Hunk }) {
+// The rows of one page. A loaded page never changes, so it is rendered once.
+function Rows({ rows }: { rows: Row[] }) {
+  return useMemo(() => <>{rows.map(row => <div key={`${row.old ?? "-"}:${row.new ?? "-"}`} role="row" class={`diff-row ${row.kind}`}>
+    <span role="cell" class="line-number old-number">{row.old ?? ""}</span>
+    <span role="cell" class="line-number new-number">{row.new ?? ""}</span>
+    <span role="cell" class="line-mark" aria-label={row.kind}>{rowMarks[row.kind]}</span>
+    <code role="cell" class="line-text">{displayText(row.text)}{row.ending !== "lf" && <span class="line-ending">{row.ending === "crlf" ? " CRLF" : " No newline"}</span>}</code>
+  </div>)}</>, [rows]);
+}
+
+function TextHunk({ hunk }: { hunk: JoinedHunk }) {
   return <section class="hunk" aria-label="Diff hunk">
     <h3 class="hunk-header">@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@</h3>
     <div class="hunk-rows" role="table" aria-label="Unified diff lines">
-      {hunk.rows.map(row => <div key={`${row.old ?? "-"}:${row.new ?? "-"}`} role="row" class={`diff-row ${row.kind}`}>
-        <span role="cell" class="line-number old-number">{row.old ?? ""}</span>
-        <span role="cell" class="line-number new-number">{row.new ?? ""}</span>
-        <span role="cell" class="line-mark" aria-label={row.kind}>{rowMarks[row.kind]}</span>
-        <code role="cell" class="line-text">{displayText(row.text)}{row.ending !== "lf" && <span class="line-ending">{row.ending === "crlf" ? " CRLF" : " No newline"}</span>}</code>
-      </div>)}
+      {hunk.pieces.map((rows, index) => <Rows key={index} rows={rows} />)}
     </div>
   </section>;
+}
+
+// Hunks are only added at the end, so their position identifies them. The start
+// of a hunk can change when its next rows arrive.
+function TextDiff({ detail, loading, more }: { detail: JoinedText; loading: boolean; more: () => void }) {
+  if (detail.hunks.length === 0) return <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div>;
+  return <>
+    {detail.hunks.map((hunk, index) => <TextHunk key={index} hunk={hunk} />)}
+    {detail.received < detail.total && <div class="more-rows">
+      <p id="rows-shown">Showing {count(detail.received)} of {count(detail.total)} rows</p>
+      <button id="more" class="read-button" type="button" aria-describedby="rows-shown" aria-disabled={loading} onClick={more}>Show more</button>
+    </div>}
+  </>;
 }
 
 function Contents({ old, next }: { old: Content | null; next: Content | null }) {
@@ -61,10 +81,19 @@ function ClosedFile({ detail, load }: { detail: Extract<Detail, { kind: "closed"
   </div>;
 }
 
-function FileDetail({ file, detail, load }: { file: FileChange; detail?: Detail; load: () => void }) {
+type Actions = { choose: (fileId: string) => void; load: () => void; more: () => void };
+
+function FileDetail({ file, detail, loading, load, more }: { file: FileChange; detail?: Detail; loading: boolean } & Pick<Actions, "load" | "more">) {
   const content = useRef<HTMLDivElement>(null);
   // The button disappears while the diff is read, so keep the focus in its place.
   const loadHere = () => { content.current?.focus(); load(); };
+  // "Show more" keeps the focus until the last page arrives and removes it.
+  const asked = useRef(false);
+  const moreHere = () => { asked.current = true; more(); };
+  useLayoutEffect(() => {
+    if (asked.current && document.activeElement === document.body) content.current?.focus({ preventScroll: true });
+    asked.current = false;
+  }, [detail]);
   return <article class="file-detail" aria-label="Selected file detail">
     <div class="detail-heading">
       <span class={`change-label ${file.change}`}>{labels[file.change]}</span>
@@ -77,7 +106,7 @@ function FileDetail({ file, detail, load }: { file: FileChange; detail?: Detail;
       </dl>
     </div>
     <div class="detail-content" id="file-content" ref={content} tabIndex={-1}>
-      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? detail.hunks.length ? detail.hunks.map(hunk => <TextHunk key={`${hunk.oldStart}:${hunk.newStart}`} hunk={hunk} />) : <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div> :
+      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} loading={loading} more={moreHere} /> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><dd>{detail.old === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.old) : detail.old}</dd><dt>New</dt><dd>{detail.new === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.new) : detail.new}</dd></dl>
@@ -89,7 +118,7 @@ function FileDetail({ file, detail, load }: { file: FileChange; detail?: Detail;
   </article>;
 }
 
-function Workspace({ view, choose, load }: { view: View & { comparison: Comparison }; choose: (fileId: string) => void; load: () => void }) {
+function Workspace({ view, choose, load, more }: { view: View & { comparison: Comparison } } & Actions) {
   const { comparison, detail, selected } = view;
   const loading = view.status !== "ready";
   const active = comparison.files.find(file => file.id === selected);
@@ -104,7 +133,7 @@ function Workspace({ view, choose, load }: { view: View & { comparison: Comparis
       </li>)}</ul>
       {comparison.files.length === 0 && <p class="empty-list">No changed files.</p>}
     </nav>
-    {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} load={load} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
+    {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} loading={loading} load={load} more={more} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
   </div>;
 }
 
@@ -117,7 +146,7 @@ function Unlisted({ total }: { total: number }) {
   </div>;
 }
 
-function Viewer({ view, read, choose, load }: { view: View; read: () => void; choose: (fileId: string) => void; load: () => void }) {
+function Viewer({ view, read, ...actions }: { view: View; read: () => void } & Actions) {
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
       <div><h1 id="diff">{view.comparison ? displayText(view.comparison.text) : "Synthetic comparison"}</h1>
@@ -126,7 +155,7 @@ function Viewer({ view, read, choose, load }: { view: View; read: () => void; ch
       <button id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>
     </header>
     <p id="status" class="viewer-status" role="status">{view.message}</p>
-    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} choose={choose} load={load} /> :
+    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} {...actions} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
   </main>;
 }
@@ -134,9 +163,9 @@ function Viewer({ view, read, choose, load }: { view: View; read: () => void; ch
 const root = document.getElementById("app")!;
 let view: View = { status: "connecting", message: "Connecting to Between…" };
 const channel = createViewerChannel({
-  loading(session, comparison, selected, progress) { view = { status: "loading", message: loadingMessage(comparison, progress), session, comparison, selected }; update(); },
+  loading(session, comparison, selected, progress, detail) { view = { status: "loading", message: loadingMessage(comparison, progress, detail), session, comparison, selected, detail }; update(); },
   ready(session, comparison, selected, detail) { view = { status: "ready", message: comparison.listed ? "Comparison ready" : "Changed files not listed", session, comparison, selected, detail }; update(); },
   closed(message) { view = { status: "closed", message }; update(); },
 });
-function update() { render(<Viewer view={view} read={channel.readComparison} choose={channel.selectFile} load={channel.loadSelected} />, root); }
+function update() { render(<Viewer view={view} read={channel.readComparison} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} />, root); }
 update();

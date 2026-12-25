@@ -55,6 +55,7 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .deletion .line-mark { color: #a40e26; }
 .line-text { padding: 3px 12px 3px 2px; white-space: pre; font: inherit; }
 .line-ending { color: #57606a; font-size: 10px; padding: 0 4px; margin-left: 8px; border: 1px solid #8c959f80; border-radius: 3px; }
+.more-rows { display: flex; align-items: center; gap: 16px; color: #57606a; }
 .notice { padding: 20px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; }
 .notice h2, .notice h3 { font-size: 15px; margin-bottom: 8px; }
 .notice p, .empty-list { color: #57606a; line-height: 1.5; }
