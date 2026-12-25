@@ -457,7 +457,7 @@ fn linked_head_is_only_read_from_the_authorized_worktree() {
     );
 }
 
-// M1-07, SR-31, SR-32: aggregate limits count repeated metadata, files and decoding.
+// M1-07, SR-31, SR-32: aggregate limits count metadata once, files and decoding.
 #[test]
 fn resolution_uses_one_budget_and_one_compact_commit_cache() {
     let repo = Repo::new();
@@ -476,7 +476,7 @@ fn resolution_uses_one_budget_and_one_compact_commit_cache() {
         )
     };
     let config_bytes = fs::metadata(repo.git.join("config")).unwrap().len() as usize;
-    let file_bytes = 3 * config_bytes
+    let file_bytes = config_bytes
         + fs::metadata(repo.loose_path(root)).unwrap().len() as usize
         + fs::metadata(repo.loose_path(tip)).unwrap().len() as usize;
     let mut measured = Resolution::new(&reader, &cancelled, ReadBudget::comparison(), 1).unwrap();
@@ -495,8 +495,7 @@ fn resolution_uses_one_budget_and_one_compact_commit_cache() {
         files,
         work,
         lookups,
-        deadline: None,
-        packs: Default::default(),
+        ..ReadBudget::unlimited()
     };
     assert!(resolve(budget(file_bytes, object_work, 2), 1).is_ok());
     assert_eq!(

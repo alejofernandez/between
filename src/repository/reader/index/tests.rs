@@ -493,7 +493,7 @@ fn comparison_shares_reduced_read_and_leaf_limits() {
         assert_eq!(entry.content(), CapturedContent::NotCaptured);
     }
     let ids = [tip_id, tree, blob];
-    let files_exact = 4 * fs::metadata(repo.git.join("config")).unwrap().len() as usize
+    let files_exact = fs::metadata(repo.git.join("config")).unwrap().len() as usize
         + fs::metadata(repo.git.join("index")).unwrap().len() as usize
         + ids
             .iter()

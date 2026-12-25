@@ -134,7 +134,7 @@ struct Resolution<'a> {
     cancelled: &'a AtomicBool,
     budget: ReadBudget,
     parents_remaining: usize,
-    packed: BTreeMap<Vec<u8>, ObjectId>,
+    packed: Rc<PackedRefs>,
     refs: BTreeMap<Vec<u8>, Option<RefValue>>,
     commits: BTreeMap<ObjectId, CommitNode>,
 }

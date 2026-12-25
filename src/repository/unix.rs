@@ -215,6 +215,21 @@ impl AuthorizedDirectory {
         })
     }
 
+    /// What `CheckedFile::stamp` would give for this entry, without opening it.
+    /// Equal stamps mean that the entry still passes the checks made on opening.
+    pub(super) fn entry_stamp(&self, relative: &Path) -> Result<Option<fs::Stat>, LayoutError> {
+        let components = self.checked_components(relative)?;
+        let (name, parents) = components.split_last().ok_or(LayoutError::InvalidPath)?;
+        let Some(parent) = self.open_directories_optional(parents)? else {
+            return Ok(None);
+        };
+        match fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(entry) => Ok(Some(entry)),
+            Err(Errno::NOENT) => Ok(None),
+            Err(_) => Err(LayoutError::Unavailable),
+        }
+    }
+
     fn metadata_child(&self, components: &[&OsStr]) -> Result<Self, LayoutError> {
         let fd = self.open_directories(components)?;
         let mut path = self.display_path.clone();
@@ -346,7 +361,8 @@ impl AuthorizedDirectory {
 }
 
 /// An opened regular file whose identity was verified. Consumers must finish
-/// with `read` or `verify` before trusting anything taken from it.
+/// with `read` or `verify` before trusting anything taken from it, or keep it
+/// as an `OpenedFile`.
 pub(super) struct CheckedFile<'a> {
     parent: OwnedFd,
     name: &'a OsStr,
@@ -357,6 +373,21 @@ pub(super) struct CheckedFile<'a> {
 impl CheckedFile<'_> {
     pub(super) fn size(&self) -> Result<usize, LayoutError> {
         usize::try_from(self.stamp.st_size).map_err(|_| LayoutError::LimitExceeded)
+    }
+
+    /// The state in which the file was opened.
+    pub(super) fn stamp(&self) -> fs::Stat {
+        self.stamp
+    }
+
+    /// Keep the file open for reads at chosen offsets.
+    pub(super) fn keep_open(self) -> Result<OpenedFile, LayoutError> {
+        Ok(OpenedFile {
+            size: u64::try_from(self.stamp.st_size).map_err(|_| LayoutError::Unavailable)?,
+            file: self.file,
+            #[cfg(test)]
+            place: (self.parent, self.name.to_owned()),
+        })
     }
 
     /// Up to `limit` leading bytes. A later `read` still starts at the beginning.
@@ -409,6 +440,42 @@ impl CheckedFile<'_> {
         }
         self.verify()?;
         Ok(result)
+    }
+}
+
+/// A checked file that stays readable when its name is removed or replaced.
+/// Later changes to its content are not detected here, so the consumer must
+/// establish every byte it uses from the content itself.
+pub(super) struct OpenedFile {
+    file: std::fs::File,
+    size: u64,
+    #[cfg(test)]
+    place: (OwnedFd, std::ffi::OsString),
+}
+
+impl OpenedFile {
+    /// The size when the file was opened.
+    pub(super) fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Append exactly `length` bytes found at `offset`.
+    pub(super) fn read_at(
+        &self,
+        offset: u64,
+        length: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<(), LayoutError> {
+        let start = output.len();
+        output
+            .try_reserve_exact(length)
+            .map_err(|_| LayoutError::LimitExceeded)?;
+        output.resize(start + length, 0);
+        #[cfg(test)]
+        race::point(&self.place.0, &self.place.1);
+        self.file
+            .read_exact_at(&mut output[start..], offset)
+            .map_err(|_| LayoutError::Unavailable)
     }
 }
 

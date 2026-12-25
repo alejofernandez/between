@@ -1,19 +1,20 @@
 //! Byte-oriented Gitoxide integration. All filesystem access goes through the layout grant.
 use super::{
     AuthorizedDirectory, CapturedEntry, CapturedEntryKind, LayoutError, MAX_SIDE_FILES,
-    RepositoryLayout,
+    RepositoryLayout, unix::same_stamp,
 };
 use gix_hash::{Kind as HashKind, ObjectId};
 use gix_object::{Kind, ObjectRef};
 use std::{
     collections::BTreeMap,
     path::Path,
+    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 const CONFIG_LIMIT: usize = 64 * 1024;
-const PACKED_REFS_LIMIT: usize = 1024 * 1024;
+const PACKED_REFS_LIMIT: usize = 8 * 1024 * 1024;
 const OBJECT_LIMIT: usize = 4 * 1024 * 1024;
 const HEADER_LIMIT: usize = 64;
 /// Compressed bytes examined to learn the size of a loose object.
@@ -143,6 +144,14 @@ impl Located {
     }
 }
 
+type PackedRefs = BTreeMap<Vec<u8>, ObjectId>;
+
+/// Metadata files validated by one operation, and their state at that time.
+struct Metadata {
+    stamps: [Option<rustix::fs::Stat>; 3],
+    packed_refs: Rc<PackedRefs>,
+}
+
 pub struct RepositoryReader {
     layout: RepositoryLayout,
     objects: AuthorizedDirectory,
@@ -155,24 +164,13 @@ impl RepositoryReader {
         Ok(reader)
     }
 
+    /// Check the repository metadata, and return the packed references. Files
+    /// that did not change since this operation read them are not read again.
     fn validate_metadata(
         &self,
         budget: &mut ReadBudget,
         cancelled: &AtomicBool,
-    ) -> Result<BTreeMap<Vec<u8>, ObjectId>, ReaderError> {
-        let common = self.layout.common_dir();
-        let config = budget
-            .read(common, Path::new("config"), CONFIG_LIMIT, cancelled)?
-            .ok_or(LayoutError::Unavailable)?;
-        let version = validate_config(&config, None, budget, cancelled)?;
-        if let Some(config) = budget.read(
-            self.layout.git_dir(),
-            Path::new("config.worktree"),
-            CONFIG_LIMIT,
-            cancelled,
-        )? {
-            validate_config(&config, Some(version), budget, cancelled)?;
-        }
+    ) -> Result<Rc<PackedRefs>, ReaderError> {
         for path in ["info/alternates", "info/http-alternates"] {
             budget.check(cancelled)?;
             if self.objects.entry_exists(Path::new(path))? {
@@ -180,35 +178,56 @@ impl RepositoryReader {
             }
         }
         budget.check(cancelled)?;
+        let common = self.layout.common_dir();
         if common.entry_exists(Path::new("refs/replace"))? {
             return Err(ReaderError::UnsupportedMetadata);
         }
-        let mut packed = BTreeMap::new();
-        if let Some(bytes) = budget.read(
-            common,
-            Path::new("packed-refs"),
-            PACKED_REFS_LIMIT,
-            cancelled,
-        )? {
-            for reference in gix_ref::packed::Iter::new(&bytes, HashKind::Sha1)
-                .map_err(|_| ReaderError::InvalidPackedRefs)?
-            {
+        let files = [
+            (common, "config", CONFIG_LIMIT),
+            (self.layout.git_dir(), "config.worktree", CONFIG_LIMIT),
+            (common, "packed-refs", PACKED_REFS_LIMIT),
+        ];
+        if let Some(known) = &budget.metadata {
+            let mut unchanged = true;
+            for ((directory, name, _), stamp) in files.iter().zip(&known.stamps) {
                 budget.check(cancelled)?;
-                let reference = reference.map_err(|_| ReaderError::InvalidPackedRefs)?;
-                let name = reference.name.as_bstr();
-                if name.starts_with(b"refs/replace/") || name == b"refs/replace" {
-                    return Err(ReaderError::UnsupportedMetadata);
-                }
-                revision::validate_size(name).map_err(|_| ReaderError::InvalidPackedRefs)?;
-                let id = ObjectId::from_hex(reference.target)
-                    .map_err(|_| ReaderError::InvalidPackedRefs)?;
-                if packed.insert(name.to_vec(), id).is_some() {
-                    return Err(ReaderError::InvalidPackedRefs);
-                }
+                unchanged &= match (stamp, directory.entry_stamp(Path::new(name))?) {
+                    (Some(before), Some(now)) => same_stamp(before, &now),
+                    (None, None) => true,
+                    _ => false,
+                };
+            }
+            if unchanged {
+                return Ok(Rc::clone(&known.packed_refs));
             }
         }
-        budget.check(cancelled)?;
-        Ok(packed)
+        // Read all of them again, because the worktree's configuration is only
+        // valid together with the common one.
+        budget.metadata = None;
+        let mut stamps = [None; 3];
+        let mut contents = [None, None, None];
+        for (n, (directory, name, limit)) in files.into_iter().enumerate() {
+            budget.check(cancelled)?;
+            if let Some(file) = directory.open_optional_file(Path::new(name))? {
+                stamps[n] = Some(file.stamp());
+                let bytes = file.read(limit.min(budget.files))?;
+                ReadBudget::charge(&mut budget.files, bytes.len())?;
+                contents[n] = Some(bytes);
+            }
+        }
+        let [config, worktree_config, packed_refs] = contents;
+        let config = config.ok_or(LayoutError::Unavailable)?;
+        let version = validate_config(&config, None, budget, cancelled)?;
+        if let Some(config) = worktree_config {
+            validate_config(&config, Some(version), budget, cancelled)?;
+        }
+        let packed_refs = parse_packed_refs(&packed_refs.unwrap_or_default(), budget, cancelled)?;
+        let packed_refs = Rc::new(packed_refs);
+        budget.metadata = Some(Metadata {
+            stamps,
+            packed_refs: Rc::clone(&packed_refs),
+        });
+        Ok(packed_refs)
     }
 
     pub fn read_object(
@@ -287,12 +306,7 @@ impl RepositoryReader {
         let prefix = file.prefix(LOOSE_PREFIX)?;
         let (kind, size, offset) = loose_header(&prefix)?;
         if size > limit || stored > OBJECT_LIMIT {
-            // An incompressible object is stored slightly larger than its content.
-            // Anything beyond that is not an honest encoding of the declared size.
-            if size <= OBJECT_LIMIT
-                && stored > OBJECT_LIMIT
-                && stored > size + size / 1024 + 2 * HEADER_LIMIT
-            {
+            if size <= OBJECT_LIMIT && stored > OBJECT_LIMIT && stored > largest_encoding(size) {
                 return Err(ReaderError::LimitExceeded);
             }
             ReadBudget::charge(&mut budget.files, prefix.len())?;
@@ -332,6 +346,32 @@ impl RepositoryReader {
         budget.check(cancelled)?;
         Ok(Located::Object(object))
     }
+}
+
+fn parse_packed_refs(
+    bytes: &[u8],
+    budget: &ReadBudget,
+    cancelled: &AtomicBool,
+) -> Result<PackedRefs, ReaderError> {
+    let mut packed = BTreeMap::new();
+    for reference in gix_ref::packed::Iter::new(bytes, HashKind::Sha1)
+        .map_err(|_| ReaderError::InvalidPackedRefs)?
+    {
+        budget.check(cancelled)?;
+        let reference = reference.map_err(|_| ReaderError::InvalidPackedRefs)?;
+        let name = reference.name.as_bstr();
+        if name.starts_with(b"refs/replace/") || name == b"refs/replace" {
+            return Err(ReaderError::UnsupportedMetadata);
+        }
+        revision::validate_size(name).map_err(|_| ReaderError::InvalidPackedRefs)?;
+        let id =
+            ObjectId::from_hex(reference.target).map_err(|_| ReaderError::InvalidPackedRefs)?;
+        if packed.insert(name.to_vec(), id).is_some() {
+            return Err(ReaderError::InvalidPackedRefs);
+        }
+    }
+    budget.check(cancelled)?;
+    Ok(packed)
 }
 
 fn validate_config(
@@ -458,6 +498,12 @@ fn inflate_prefix<'a>(input: &[u8], output: &'a mut [u8]) -> Option<&'a [u8]> {
     }
 }
 
+/// The most bytes that an honest encoding of `size` bytes takes, with its header.
+/// Content that does not compress is stored slightly larger than it is.
+const fn largest_encoding(size: usize) -> usize {
+    size + size / 1024 + 2 * HEADER_LIMIT
+}
+
 /// The kind, declared size and length of a canonical loose object header.
 fn loose_header(compressed: &[u8]) -> Result<(Kind, usize, usize), ReaderError> {
     let mut output = [0; HEADER_LIMIT];
@@ -526,13 +572,15 @@ fn capture_time() -> Instant {
 // Checks are cooperative. A bounded filesystem or library call may finish after
 // the deadline, so check again before returning or publishing captured data.
 // Standalone object lookups retain their original per-lookup limits.
-// Verified packs are kept for the same lifetime, so an operation reads each once.
+// Verified pack indices and metadata are kept for the same lifetime, so an
+// operation reads each once.
 struct ReadBudget {
     files: usize,
     work: usize,
     lookups: usize,
     deadline: Option<Instant>,
     packs: pack::PackCache,
+    metadata: Option<Metadata>,
 }
 impl ReadBudget {
     fn comparison() -> Self {
@@ -542,6 +590,7 @@ impl ReadBudget {
             lookups: 16384,
             deadline: Some(capture_time() + Duration::from_secs(30)),
             packs: Default::default(),
+            metadata: None,
         }
     }
     /// Both sides of one file that is loaded on request. The deadline leaves time
@@ -563,6 +612,7 @@ impl ReadBudget {
             lookups: usize::MAX,
             deadline: None,
             packs: Default::default(),
+            metadata: None,
         }
     }
     fn charge(remaining: &mut usize, amount: usize) -> Result<(), ReaderError> {
