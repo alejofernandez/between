@@ -34,7 +34,7 @@ The conversion deadline is now 4.5 seconds, so that a limit can be reported befo
 - A large object whose stored form exceeds 4 MiB can be offered as openable and then return `limit`.
 - An unrelated change in a parent directory during a read can return `changed`. The reviewer can try again.
 - Loading time was not measured for the largest supported packs. A very slow open can still reach the host timeout, which ends the session.
-- A diff with more than 2,048 rows remains unavailable, also after opening. Large lockfile updates can reach this.
+- A diff with more than 2,048 rows was unavailable, also after opening. [ADR 0030](0030-paged-text-diffs.md) shows it in pages, with RPC version 5.
 
 ## Evidence
 

@@ -2,6 +2,8 @@
 
 Status: implemented and locally verified with synthetic snapshots. [ADR 0018](0018-computed-synthetic-diff-contract.md) connects the engine to the synthetic demo session, transport and viewer. Repository-backed wire integration remains pending.
 
+[ADR 0030](0030-paged-text-diffs.md) replaces the line, row, hunk, trace and work limits below, and restarts long searches instead of failing.
+
 ## Decision
 
 Build a borrowed change manifest from one immutable comparison snapshot. Retain its generation and raw base/target entry references. Merge ordered raw paths and identify additions, deletions, modifications, and type or mode changes. Match same-path entries first. Infer exact renames only for unique unmatched additions and deletions sharing an object ID and compatible entry family (regular, symlink or gitlink). Keep ambiguous candidates separate. Preserve executable mode changes on regular-file renames. Sort by target path, or base path for deletions.

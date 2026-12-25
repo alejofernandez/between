@@ -35,3 +35,4 @@ Individual decision records will be added as the design and technical investigat
 - [0027 — Filesystem containment checks and evidence](0027-filesystem-containment-evidence.md)
 - [0028 — Read packs by position](0028-positional-pack-reads.md)
 - [0029 — Accept object files with more than one link](0029-shared-object-files.md)
+- [0030 — Show long text diffs in pages](0030-paged-text-diffs.md)

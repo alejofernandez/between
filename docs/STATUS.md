@@ -79,9 +79,11 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-028](stories/US-028.md) landed at `93bb3b0`. Repositories that share object files with a local clone can be opened. See [ADR 0029](adr/0029-shared-object-files.md).
 
+[US-029](stories/US-029.md) landed at `35e4549`. Long text diffs are shown completely, one page at a time, with RPC version 5. See [ADR 0030](adr/0030-paged-text-diffs.md).
+
 ## Next steps
 
-1. [US-029](stories/US-029.md) is assigned: show diffs above 2,048 rows in pages.
+1. Decide how to show files with a line above 4,096 bytes, such as minified files. Their diff is still unavailable.
 2. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). Browser isolation review is deferred, and real-data acceptance remains open.
 3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
