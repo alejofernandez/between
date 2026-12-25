@@ -631,6 +631,29 @@ mod tests {
         assert_eq!(encode(1, "x", &budget), Err(ConversionError::Cancelled));
     }
 
+    #[test]
+    fn api_document_limits_match_the_backend() {
+        let (_, rest) = include_str!("../../docs/API.md")
+            .split_once("\n```json limits\n")
+            .unwrap();
+        let (json, _) = rest.split_once("\n```").unwrap();
+        let limits: serde_json::Value = serde_json::from_str(json).unwrap();
+        for (name, value) in [
+            ("files", MAX_FILES),
+            ("pathBytes", MAX_PATH_TOTAL),
+            ("path", MAX_PATH_FIELD),
+            ("hunks", MAX_HUNKS),
+            ("rows", MAX_ROWS),
+            ("field", MAX_FIELD),
+            ("line", MAX_LINE),
+            ("textBytes", MAX_RESPONSE),
+            ("responseBytes", MAX_RESPONSE),
+        ] {
+            assert_eq!(limits[name], value, "{name}");
+        }
+        assert_eq!(limits["largeBytes"], crate::diff::LARGE_FILE_BYTES);
+    }
+
     const CMP: &str = "fixture";
 
     // Modified files share a raw path on both sides; `length` is that raw length.

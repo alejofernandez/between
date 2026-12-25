@@ -51,6 +51,7 @@ This documentation uses four status labels:
 - [Threat model](docs/THREAT_MODEL.md) — assets, trust boundaries, threats, and limits.
 - [Security requirements](docs/SECURITY_REQUIREMENTS.md) — testable security requirements.
 - [Architecture](docs/ARCHITECTURE.md) — current design and unresolved choices.
+- [Browser and CLI API](docs/API.md) — routes, messages and limits, with tested examples.
 - [Roadmap](docs/ROADMAP.md) — milestones and technical investigations.
 - [Work breakdown](docs/WORK_BREAKDOWN.md) — active stories, dependencies, assignments and status.
 - [Project status](docs/STATUS.md) — current state and next steps.

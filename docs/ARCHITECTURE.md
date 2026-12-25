@@ -96,7 +96,7 @@ The M0 application passed smoke tests on Chromium, Firefox and WebKit. [SPIKE-00
 
 US-016 implements the Preact renderer, shared host and viewer validator, and exact-path static stylesheet CSP allowance. US-017 computes the demo manifest and selected detail using the bounded diff engine and RPC version 2. The authenticated session summary supplies comparison and generation. The host bounds HTTP response reading and validates each manifest/detail request and reply; the viewer independently validates and renders the selected detail. A single reserved blocking worker keeps computation outside the HTTP event loop. Real-data transport remains pending. See [ADR 0017](adr/0017-synthetic-diff-viewer.md) and [ADR 0018](adr/0018-computed-synthetic-diff-contract.md).
 
-The viewer should use a host-independent, typed request and response contract. JSON-RPC is the proposed protocol, with future MCP Apps compatibility as an evaluation criterion. Only the standalone host communicates with the HTTP backend. The browser isolation spike will also evaluate navigation-based data disclosure, which CSP alone may be unable to prevent.
+[API.md](API.md) documents the implemented contract. The viewer should use a host-independent, typed request and response contract. JSON-RPC is the proposed protocol, with future MCP Apps compatibility as an evaluation criterion. Only the standalone host communicates with the HTTP backend. The browser isolation spike will also evaluate navigation-based data disclosure, which CSP alone may be unable to prevent.
 
 ## Repository adapter
 

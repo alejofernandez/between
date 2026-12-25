@@ -1,0 +1,502 @@
+# Browser and CLI API
+
+This is the contract between the `between` process and the page it serves. It covers RPC version 4. Only the synthetic `--demo` uses it today. The repository backend speaks the same protocol in tests, and showing real repository data in the browser is still a pending decision.
+
+The API is internal. The only supported client is the viewer embedded in the same binary, so a version is replaced, not kept alongside older ones.
+
+**This page is tested.** Each `request` below is sent to the demo backend, and the answer must equal the `reply` that follows it. The browser validator must accept both. The limits block must equal the constants in the browser code, and those that the backend shares. See [Changing the API](#changing-the-api).
+
+## Overview
+
+```text
+between process  <--- HTTP on 127.0.0.1 --->  host page  <--- MessagePort --->  viewer
+owns the data                                 holds the token                   sandboxed iframe
+and all authority                             checks every message              shows the diff
+```
+
+The viewer has no network access and never sees the token. It sends a request object to the host page. The host checks it, adds the token, sends the same object over HTTP, checks the reply, and passes the reply on. The checks in the browser are an additional layer: the backend authorizes every request itself.
+
+## HTTP
+
+The server listens on a random port of `127.0.0.1`, over HTTP/1.1, and closes each connection after one response.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /` | Host page |
+| `GET /viewer` | Viewer page, loaded in the sandboxed iframe |
+| `GET /host.js`, `/viewer.js`, `/style.css` | Embedded assets |
+| `POST /api/session/redeem` | Exchange the launch ticket for a session token |
+| `POST /api/rpc` | Every other operation |
+
+Every request must have the exact `Host` of the server and no query string. Both `POST` routes also need:
+
+- `Origin` equal to the server's own origin;
+- `Content-Type: application/json`, without parameters;
+- a JSON object of at most 16 KiB with exactly the documented fields. Unknown or missing fields are rejected.
+
+`/api/rpc` also needs `Authorization: Bearer <token>`.
+
+### Errors
+
+Errors carry no detail, so that they reveal nothing about the session or the repository. The body is always `{"error":"request rejected"}`, except for `431`, which the HTTP library answers itself.
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Malformed request, unknown operation, or a value outside its limits |
+| `403` | Wrong host or origin, missing or invalid credentials, expired session, denied operation, another request still running, or a failure while computing the reply |
+| `404`, `405` | Unknown path, or wrong method |
+| `413`, `431` | Body or headers too large |
+| `500` | Internal error while building a response |
+
+The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
+
+## Session
+
+1. `between` prints or opens `http://127.0.0.1:<port>/#ticket=<64 hex digits>`. The ticket is in the fragment, so the browser does not send it with the page request. The host removes it from the address bar.
+2. The host sends `{"ticket": "<64 hex digits>"}` to `/api/session/redeem` and receives `{"token": "<64 hex digits>"}`. A ticket works once.
+3. The host keeps the token in memory only.
+
+| Default lifetime | Value |
+| --- | --- |
+| Unused ticket | 60 seconds |
+| Session without successful activity | 15 minutes |
+| Session in total | 2 hours |
+
+`--ticket-ttl`, `--idle-timeout` and `--session-ttl` change these. The process exits when any of them ends. An `unavailable` detail or a rejected request does not count as activity.
+
+## RPC
+
+A request has the protocol version `v`, an `id` chosen by the caller (a positive integer up to 2^53 - 1), the operation `op`, and the `resource` it applies to. A reply is `{v, id, result}` with the same `v` and `id`.
+
+| Operation | Scope | `resource` | Other fields |
+| --- | --- | --- | --- |
+| [`session:read`](#sessionread) | `session:read` | `null` | None |
+| [`diff:manifest`](#diffmanifest) | `diff:read` | Comparison ID | `generation`, `after` |
+| [`diff:detail`](#diffdetail) | `diff:read` | Comparison ID | `generation`, `fileId`, `open` |
+
+The backend works on one request at a time, and the viewer waits for each reply before sending the next request. The usual order is `session:read`, then `diff:manifest` until the list is complete, then `diff:detail` for each file the user selects.
+
+Shared values:
+
+- **Comparison ID:** `demo-a` or `demo-b`. A session can read only its own comparison.
+- **`generation`:** identifies one captured state of the comparison, from 1 to 2,147,483,647. A request for another generation is denied. The demo is always at 1.
+- **Raw bytes:** paths and symlink targets are not always valid text, so they are sent as lowercase hexadecimal bytes. `7372632f61` is `src/a`.
+
+### session:read
+
+Returns what this session may read.
+
+```json request
+{"v": 4, "id": 1, "op": "session:read", "resource": null}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 1,
+  "result": {"comparison": "demo-a", "generation": 1, "scopes": ["session:read", "diff:read"]}
+}
+```
+
+### diff:manifest
+
+Returns the changed files, one page at a time. `after` is the number of files already received, so the first request uses 0. A page holds as many files as fit in one reply.
+
+```json request
+{"v": 4, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 2,
+  "result": {
+    "id": "demo-a",
+    "text": "Synthetic comparison A: added greeting",
+    "generation": 1,
+    "listed": true,
+    "total": 14,
+    "after": 0,
+    "files": [
+      {"id": "f1", "change": "modified", "oldPath": "6173736574732f69636f6e2e62696e", "newPath": "6173736574732f69636f6e2e62696e", "oldMode": "100644", "newMode": "100644", "closed": null},
+      {"id": "f2", "change": "type-changed", "oldPath": "636f6e666967", "newPath": "636f6e666967", "oldMode": "100644", "newMode": "120000", "closed": null},
+      {"id": "f3", "change": "modified", "oldPath": "63757272656e74", "newPath": "63757272656e74", "oldMode": "120000", "newMode": "120000", "closed": null},
+      {"id": "f4", "change": "modified", "oldPath": "646174612f617263686976652e637376", "newPath": "646174612f617263686976652e637376", "oldMode": "100644", "newMode": "100644", "closed": "large"},
+      {"id": "f5", "change": "modified", "oldPath": "646174612f7265636f7264732e637376", "newPath": "646174612f7265636f7264732e637376", "oldMode": "100644", "newMode": "100644", "closed": "large"},
+      {"id": "f6", "change": "renamed", "oldPath": "646f63732f696e74726f2e6d64", "newPath": "646f63732f6f766572766965772e6d64", "oldMode": "100644", "newMode": "100644", "closed": null},
+      {"id": "f7", "change": "added", "oldPath": null, "newPath": "67656e6572617465642f6c617267652e747874", "oldMode": null, "newMode": "100644", "closed": null},
+      {"id": "f8", "change": "modified", "oldPath": "7061636b6167652d6c6f636b2e6a736f6e", "newPath": "7061636b6167652d6c6f636b2e6a736f6e", "oldMode": "100644", "newMode": "100644", "closed": "lockfile"},
+      {"id": "f9", "change": "mode-changed", "oldPath": "736372697074732f636865636b2e7368", "newPath": "736372697074732f636865636b2e7368", "oldMode": "100644", "newMode": "100755", "closed": null},
+      {"id": "f10", "change": "added", "oldPath": null, "newPath": "7372632f3c623e6c69746572616c3c2f623e262271756f746573222dff2e7473", "oldMode": null, "newMode": "100644", "closed": null},
+      {"id": "f11", "change": "added", "oldPath": null, "newPath": "7372632f656d7074792e7473", "oldMode": null, "newMode": "100644", "closed": null},
+      {"id": "f12", "change": "modified", "oldPath": "7372632f6772656574696e672e7473", "newPath": "7372632f6772656574696e672e7473", "oldMode": "100644", "newMode": "100644", "closed": null},
+      {"id": "f13", "change": "deleted", "oldPath": "7372632f6c65676163792e7473", "newPath": null, "oldMode": "100644", "newMode": null, "closed": null},
+      {"id": "f14", "change": "modified", "oldPath": "76656e646f722f6578616d706c65", "newPath": "76656e646f722f6578616d706c65", "oldMode": "160000", "newMode": "160000", "closed": null}
+    ]
+  }
+}
+```
+
+The list is complete when `after` plus the number of `files` equals `total`. Until then, request the next page with `after` set to the number of files received so far. A page is never empty unless `total` is 0. An `after` beyond the list is denied.
+
+When `listed` is `false`, there are too many changed files or path bytes to list. `total` is still correct, `files` is empty, and every `diff:detail` request is denied.
+
+| File field | Meaning |
+| --- | --- |
+| `id` | `f1`, `f2` and so on: the position in the whole list. Valid only for this comparison and generation |
+| `change` | `added`, `deleted`, `modified`, `renamed`, `mode-changed` or `type-changed` |
+| `oldPath`, `newPath` | Raw bytes. `null` when the file does not exist on that side |
+| `oldMode`, `newMode` | `100644` file, `100755` executable, `120000` symlink, `160000` submodule, or `null` |
+| `closed` | Why the content is not loaded by default, or `null` |
+
+| `closed` | Rule. The first match applies |
+| --- | --- |
+| `lockfile` | The name is on the built-in list of lockfiles |
+| `large` | One side is above 512 KiB |
+| `deferred` | The comparison already holds its maximum of 64 MiB of content |
+
+### diff:detail
+
+Returns one file of the list. `open` is `false` for an ordinary read. Set it to `true` only to load a closed file whose detail says `openable`. Any other use of `true` is denied.
+
+`detail.kind` determines the other fields. In all of them, `old` or `new` is `null` when the file does not exist on that side.
+
+#### text
+
+```json request
+{
+  "v": 4,
+  "id": 15,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f13",
+  "open": false
+}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 15,
+  "result": {
+    "id": "demo-a",
+    "generation": 1,
+    "fileId": "f13",
+    "detail": {
+      "kind": "text",
+      "hunks": [
+        {
+          "oldStart": 1,
+          "oldCount": 1,
+          "newStart": 0,
+          "newCount": 0,
+          "rows": [
+            {"kind": "deletion", "old": 1, "new": null, "text": "export const legacy = true;", "ending": "lf"}
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+| Hunk or row field | Meaning |
+| --- | --- |
+| `oldStart`, `newStart` | First line of the hunk, counted from 1. With a count of 0, the line before the hunk |
+| `oldCount`, `newCount` | Lines the hunk covers on each side |
+| `kind` | `context`, `addition` or `deletion` |
+| `old`, `new` | Line number on each side. `null` on the side where the row does not exist |
+| `text` | The line as UTF-8, without its ending. It is untrusted and must never be used as HTML |
+| `ending` | `lf`, `crlf`, or `none` for a last line without a line ending |
+
+An added or deleted empty file has no hunks.
+
+#### closed
+
+The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. `openable` is `false` when a side is above 4 MiB.
+
+```json request
+{
+  "v": 4,
+  "id": 10,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f8",
+  "open": false
+}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 10,
+  "result": {
+    "id": "demo-a",
+    "generation": 1,
+    "fileId": "f8",
+    "detail": {
+      "kind": "closed",
+      "reason": "lockfile",
+      "old": {"size": 127, "oid": "1212121212121212121212121212121212121212"},
+      "new": {"size": 127, "oid": "1515151515151515151515151515151515151515"},
+      "openable": true
+    }
+  }
+}
+```
+
+Loading it on request:
+
+```json request
+{
+  "v": 4,
+  "id": 17,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f8",
+  "open": true
+}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 17,
+  "result": {
+    "id": "demo-a",
+    "generation": 1,
+    "fileId": "f8",
+    "detail": {
+      "kind": "text",
+      "hunks": [
+        {
+          "oldStart": 3,
+          "oldCount": 7,
+          "newStart": 3,
+          "newCount": 7,
+          "rows": [
+            {"kind": "context", "old": 3, "new": 3, "text": "  \"lockfileVersion\": 3,", "ending": "lf"},
+            {"kind": "context", "old": 4, "new": 4, "text": "  \"packages\": {", "ending": "lf"},
+            {"kind": "context", "old": 5, "new": 5, "text": "    \"node_modules/example\": {", "ending": "lf"},
+            {"kind": "addition", "old": null, "new": 6, "text": "      \"version\": \"1.0.1\"", "ending": "lf"},
+            {"kind": "deletion", "old": 6, "new": null, "text": "      \"version\": \"1.0.0\"", "ending": "lf"},
+            {"kind": "context", "old": 7, "new": 7, "text": "    }", "ending": "lf"},
+            {"kind": "context", "old": 8, "new": 8, "text": "  }", "ending": "lf"},
+            {"kind": "context", "old": 9, "new": 9, "text": "}", "ending": "lf"}
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+#### binary
+
+```json request
+{
+  "v": 4,
+  "id": 3,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f1",
+  "open": false
+}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 3,
+  "result": {
+    "id": "demo-a",
+    "generation": 1,
+    "fileId": "f1",
+    "detail": {
+      "kind": "binary",
+      "old": {"size": 2, "oid": "0505050505050505050505050505050505050505"},
+      "new": {"size": 2, "oid": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"}
+    }
+  }
+}
+```
+
+#### symlink
+
+The raw bytes of each target. The link is never followed.
+
+```json request
+{
+  "v": 4,
+  "id": 5,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f3",
+  "open": false
+}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 5,
+  "result": {
+    "id": "demo-a",
+    "generation": 1,
+    "fileId": "f3",
+    "detail": {"kind": "symlink", "old": "6f6c64ff", "new": "6e6577fe"}
+  }
+}
+```
+
+#### gitlink
+
+The recorded commit of a submodule.
+
+```json request
+{
+  "v": 4,
+  "id": 16,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f14",
+  "open": false
+}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 16,
+  "result": {
+    "id": "demo-a",
+    "generation": 1,
+    "fileId": "f14",
+    "detail": {
+      "kind": "gitlink",
+      "old": "0808080808080808080808080808080808080808",
+      "new": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+    }
+  }
+}
+```
+
+#### metadata
+
+The content is the same and only the name or mode changed, or the file changed type. The file list already has everything there is to show.
+
+```json request
+{
+  "v": 4,
+  "id": 8,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f6",
+  "open": false
+}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 8,
+  "result": {"id": "demo-a", "generation": 1, "fileId": "f6", "detail": {"kind": "metadata"}}
+}
+```
+
+#### unavailable
+
+The detail cannot be shown. The rest of the comparison stays usable.
+
+```json request
+{
+  "v": 4,
+  "id": 9,
+  "op": "diff:detail",
+  "resource": "demo-a",
+  "generation": 1,
+  "fileId": "f7",
+  "open": false
+}
+```
+
+```json reply
+{
+  "v": 4,
+  "id": 9,
+  "result": {
+    "id": "demo-a",
+    "generation": 1,
+    "fileId": "f7",
+    "detail": {"kind": "unavailable", "reason": "limit"}
+  }
+}
+```
+
+| `reason` | Meaning |
+| --- | --- |
+| `limit` | The detail exceeds a limit below, or took too long |
+| `changed` | Only with `open`: the working file no longer matches the comparison, or cannot be opened safely |
+| `unreadable` | Only with `open`: the Git object is missing or damaged |
+
+## Limits
+
+These are the values the browser checks, in the names used by `frontend/src/contract.ts`.
+
+```json limits
+{
+  "files": 2000,
+  "total": 65536,
+  "pathBytes": 2097152,
+  "hunks": 128,
+  "rows": 2048,
+  "textBytes": 262144,
+  "responseBytes": 262144,
+  "line": 32768,
+  "field": 4096,
+  "largeBytes": 524288,
+  "openBytes": 4194304,
+  "path": 8192,
+  "generation": 2147483647
+}
+```
+
+- `files`, `pathBytes`: changed files, and hexadecimal path bytes, in a listed comparison. `total` bounds the count of an unlisted one.
+- `hunks`, `rows`, `textBytes`: one detail. `line` is the highest line number.
+- `field`, `path`: bytes in one text or hexadecimal field, and in one hexadecimal path.
+- `responseBytes`: one complete reply.
+- `largeBytes`, `openBytes`: when a file is closed, and when it cannot be opened.
+
+The backend stops computing a detail after 4.5 seconds. The host gives up after 5 seconds, and the viewer after 6.
+
+## Host and viewer messages
+
+The viewer runs in an iframe with `sandbox="allow-scripts"`, so its origin is opaque. The two pages set up a private channel once. These messages have their own version, 1.
+
+| Step | Sender | Message |
+| --- | --- | --- |
+| 1 | Host | Loads `/viewer#<nonce>` with a new random UUID |
+| 2 | Host | `{"v": 1, "kind": "probe", "nonce": "<nonce>"}` by `postMessage` |
+| 3 | Viewer | Creates a `MessageChannel`, and answers `{"v": 1, "kind": "ready", "nonce": "<nonce>"}` with one port |
+| 4 | Host | `{"v": 1, "kind": "connected"}` through that port |
+
+From then on, the viewer sends RPC requests through the port and receives RPC replies. No other messages exist. Any unexpected message, extra port, invalid value or timeout ends the session in the page.
+
+In addition to checking each message, both sides check the sequence:
+
+- pages must follow each other, with the same `total`, `text` and `generation`, and without repeated paths;
+- a detail can be requested only when the list is complete, and only for a listed file;
+- a `closed` reply must match the reason in the list.
+
+## Changing the API
+
+The Rust types are in `src/session/demo_rpc.rs` (requests) and `src/session/diff_wire.rs` (replies). The browser types and checks are in `frontend/src/contract.ts`. Update both and this page in the same change. Increase `v` when the shape or meaning of a message changes.
+
+`cargo test api_document` and `npm --prefix frontend test` check this page. A failing example means that the page and the code disagree, so decide which one is right before editing either. The tests do not check the prose, or the table of HTTP errors.

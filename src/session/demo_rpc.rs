@@ -501,4 +501,36 @@ mod tests {
         manager.revoke().unwrap();
         assert_eq!(manager.confirm_demo_delivery(&token), Err(Error::Denied));
     }
+
+    // docs/API.md is the contract. Its examples must be what the backend answers.
+    #[test]
+    fn api_document_examples_match_the_backend() {
+        let document = include_str!("../../docs/API.md");
+        let (manager, token, _) = setup(&[Scope::SessionRead, Scope::DiffRead]);
+        let (mut request, mut checked) = (None, 0);
+        for part in document.split("\n```json ").skip(1) {
+            let (label, rest) = part.split_once('\n').unwrap();
+            let (json, _) = rest.split_once("\n```").unwrap();
+            match label {
+                "request" => {
+                    assert!(request.is_none(), "request without a reply: {json}");
+                    request = Some(serde_json::from_str::<RpcRequest>(json).expect(json));
+                }
+                "reply" => {
+                    let call = request.take().expect("reply without a request");
+                    let bytes = manager
+                        .prepare_demo_rpc(token.clone(), call)
+                        .and_then(DemoWork::run)
+                        .expect(json);
+                    let actual: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(actual, serde_json::from_str::<Value>(json).expect(json));
+                    checked += 1;
+                }
+                "limits" => {}
+                other => panic!("unknown example: {other}"),
+            }
+        }
+        assert!(request.is_none());
+        assert_eq!(checked, 10);
+    }
 }

@@ -14,7 +14,7 @@ List every changed file, but do not load the content of files that a reviewer ra
 
 Only the file name, its size and Between's own rules decide. Attributes and other repository settings have no effect. A repository can still name any file `Cargo.lock`, so the list always shows a closed file with its change kind and reason.
 
-The file list carries the reason. Selecting a closed file shows recorded sizes and object IDs, and `Load diff` requests the content. Files above 4 MiB cannot be opened. Binary files are described by size and object ID. This is RPC version 4, which replaces version 3 in [ADR 0023](0023-paged-changed-file-list.md). The [frontend guide](../../frontend/README.md) records the wire fields.
+The file list carries the reason. Selecting a closed file shows recorded sizes and object IDs, and `Load diff` requests the content. Files above 4 MiB cannot be opened. Binary files are described by size and object ID. This is RPC version 4, which replaces version 3 in [ADR 0023](0023-paged-changed-file-list.md). The [API document](../API.md) records the wire fields.
 
 ## Loading on request
 

@@ -4,7 +4,7 @@ Status: implemented for `--demo` and in the internal repository dispatcher. Real
 
 ## Decision
 
-Replace RPC version 2 with version 3. A `diff:manifest` request states how many files the caller already received, and each response carries as many consecutive files as fit in 256 KiB. This supersedes the 64 file limit and the complete-manifest preflight in [ADR 0018](0018-computed-synthetic-diff-contract.md) and [ADR 0019](0019-repository-session-diff-dispatch.md). Their other decisions remain. The [frontend guide](../../frontend/README.md) records the wire fields.
+Replace RPC version 2 with version 3. A `diff:manifest` request states how many files the caller already received, and each response carries as many consecutive files as fit in 256 KiB. This supersedes the 64 file limit and the complete-manifest preflight in [ADR 0018](0018-computed-synthetic-diff-contract.md) and [ADR 0019](0019-repository-session-diff-dispatch.md). Their other decisions remain. The [API document](../API.md) records the wire fields.
 
 | Limit | Value |
 | --- | ---: |

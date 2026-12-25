@@ -330,3 +330,25 @@ test("path limits: 8,192 per field and 2 MiB across the assembled list", () => {
   assert.ok(fill(128), "exactly 2 MiB");
   assert.equal(fill(129, page(128, 1, 129, { files: [added(129, "z")] })), false);
 });
+
+// docs/API.md is the contract. The backend runs the same examples in demo_rpc.rs.
+test("API document: the examples are valid and the limits are the real ones", async () => {
+  const document = await readFile(new URL("../docs/API.md", import.meta.url), "utf8");
+  const blocks = [...document.matchAll(/^```json (\w+)\n(.*?)^```$/gms)].map(([, label, json]) => [label, JSON.parse(json)]);
+  const listed = blocks.find(([label, value]) => label === "reply" && value.result.files)[1].result.files;
+  let request;
+  let checked = 0;
+  for (const [label, value] of blocks) {
+    if (label === "limits") assert.deepEqual(value, limits);
+    else if (label === "request") {
+      assert.ok(validRequest(value), JSON.stringify(value));
+      request = value;
+    } else {
+      assert.equal(label, "reply");
+      assert.ok(validReply(value, request, listed.find(file => file.id === request.fileId)), JSON.stringify(value));
+      checked++;
+    }
+  }
+  assert.equal(checked, 10);
+  assert.equal(blocks.length, 21);
+});
