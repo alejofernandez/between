@@ -69,6 +69,17 @@ Make the local viewer practical for daily inspection.
 - clear display of authorized scope and session state; and
 - usable errors for limits, unsupported data, and out-of-scope targets.
 
+### Clarity of the diff
+
+The maintainer wants the diff itself to be as clear as possible, after the important gaps are closed (2026-12-26). Candidates, in the proposed order:
+
+1. highlight what changed inside a line;
+2. recognize a file that was renamed and edited, not only identical content;
+3. mark moved lines; and
+4. dim changes that are only whitespace.
+
+These are hints on top of the exact line diff. They never hide a change by default, because a guess about what is unimportant can be wrong.
+
 ## M4 — Daily use and validation
 
 Use Between in real agent-assisted development and complex change reviews. Measure whether it improves understanding without creating a merge gate. Revisit limits, defaults, accessibility, performance, and the capability definitions from evidence.
