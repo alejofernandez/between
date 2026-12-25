@@ -4,6 +4,8 @@ Status: implemented and locally verified using synthetic SHA-1 repositories.
 
 [ADR 0024](0024-changed-content-capture.md) supersedes the capture of unchanged content, and the lookup and entry limits below.
 
+[ADR 0028](0028-positional-pack-reads.md) raises the inflated and reconstructed work budget from 512 MiB to 3 GiB.
+
 ## Decision
 
 Resolve the committed comparison once and capture the effective base and target trees by their pinned object IDs. Share the existing operation budget from [ADR 0009](0009-committed-revision-resolution.md) across the entire capture. Return the resolved comparison and two ordered collections of owned leaf entries, or an explicit error. The resolver also remains available independently.

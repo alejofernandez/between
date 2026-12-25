@@ -37,7 +37,7 @@ The owner keeps the complete identity listing of a pinned commit, so a refresh n
 | Files on one side, and entries in one index | 32,768 |
 | Changed files whose total can be reported | 65,536 |
 
-Other limits are unchanged. Packs above 64 MiB or 100,000 objects still fail the whole comparison.
+Other limits are unchanged. [ADR 0028](0028-positional-pack-reads.md) later removed the pack size and object count limits.
 
 ## Evidence
 

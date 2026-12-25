@@ -6,7 +6,7 @@ Status: Lead acceptance review of the internal repository and session backend. T
 
 [US-020](../docs/stories/US-020.md) closes the committed and staged capture deadline gap identified in the original review below. The [shared deadline](../docs/adr/0021-comparison-capture-deadline.md) covers both endpoints and refresh after reader preparation. The Lead independently verified 193 Rust tests on the worktree and integrated `main`. Individual bounded calls may finish after expiry. Peak memory, throughput and real-data delivery remain open.
 
-[US-021](../docs/stories/US-021.md) removes the repeated pack captures identified below. One comparison now shares verified packs, with at most 128 MiB of pack bytes retained. Peak memory on large packs and full-history traversal remain open.
+[US-021](../docs/stories/US-021.md) removes the repeated pack captures identified below. One comparison now shares verified packs, and [US-027](../docs/stories/US-027.md) reads only the needed parts of them, whatever their size. [ADR 0028](../docs/adr/0028-positional-pack-reads.md) records time and peak memory.
 
 ## Verification
 
@@ -56,17 +56,17 @@ See ADRs [0008](../docs/adr/0008-packed-object-reader.md), [0009](../docs/adr/00
 
 | Resource | Current initial limit |
 | --- | --- |
-| Captured file bytes / inflated or reconstructed work | 512 MiB each per comparison |
+| Captured file bytes / inflated or reconstructed work | 512 MiB / 3 GiB per comparison |
 | Object lookups / parent edges | 16384 / 32768 per comparison |
 | Content of an individual object or working file | 4 MiB. Above 512 KiB it is loaded only on request ([ADR 0025](../docs/adr/0025-closed-content.md)) |
-| Selected pack / pack index | 64 MiB / 8 MiB (32 MiB total index bytes per pack scan) |
+| Pack / pack index | No size limit, read by position / 64 MiB (96 MiB for all indices) |
 | Listed files per side / entries across both sides / constructed path bytes | 32768 / 131072 / 16 MiB |
 | Depth / component / full path | 64 / 255 bytes / 4096 bytes |
 | Retained blob bytes | 64 MiB (up to 128 MiB counted during refresh, plus overhead) |
 | Index file / ignore file | 8 MiB / 64 KiB (1 MiB cumulative ignore-source bytes) |
 | WORK operation deadline | 30 seconds; checked cooperatively |
 
-These are enforced counters and input limits in the supported path. US-023 measured time and peak memory on one synthetic repository of the target size. Worst-case duration and memory remain unmeasured. The merge-base walk usually reads only commits added since the merge base ([ADR 0026](../docs/adr/0026-bounded-merge-base-walk.md)). Packs are captured once per comparison unless the 128 MiB retention limit forces a reread. Only changed content is read ([ADR 0024](../docs/adr/0024-changed-content-capture.md)). Comparisons in larger repositories may still fail explicitly, mainly through large packs, or long histories without a single merge base.
+These are enforced counters and input limits in the supported path. US-023 measured time and peak memory on one synthetic repository of the target size. Worst-case duration and memory remain unmeasured. The merge-base walk usually reads only commits added since the merge base ([ADR 0026](../docs/adr/0026-bounded-merge-base-walk.md)). Only the needed entries of a pack are read. Only changed content is read ([ADR 0024](../docs/adr/0024-changed-content-capture.md)). Comparisons in larger repositories may still fail explicitly, mainly through long histories without a single merge base.
 
 ## Remaining work before real-data exposure
 

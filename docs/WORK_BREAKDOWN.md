@@ -92,7 +92,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-024](stories/US-024.md) | Keep large, binary and lockfile content closed until requested | US-022, US-023 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-025](stories/US-025.md) | Resolve merge bases without reading the full history | US-021 | `landed` | Implementer (Claude Sonnet), Lead review |
 | [US-026](stories/US-026.md) | Verify and tighten filesystem containment | US-023, US-024, US-025 | `landed` | Implementer (Claude Opus), Lead review |
-| [US-027](stories/US-027.md) | Read only the needed parts of large packs | US-021, US-023, US-026 | `assigned` | Implementer (Claude Opus), Lead review |
+| [US-027](stories/US-027.md) | Read only the needed parts of large packs | US-021, US-023, US-026 | `landed` | Implementer (Claude Opus), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -120,7 +120,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 - **US-026:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story changes the filesystem boundary. Branch `fix/m2-us-026-containment`, dedicated worktree `between-us-026/Code diff tool`, base `ae4dd29`. Reviewed `6307114` and cherry-picked it as `b71a17d`. All 284 Rust tests and the macOS sandbox check passed in the worktree and on integrated `main`. See [ADR 0027](adr/0027-filesystem-containment-evidence.md).
 
-- **US-027:** Assigned to an Implementer, Claude Opus sub-agent. A stronger model was chosen because the story replaces how object bytes are verified and rebuilt. Branch `feat/m2-us-027-large-packs`, dedicated worktree `between-us-027/Code diff tool`, based on the commit that records this assignment.
+- **US-027:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story replaces how object bytes are verified and rebuilt. Branch `feat/m2-us-027-large-packs`, dedicated worktree `between-us-027/Code diff tool`, base `b38a6d2`. Reviewed and fast-forwarded `fc07260`, followed by a Lead correction, `ee3d0b8`. All 302 Rust tests and the macOS sandbox check passed on integrated `main`. See [ADR 0028](adr/0028-positional-pack-reads.md).
 
 ## Later milestones
 

@@ -61,7 +61,7 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-020](stories/US-020.md) landed at `5a4f816`. One 30-second cooperative deadline now covers committed, staged and working-copy captures and refreshes. Independent verification passed 193 Rust tests and all four local stages in the worktree and on integrated `main`. See [ADR 0021](adr/0021-comparison-capture-deadline.md).
 
-[US-021](stories/US-021.md) landed at `6da5e73`. A comparison now captures each pack once, so ordinary cloned repositories no longer exhaust the file budget. Independent review and integrated `main` verification passed, with 201 Rust tests and all four local stages. Packs above 64 MiB or 100000 objects are still rejected. See [ADR 0008](adr/0008-packed-object-reader.md).
+[US-021](stories/US-021.md) landed at `6da5e73`. A comparison now captures each pack once, so ordinary cloned repositories no longer exhaust the file budget. Independent review and integrated `main` verification passed, with 201 Rust tests and all four local stages. US-027 later removed its pack size limit. See [ADR 0008](adr/0008-packed-object-reader.md).
 
 [US-022](stories/US-022.md) landed at `924c837`. The viewer lists up to 2,000 changed files through bounded pages and explains larger comparisons without ending the session. Rust, frontend and three-engine browser checks passed on integrated `main`. See [ADR 0023](adr/0023-paged-changed-file-list.md).
 
@@ -73,10 +73,12 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 [US-026](stories/US-026.md) landed at `b71a17d`. It closes three gaps in the filesystem boundary and adds repeatable containment evidence on macOS. Checks passed on integrated `main`. See [ADR 0027](adr/0027-filesystem-containment-evidence.md).
 
+[US-027](stories/US-027.md) landed at `fc07260` and `ee3d0b8`. Packs of any size are read by position, and repositories with many tags or long delta chains no longer fail. Checks passed on integrated `main`. See [ADR 0028](adr/0028-positional-pack-reads.md).
+
 ## Next steps
 
-1. [US-027](stories/US-027.md) is assigned. It removes the pack size limit and two related failures in everyday repositories.
-2. US-022 to US-025 implement the everyday project scale in [ADR 0022](adr/0022-scale-target-and-limits.md): about 20,000 tracked and 2,000 changed files. Known gaps are packs above 64 MiB or 100,000 objects, which fail the whole comparison, and diffs above 2,048 rows, which cannot be shown.
+1. Diffs above 2,048 rows cannot be shown, even on request. This is the main known gap at the everyday scale in [ADR 0022](adr/0022-scale-target-and-limits.md).
+2. Hard-linked object files, which `git clone` creates for local paths, are refused. Decide whether objects can be accepted when their hash matches.
 3. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). Browser isolation review is deferred, and real-data acceptance remains open.
 4. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
