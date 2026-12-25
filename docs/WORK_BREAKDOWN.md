@@ -96,6 +96,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-028](stories/US-028.md) | Accept object files shared between local clones | US-026, US-027 | `landed` | Implementer (Claude Sonnet), Lead review |
 | [US-029](stories/US-029.md) | Show long diffs in pages | US-022, US-024 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-030](stories/US-030.md) | Close browser network paths from the viewer | US-029 | `landed` | Implementer (Claude Opus), Lead review |
+| [US-031](stories/US-031.md) | Open a real repository in the viewer | US-030 | `assigned` | Implementer (Claude Opus), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -130,6 +131,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-029:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story changes the diff algorithm and the message checks. Branch `feat/m2-us-029-long-diffs`, dedicated worktree `between-us-029/Code diff tool`, base `ea2055b`. It ran in parallel with US-028. Reviewed `6915768` and cherry-picked it as `35e4549`. All 327 Rust tests, frontend and host unit tests, and the three-engine browser suite passed on integrated `main`. See [ADR 0030](adr/0030-paged-text-diffs.md).
 
 - **US-030:** Implementer, Claude Opus sub-agent. A stronger model was chosen because the story changes the browser security boundary. Branch `feat/m2-us-030-viewer-network`, dedicated worktree `between-us-030/Code diff tool`, base `4c20e61`. Reviewed and fast-forwarded `43146d7`, with a Lead test correction in `b0c1209`. All suites passed on integrated `main`. See [ADR 0031](adr/0031-browser-isolation-review.md).
+
+- **US-031:** Assigned to an Implementer, Claude Opus sub-agent. A stronger model was chosen because the story connects repository data to the browser. Branch `feat/m2-us-031-open-repository`, dedicated worktree `between-us-031/Code diff tool`.
 
 ## Later milestones
 
