@@ -39,3 +39,4 @@ Individual decision records will be added as the design and technical investigat
 - [0031 — Browser isolation before real data (remaining risk accepted for a limited scope)](0031-browser-isolation-review.md)
 - [0032 — Open a repository from the command line](0032-open-repository.md)
 - [0033 — Read the personal Git ignore file](0033-personal-ignore-file.md)
+- [0034 — Show a part of very long lines](0034-shortened-lines.md)
