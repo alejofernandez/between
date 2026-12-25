@@ -847,3 +847,12 @@ fn packs_and_entries_without_content_are_rejected() {
         ReaderError::InvalidPack
     );
 }
+
+// SR-31: both sides of any one supported file fit the work budget. Each side
+// inflates and rebuilds at most 64 deltas and their base, each within the limit.
+#[test]
+fn the_work_budget_admits_the_deepest_chains_of_one_file() {
+    let side = 65 * 2 * OBJECT_LIMIT;
+    assert!(ReadBudget::load().work >= 2 * side);
+    assert!(ReadBudget::comparison().work >= 2 * side);
+}

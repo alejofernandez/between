@@ -586,7 +586,9 @@ impl ReadBudget {
     fn comparison() -> Self {
         Self {
             files: 512 * 1024 * 1024,
-            work: 512 * 1024 * 1024,
+            // Only bounds processing, not memory. Rebuilding many files with long
+            // delta chains needs most of it. See ADR 0028.
+            work: 3 * 1024 * 1024 * 1024,
             lookups: 16384,
             deadline: Some(capture_time() + Duration::from_secs(30)),
             packs: Default::default(),
