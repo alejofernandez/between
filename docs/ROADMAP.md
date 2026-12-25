@@ -84,6 +84,16 @@ These are hints on top of the exact line diff. They never hide a change by defau
 
 Use Between in real agent-assisted development and complex change reviews. Measure whether it improves understanding without creating a merge gate. Revisit limits, defaults, accessibility, performance, and the capability definitions from evidence.
 
+## Before sharing with others
+
+The maintainer wants to share Between with more people at some point (2026-12-26). Today it is accepted only for the maintainer's own repositories on macOS. Before that changes:
+
+- decide again on the remaining browser risk in [ADR 0031](adr/0031-browser-isolation-review.md), which others would have to accept;
+- show a submodule that moved to another commit. The proposal is to read only that commit, inside folders that are already authorized. It relaxes a rule in AGENTS.md, so the maintainer has to approve it first;
+- close the differences from Git listed in [US-034](stories/US-034.md#outcome), such as converted line endings;
+- support more repository formats, or say clearly why one is refused; and
+- decide on other platforms, and on how to install and update.
+
 ## Later investigations
 
 These are separate projects, not extensions to enable casually:
