@@ -39,7 +39,7 @@ Backend times are the Implementer's, for one page in a release build. Browser ti
 
 ## Known limits
 
-- One line above 4,096 bytes still makes the whole diff unavailable. Minified files reach this.
+- One line above 4,096 bytes made the whole diff unavailable, until [ADR 0034](0034-shortened-lines.md).
 - Above 2,000 changed lines, the diff is complete and correct, but not always the shortest.
 - On a heavily loaded machine, the largest inputs took up to 4.5 seconds, which is the limit for one page. The file is then reported as unavailable.
 - Every loaded row stays in the page, so each click takes longer in a very long diff.

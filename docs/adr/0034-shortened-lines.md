@@ -1,6 +1,6 @@
 # 0034 — Show a part of very long lines
 
-Status: chosen by the maintainer on 2026-12-26. [US-036](../stories/US-036.md) implements it.
+Status: chosen by the maintainer on 2026-12-26. Implemented in [US-036](../stories/US-036.md).
 
 Supersedes the line length limit in [ADR 0030](0030-paged-text-diffs.md).
 

@@ -83,10 +83,10 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 ## Next steps
 
-1. Decide how to show files with a line above 4,096 bytes, such as minified files. Their diff is still unavailable.
+1. The maintainer wants the important gaps closed before the [clarity of the diff](ROADMAP.md#clarity-of-the-diff). Very long lines are shown in part since [US-036](stories/US-036.md).
 2. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). The browser protections and isolation tests of [US-030](stories/US-030.md) landed. The remaining risk in [ADR 0031](adr/0031-browser-isolation-review.md) is accepted for the maintainer's own committed, staged and working copy changes on macOS. [US-031](stories/US-031.md) landed and opens them in the viewer. See [ADR 0032](adr/0032-open-repository.md). [US-033](stories/US-033.md) added refresh and [US-034](stories/US-034.md) the working copy. Other platforms remain open.
 3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). Browser isolation and the system opener remain open for review.
-4. Close the remaining differences from Git listed in [US-034](stories/US-034.md#outcome). [US-035](stories/US-035.md) closed the one for `git add -N`.
+4. Close the remaining differences from Git listed in [US-034](stories/US-034.md#outcome), first the submodule that moved to another commit, because nothing shows that it is missing. [US-035](stories/US-035.md) closed the one for `git add -N`.
 5. If the application suite fails again in the refresh scenario, use the reported line to find the cause.
 
 ## Open technical decisions
