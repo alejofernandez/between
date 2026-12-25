@@ -84,7 +84,7 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 ## Next steps
 
 1. Decide how to show files with a line above 4,096 bytes, such as minified files. Their diff is still unavailable.
-2. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). Browser isolation review is deferred, and real-data acceptance remains open.
+2. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). The browser isolation review is written in [ADR 0031](adr/0031-browser-isolation-review.md) as a proposal. It awaits the maintainer's decision, and real-data acceptance remains open.
 3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). The global ignore policy applies to the later `WORK` rollout. Browser isolation and the system opener remain open for review.
 
 ## Open technical decisions
