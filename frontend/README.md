@@ -18,17 +18,19 @@ npm --prefix tests/browser run unit
 npm --prefix tests/browser test
 ```
 
-The `check` script independently rebuilds assets in memory and compares exact bytes with the embedded files. Commit generated assets alongside their sources. The browser suite requires the pinned Playwright browsers to be installed separately. To generate initial local visual evidence, run `npm --prefix tests/browser test -- --visual`. It uses headless Chromium at 1280 × 720, device scale 1, light color scheme, and reduced motion. It saves text diff, binary detail, symlink detail and unavailable-backend captures in `test-results/us-017/`, and 2,000 file list and unlisted captures in `test-results/us-022/`, closed and opened file captures in `test-results/us-024/`, long diff captures in `test-results/us-029/`, and a repository capture in `test-results/us-031/`, after two identical immediate captures. These local images are review evidence; a versioned visual baseline and cross-machine repeatability require a separate stable environment and Lead approval.
+The `check` script independently rebuilds assets in memory and compares exact bytes with the embedded files. Commit generated assets alongside their sources. The browser suite requires the pinned Playwright browsers to be installed separately. To generate initial local visual evidence, run `npm --prefix tests/browser test -- --visual`. It uses headless Chromium at 1280 × 720, device scale 1, light color scheme, and reduced motion. It saves text diff, binary detail, symlink detail and unavailable-backend captures in `test-results/us-017/`, and 2,000 file list and unlisted captures in `test-results/us-022/`, closed and opened file captures in `test-results/us-024/`, long diff captures in `test-results/us-029/`, a repository capture in `test-results/us-031/`, and captures of the `Refresh` button and of a failed refresh in `test-results/us-033/`, after two identical immediate captures. These local images are review evidence; a versioned visual baseline and cross-machine repeatability require a separate stable environment and Lead approval.
 
 ## Contract and implementation notes
 
-[docs/API.md](../docs/API.md) is the reference for the routes, RPC version 5, the limits and the message channel. These notes cover only how the backend and viewer implement it.
+[docs/API.md](../docs/API.md) is the reference for the routes, RPC version 6, the limits and the message channel. These notes cover only how the backend and viewer implement it.
 
 **Demo data.** `--demo` builds fixed captured entries before it issues a ticket, without reading a repository or any file. Demo A has 14 changed files, including an empty file, a detail over the limits and three closed files: a lockfile, a large table, whose diff has two pages, and a table above 4 MiB. Demo B is an empty comparison. Object IDs are synthetic. `frontend/test-fixture.json` is used only by the frontend unit tests.
 
-**Repository data.** `src/transport/repository.rs` authorizes the layout and captures the comparison on a worker thread, before the listener and the ticket exist. An interruption cancels it. The session grants `session:read` and `diff:read`. The demo and repositories share the transport, the wire format and the viewer.
+**Repository data.** `src/transport/repository.rs` authorizes the layout and captures the comparison on a worker thread, before the listener and the ticket exist. An interruption cancels it. The session grants `session:read` and `diff:read`, and `diff:refresh` when one side is the staged changes. The demo and repositories share the transport, the wire format and the viewer.
 
 **Backend.** A file list and a detail are computed separately, by the same `DiffManifest` algorithms. A single permit limits active work, which runs outside the HTTP runtime. The session is checked again after the work and immediately before the response is returned, although bytes already in flight cannot be recalled. A capped writer counts the exact JSON size, so a reply is complete or an error, never cut. Page boundaries are computed with the longest request ID, so they do not depend on the current one. Every page of a diff computes the complete diff again, and for a closed file also reads and verifies its content again. The backend keeps nothing between two pages. Lockfile names are listed in `src/diff.rs`. A repository setting cannot change which files are closed.
+
+**Refreshing.** The worker captures the same endpoints again, and replaces the comparison only when that is complete. Every reader error becomes one of four outcomes in `refresh_failure`, an exhaustive match in `repository_session/rpc.rs`, so a new error does not compile without a decision. A cancelled capture, a stale generation and every session error are denied. The connection limit is extended from 5 to 35 seconds only after the refresh is authorized and has the worker. When a lifetime ends or the process is interrupted, the cancellation flag stops the capture at its next check. A failed refresh does not renew the idle time.
 
 **Loading a closed file.** The missing sides are read again within three seconds and discarded with the response. A Git object is read by its recorded ID. A working file is opened again under the checks of the capture, and its bytes must have the recorded ID. The size of a Git object is what its header declares until it is loaded.
 
@@ -40,10 +42,12 @@ The `check` script independently rebuilds assets in memory and compares exact by
 
 - It shows `Reading changed files… N of M` and displays the list only when complete. For an unlisted comparison it shows the total and the limits, and `Read again` stays available.
 - It selects the first file that is not closed, if there is one. `Read again` returns an opened file to its closed description. A new generation resets the selection.
+- With the scope `diff:refresh`, a `Refresh` button replaces `Read again`. The earlier comparison stays visible, and the button keeps the focus, until the new list is complete. The same path is then selected again: the new path first, then the old one. Otherwise the first file is selected by the rule above. An opened file returns to its closed description.
+- After a failed refresh, the status says why. The files, the selection and the loaded rows stay, and `Show more` continues.
 - While a detail loads, other selections are ignored. The buttons use `aria-disabled`, so the list keeps its focus and scroll position.
 - A long diff shows its first page at once, and `Show more` adds one page for each click. The rows already shown, the focus and the scroll position stay. The focus moves to the file content when the button disappears. If a later page is unavailable, that state replaces the rows.
 - Paths and symlink targets show printable ASCII, double a literal backslash and write other bytes as `\xNN`. Line text makes controls, bidi formatting marks, line separators and tabs visible. JSX text expressions render all of it, never HTML.
 
 The title is the `text` of the comparison, which contains folder and revision names, so it is escaped like line text.
 
-Working copy changes, refresh, the open M0 and M1 acceptance conditions, and Windows and Linux verification remain pending.
+Working copy changes, the open M0 and M1 acceptance conditions, and Windows and Linux verification remain pending.

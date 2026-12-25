@@ -12,8 +12,9 @@ use gix_object::Kind;
 use serde_json::{Value, json};
 use std::{io::Read, sync::Mutex, time::Instant};
 
-const SUMMARY: &str = r#"{"v":5,"id":1,"op":"session:read","resource":null}"#;
+const SUMMARY: &str = r#"{"v":6,"id":1,"op":"session:read","resource":null}"#;
 const READS: &[Scope] = &[Scope::SessionRead, Scope::DiffRead];
+const ALL: &[Scope] = &[Scope::SessionRead, Scope::DiffRead, Scope::DiffRefresh];
 
 fn staged(entries: &[(&[u8], &[u8])]) -> (Repo, SnapshotOwner) {
     let repo = Repo::new();
@@ -100,7 +101,9 @@ impl Fixture {
             body.len()
         );
         let address = self.address;
-        let client = tokio::task::spawn_blocking(move || {
+        // Its own thread, so that a client never takes the place of a worker.
+        let (finish, client) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
             let mut socket =
                 std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
             socket
@@ -109,7 +112,7 @@ impl Fixture {
             socket.write_all(request.as_bytes()).unwrap();
             let mut bytes = Vec::new();
             socket.read_to_end(&mut bytes).unwrap();
-            bytes
+            let _ = finish.send(bytes);
         });
         let bytes = timeout(Duration::from_secs(3), client)
             .await
@@ -170,7 +173,7 @@ impl Drop for Fixture {
 }
 
 fn page(id: &str, after: usize) -> String {
-    json!({"v":5,"id":2,"op":"diff:manifest","resource":id,"generation":1,"after":after})
+    json!({"v":6,"id":2,"op":"diff:manifest","resource":id,"generation":1,"after":after})
         .to_string()
 }
 
@@ -179,8 +182,12 @@ fn manifest(id: &str) -> String {
 }
 
 fn detail(id: &str, file: &str) -> String {
-    json!({"v":5,"id":3,"op":"diff:detail","resource":id,"generation":1,"fileId":file,"open":false,"after":0})
+    json!({"v":6,"id":3,"op":"diff:detail","resource":id,"generation":1,"fileId":file,"open":false,"after":0})
         .to_string()
+}
+
+fn refresh(id: &str, generation: u64) -> String {
+    json!({"v":6,"id":4,"op":"diff:refresh","resource":id,"generation":generation}).to_string()
 }
 
 fn request(body: &str) -> RpcRequest {
@@ -203,7 +210,7 @@ async fn repository_session_summary_uses_prepared_scope_and_identity() {
     );
     assert!(
         response
-            == json!({"v":5,"id":1,"result":{"comparison":id,"generation":1,"scopes":["session:read","diff:read"]}})
+            == json!({"v":6,"id":1,"result":{"comparison":id,"generation":1,"scopes":["session:read","diff:read"]}})
     );
 }
 
@@ -240,7 +247,7 @@ async fn committed_manifest_and_detail_stay_pinned_after_refs_move() {
     let result = fixture.rpc(&token, &manifest(&id)).await;
     assert!(
         result
-            == json!({"v":5,"id":2,"result":{
+            == json!({"v":6,"id":2,"result":{
                 "id":id,"generation":1,"text":"Repository comparison","listed":true,"total":1,"after":0,"files":[{
                     "id":"f1","change":"added","oldPath":null,"newPath":"66696c65","oldMode":null,"newMode":"100644","closed":null
                 }]
@@ -249,7 +256,7 @@ async fn committed_manifest_and_detail_stay_pinned_after_refs_move() {
     let result = fixture.rpc(&token, &detail(&id, "f1")).await;
     assert!(
         result
-            == json!({"v":5,"id":3,"result":{"id":id,"generation":1,"fileId":"f1","detail":{
+            == json!({"v":6,"id":3,"result":{"id":id,"generation":1,"fileId":"f1","detail":{
                 "kind":"text","total":2,"after":0,"hunks":[{"oldStart":0,"oldCount":0,"newStart":1,"newCount":2,"continues":false,"rows":[
                     {"kind":"addition","old":null,"new":1,"text":"fixture line","ending":"crlf"},
                     {"kind":"addition","old":null,"new":2,"text":"last","ending":"none"}
@@ -276,7 +283,7 @@ async fn staged_detail_limits_renew_only_after_success_and_shutdown_on_idle() {
     let result = fixture.rpc(&token, &detail(&id, "f2")).await;
     assert!(
         result
-            == json!({"v":5,"id":3,"result":{"id":id,"generation":1,"fileId":"f2","detail":{"kind":"unavailable","reason":"limit"}}})
+            == json!({"v":6,"id":3,"result":{"id":id,"generation":1,"fileId":"f2","detail":{"kind":"unavailable","reason":"limit"}}})
     );
     fixture.reject(Some(&token), &detail(&id, "f3"), 403).await;
     fixture
@@ -475,16 +482,16 @@ async fn strict_rpc_and_cross_session_denials_are_redacted() {
         a.reject(Some(&token), &manifest(&resource), 400).await;
     }
     for body in [
-        r#"{"v":5,"id":1,"op":"session:read"}"#,
-        r#"{"v":5,"id":1,"op":"session:read","resource":null,"resource":null}"#,
-        r#"{"v":5,"id":1,"op":"session:read","resource":null,"path":"fixture"}"#,
-        r#"{"v":4,"id":1,"op":"session:read","resource":null}"#,
-        r#"{"v":5,"id":0,"op":"session:read","resource":null}"#,
-        r#"{"v":5,"id":9007199254740992,"op":"session:read","resource":null}"#,
-        r#"{"v":5,"id":1,"op":"diff:refresh","resource":null}"#,
-        r#"{"v":5,"id":1,"op":"entry:read","resource":null}"#,
-        r#"{"v":5,"id":1,"op":"diff:read","resource":null}"#,
-        r#"{"v":5,"id":1,"op":"comparison:read","resource":null}"#,
+        r#"{"v":6,"id":1,"op":"session:read"}"#,
+        r#"{"v":6,"id":1,"op":"session:read","resource":null,"resource":null}"#,
+        r#"{"v":6,"id":1,"op":"session:read","resource":null,"path":"fixture"}"#,
+        r#"{"v":5,"id":1,"op":"session:read","resource":null}"#,
+        r#"{"v":6,"id":0,"op":"session:read","resource":null}"#,
+        r#"{"v":6,"id":9007199254740992,"op":"session:read","resource":null}"#,
+        r#"{"v":6,"id":1,"op":"diff:refresh","resource":null}"#,
+        r#"{"v":6,"id":1,"op":"entry:read","resource":null}"#,
+        r#"{"v":6,"id":1,"op":"diff:read","resource":null}"#,
+        r#"{"v":6,"id":1,"op":"comparison:read","resource":null}"#,
         r#"[]"#,
     ] {
         a.reject(Some(&token), body, 400).await;
@@ -691,4 +698,173 @@ async fn failed_worker_releases_its_reservation() {
     assert!(matches!(result, Err(error) if error.is_panic()));
     assert!(!fixture.server.busy.load(Ordering::Acquire));
     assert!(fixture.rpc(&token, SUMMARY).await["result"]["generation"] == 1);
+}
+
+// US-033, SR-10 to SR-14, SR-17, SR-40: one refresh, and every way to be denied.
+#[tokio::test]
+async fn refresh_over_http_replaces_the_comparison_only_when_authorized() {
+    let (repo, owner) = staged(&[(b"file", b"first\n")]);
+    let fixture = Fixture::new(owner, ALL).await;
+    let token = fixture.redeem().await;
+    let session = fixture.rpc(&token, SUMMARY).await["result"].clone();
+    assert_eq!(
+        session["scopes"],
+        json!(["session:read", "diff:read", "diff:refresh"])
+    );
+    let id = session["comparison"].as_str().unwrap().to_owned();
+    let entry = (0o100644, repo.write_object(Kind::Blob, b"second\n"));
+    let entries = [(entry.0, entry.1, b"other".as_slice(), 0, None)];
+    std::fs::write(repo.git.join("index"), index(2, &entries, b"")).unwrap();
+    let before = fixture.rpc(&token, &manifest(&id)).await;
+    for (body, status) in [
+        (refresh(&id, 2), 403),
+        (refresh(&"0".repeat(32), 1), 403),
+        (refresh("demo-a", 1), 400),
+        (refresh(&id, 0), 400),
+        (refresh(&id, 2_147_483_647), 400),
+        (refresh(&id, 1).replace("\"v\":6", "\"v\":5"), 400),
+        (refresh(&id, 1).replace("\"id\":4", "\"id\":0"), 400),
+        (refresh(&id, 1).replace("\"generation\":1,", ""), 400),
+        (refresh(&id, 1).replace('}', ",\"after\":0}"), 400),
+        (refresh(&id, 1).replace('}', ",\"base\":\"HEAD\"}"), 400),
+    ] {
+        fixture.reject(Some(&token), &body, status).await;
+    }
+    fixture.reject(None, &refresh(&id, 1), 403).await;
+    assert!(fixture.rpc(&token, &manifest(&id)).await == before);
+
+    let reply = fixture.rpc(&token, &refresh(&id, 1)).await;
+    assert_eq!(
+        reply,
+        json!({"v":6,"id":4,"result":{"id":id,"generation":2,"outcome":"refreshed"}})
+    );
+    for old in [manifest(&id), detail(&id, "f1"), refresh(&id, 1)] {
+        fixture.reject(Some(&token), &old, 403).await;
+    }
+    let list = manifest(&id).replace("\"generation\":1", "\"generation\":2");
+    let files = fixture.rpc(&token, &list).await["result"]["files"].clone();
+    assert_eq!(files.as_array().unwrap().len(), 1);
+    assert_eq!(files[0]["newPath"], "6f74686572");
+
+    // Without the scope, also when only the launch omitted it.
+    let (_repo, owner) = staged(&[(b"file", b"first\n")]);
+    let reader = Fixture::new(owner, READS).await;
+    let token = reader.redeem().await;
+    let id = reader.comparison(&token).await;
+    reader.reject(Some(&token), &refresh(&id, 1), 403).await;
+}
+
+/// Send one request without waiting, and report the reply and how long it took.
+fn send(fixture: &Fixture, token: &str, body: &str) -> std::thread::JoinHandle<(String, Duration)> {
+    let request = format!(
+        "POST /api/rpc HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        fixture.server.authority,
+        fixture.server.origin,
+        body.len()
+    );
+    let address = fixture.address;
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut socket = std::net::TcpStream::connect(address).unwrap();
+        let limit = Some(Duration::from_secs(20));
+        socket.set_read_timeout(limit).unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        // A connection that is cut can end with a reset instead of an end.
+        let _ = socket.read_to_end(&mut reply);
+        (String::from_utf8(reply).unwrap(), started.elapsed())
+    })
+}
+
+/// A runtime whose only worker thread can be occupied, so that admitted work waits.
+fn one_worker<T>(test: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(test)
+}
+
+async fn admitted(fixture: &Fixture) {
+    let busy = async {
+        while !fixture.server.busy.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(2), busy).await.unwrap();
+}
+
+// US-033: a refresh that takes longer than the usual connection limit is still
+// answered. Every other request keeps that limit.
+#[test]
+fn only_a_refresh_outlives_the_connection_limit() {
+    one_worker(async {
+        let (_repo, owner) = staged(&[(b"file", b"fixture\n")]);
+        let slow = Fixture::new(owner, ALL).await;
+        let slow_token = slow.redeem().await;
+        let slow_id = slow.comparison(&slow_token).await;
+        let (_other, owner) = staged(&[(b"file", b"fixture\n")]);
+        let read = Fixture::new(owner, ALL).await;
+        let read_token = read.redeem().await;
+        let read_id = read.comparison(&read_token).await;
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let occupied = tokio::task::spawn_blocking(move || wait.recv().unwrap());
+
+        let refreshed = send(&slow, &slow_token, &refresh(&slow_id, 1));
+        let cut = send(&read, &read_token, &manifest(&read_id));
+        admitted(&slow).await;
+        admitted(&read).await;
+        tokio::time::sleep(CONNECTION_TIMEOUT + Duration::from_secs(1)).await;
+        assert!(!refreshed.is_finished(), "the refresh was cut");
+        assert!(cut.is_finished(), "a read outlived its limit");
+        release.send(()).unwrap();
+        occupied.await.unwrap();
+        while !refreshed.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (reply, took) = refreshed.join().unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        assert!(reply.ends_with("\"outcome\":\"refreshed\"}}"), "{reply}");
+        assert!(took > CONNECTION_TIMEOUT);
+        let (reply, took) = cut.join().unwrap();
+        assert!(reply.is_empty(), "{reply}");
+        assert!(took < CONNECTION_TIMEOUT + Duration::from_secs(1));
+    });
+}
+
+// SR-09, SR-32: the longer limit does not delay the end of the session.
+#[test]
+fn the_end_of_the_session_closes_a_running_refresh() {
+    one_worker(async {
+        let (_repo, owner) = staged(&[(b"file", b"fixture\n")]);
+        let mut fixture = Fixture::new(owner, ALL).await;
+        let token = fixture.redeem().await;
+        let id = fixture.comparison(&token).await;
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let occupied = tokio::task::spawn_blocking(move || wait.recv().unwrap());
+        let pending = send(&fixture, &token, &refresh(&id, 1));
+        admitted(&fixture).await;
+        fixture.advance(5);
+        let ended = timeout(Duration::from_secs(2), &mut fixture.task).await;
+        assert_eq!(ended.unwrap().unwrap(), Ok("idle timeout"));
+        while !pending.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (reply, took) = pending.join().unwrap();
+        assert!(reply.is_empty(), "{reply}");
+        assert!(took < Duration::from_secs(3));
+        release.send(()).unwrap();
+        occupied.await.unwrap();
+        admitted_work_ends(&fixture).await;
+    });
+}
+
+async fn admitted_work_ends(fixture: &Fixture) {
+    let idle = async {
+        while fixture.server.busy.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(2), idle).await.unwrap();
 }

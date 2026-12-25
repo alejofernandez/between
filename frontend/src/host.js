@@ -6,6 +6,8 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
   const status = document.getElementById("status");
   const container = document.getElementById("viewer");
   const timeoutMs = 5000;
+  // The backend can capture the comparison for 30 seconds.
+  const refreshTimeoutMs = 35000;
   let state = "loading";
   let token;
   let iframe;
@@ -40,10 +42,10 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
     status.textContent = message;
   }
 
-  async function post(path, body, authorization) {
+  async function post(path, body, authorization, limit = timeoutMs) {
     const controller = new AbortController();
     pending = controller;
-    const deadline = setTimeout(() => controller.abort(), timeoutMs);
+    const deadline = setTimeout(() => controller.abort(), limit);
     try {
       const headers = { "Content-Type": "application/json" };
       if (authorization) headers.Authorization = "Bearer " + authorization;
@@ -90,6 +92,14 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
 
   // Rules that span replies. Each reply was already validated alone.
   function follows(request, result) {
+    if (request.op === "diff:refresh") {
+      // A failure keeps everything, so that reading can continue.
+      if (result.outcome !== "refreshed") return true;
+      session = { ...session, generation: result.generation };
+      list = undefined;
+      detail = undefined;
+      return true;
+    }
     if (request.op === "diff:manifest") return list.add(result);
     if (request.op === "diff:detail" && result.detail.kind === "text") return detail.pages.add(result.detail);
     // No other kind has a next page.
@@ -105,8 +115,9 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       return;
     }
     const request = event.data;
+    const scope = request.op === "diff:refresh" ? "diff:refresh" : "diff:read";
     if (request.op !== "session:read" &&
-        (!session || session.comparison !== request.resource || session.generation !== request.generation || !session.scopes.includes("diff:read"))) {
+        (!session || session.comparison !== request.resource || session.generation !== request.generation || !session.scopes.includes(scope))) {
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
     }
@@ -126,16 +137,19 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       return;
     }
     // A later page must be the exact next one of the detail read just before.
-    // Every other request discards that detail.
-    const { fileId, open, after } = request;
-    if (request.op !== "diff:detail") detail = undefined;
-    else if (after === 0) detail = { fileId, open, pages: createDetailAssembly() };
-    else if (detail?.fileId !== fileId || detail.open !== open || detail.pages.next() !== after) {
-      revoke("Viewer request denied. Start a new Between invocation.");
-      return;
+    // Every other request discards that detail, but a refresh only when it
+    // succeeds.
+    const { op, fileId, open, after } = request;
+    if (op === "session:read" || op === "diff:manifest") detail = undefined;
+    else if (op === "diff:detail") {
+      if (after === 0) detail = { fileId, open, pages: createDetailAssembly() };
+      else if (detail?.fileId !== fileId || detail.open !== open || detail.pages.next() !== after) {
+        revoke("Viewer request denied. Start a new Between invocation.");
+        return;
+      }
     }
     try {
-      const reply = await post("/api/rpc", request, token);
+      const reply = await post("/api/rpc", request, token, request.op === "diff:refresh" ? refreshTimeoutMs : timeoutMs);
       if (state !== "connected" || port !== channel) return;
       if (reply === null) {
         revoke("Request denied or session expired. Start a new Between invocation.");

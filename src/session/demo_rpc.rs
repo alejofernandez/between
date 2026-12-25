@@ -34,6 +34,14 @@ pub enum RpcRequest {
         /// Number of rows the caller already received.
         after: u64,
     },
+    #[serde(rename = "diff:refresh")]
+    Refresh {
+        v: u32,
+        id: u64,
+        resource: String,
+        /// The generation that is shown now.
+        generation: u64,
+    },
 }
 
 impl RpcRequest {
@@ -41,7 +49,8 @@ impl RpcRequest {
         match self {
             Self::Session { v, id, .. }
             | Self::Manifest { v, id, .. }
-            | Self::Detail { v, id, .. } => (*v, *id),
+            | Self::Detail { v, id, .. }
+            | Self::Refresh { v, id, .. } => (*v, *id),
         }
     }
     pub fn valid(&self) -> bool {
@@ -63,6 +72,7 @@ impl RpcRequest {
                         && wire::selection(file_id).is_some()
                         && wire::valid_row(*after)
                 }
+                Self::Refresh { generation, .. } => wire::valid_refresh(*generation),
             }
     }
 }
@@ -110,6 +120,11 @@ impl SessionManager {
                 if *generation != GENERATION {
                     return Err(Error::Denied);
                 }
+            }
+            // Synthetic data never changes, and its policy cannot grant this.
+            RpcRequest::Refresh { resource, .. } => {
+                self.policy.authorize("diff:refresh", Some(resource))?;
+                return Err(Error::Denied);
             }
         }
         self.demo_busy
@@ -211,7 +226,7 @@ impl DemoWork {
                 wire::ConversionError::Selection => Error::Denied,
                 _ => Error::Unavailable,
             }),
-            RpcRequest::Session { .. } => Err(Error::Denied),
+            RpcRequest::Session { .. } | RpcRequest::Refresh { .. } => Err(Error::Denied),
         }
     }
 }
@@ -246,7 +261,7 @@ mod tests {
     }
     fn manifest() -> RpcRequest {
         RpcRequest::Manifest {
-            v: 5,
+            v: 6,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -255,7 +270,7 @@ mod tests {
     }
     fn detail(id: &str) -> RpcRequest {
         RpcRequest::Detail {
-            v: 5,
+            v: 6,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -293,7 +308,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Session {
-                    v: 5,
+                    v: 6,
                     id: 1,
                     resource: Value::Null
                 }
@@ -308,7 +323,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 5,
+                    v: 6,
                     id: 1,
                     resource: "demo-b".into(),
                     generation: 1,
@@ -321,7 +336,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 5,
+                    v: 6,
                     id: 1,
                     resource: "demo-a".into(),
                     generation: 2,
@@ -464,7 +479,7 @@ mod tests {
     fn denies_positions_outside_the_list() {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let at = |after| RpcRequest::Manifest {
-            v: 5,
+            v: 6,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -486,7 +501,7 @@ mod tests {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let list = read(&manager, &token, manifest());
         let at = |path: &[u8], open, after| RpcRequest::Detail {
-            v: 5,
+            v: 6,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -592,6 +607,17 @@ mod tests {
                     checked += 1;
                 }
                 "limits" => {}
+                // Answered in repository_session/tests/refresh.rs. The demo denies it.
+                "refresh_request" => {
+                    let mut call: RpcRequest = serde_json::from_str(json).expect(json);
+                    assert!(call.valid());
+                    if let RpcRequest::Refresh { resource, .. } = &mut call {
+                        *resource = "demo-a".into();
+                    }
+                    let result = manager.prepare_demo_rpc(token.clone(), call);
+                    assert!(matches!(result, Err(Error::Denied)), "{json}");
+                }
+                "refresh_reply" => {}
                 other => panic!("unknown example: {other}"),
             }
         }

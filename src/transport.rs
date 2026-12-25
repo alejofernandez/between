@@ -32,6 +32,9 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_HEADERS: usize = 32;
 const MAX_CONNECTIONS: usize = 32;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+/// Capturing a comparison again can take 30 seconds. Only an admitted refresh
+/// gets this limit, which is also the one of the host page.
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(35);
 const HOST_HTML: &str = include_str!("web/host.html");
 const VIEWER_HTML: &str = include_str!("web/viewer.html");
 const HOST_SCRIPT: &str = include_str!("web/host.js");
@@ -375,9 +378,11 @@ async fn open_browser(_: String) -> Result<(), &'static str> {
 }
 
 async fn serve(socket: TcpStream, server: Arc<Server>) {
+    let refreshing = Arc::new(AtomicBool::new(false));
+    let admitted = Arc::clone(&refreshing);
     let service = service_fn(move |request| {
-        let server = Arc::clone(&server);
-        async move { Ok::<_, Infallible>(server.handle(request).await) }
+        let (server, admitted) = (Arc::clone(&server), Arc::clone(&admitted));
+        async move { Ok::<_, Infallible>(server.handle(request, &admitted).await) }
     });
     let connection = http1::Builder::new()
         .keep_alive(false)
@@ -388,7 +393,11 @@ async fn serve(socket: TcpStream, server: Arc<Server>) {
         .header_read_timeout(CONNECTION_TIMEOUT)
         .serve_connection(TokioIo::new(socket), service);
     // Drop the connection when either parsing, body collection, or sending stalls.
-    let _ = timeout(CONNECTION_TIMEOUT, connection).await;
+    tokio::pin!(connection);
+    let ended = timeout(CONNECTION_TIMEOUT, &mut connection).await.is_ok();
+    if !ended && refreshing.load(Ordering::Relaxed) {
+        let _ = timeout(REFRESH_TIMEOUT - CONNECTION_TIMEOUT, connection).await;
+    }
 }
 
 #[derive(Deserialize)]
@@ -403,7 +412,8 @@ struct RedeemReply {
 }
 
 impl Server {
-    async fn handle(&self, request: Request<Incoming>) -> Reply {
+    /// Sets `refreshing` once a refresh is authorized and has the worker.
+    async fn handle(&self, request: Request<Incoming>, refreshing: &AtomicBool) -> Reply {
         if request.version() != Version::HTTP_11
             || request.uri().scheme().is_some()
             || request.uri().authority().is_some()
@@ -424,7 +434,9 @@ impl Server {
                 }
                 self.static_asset(path)
             }
-            (&Method::POST, "/api/session/redeem" | "/api/rpc") => self.post(request).await,
+            (&Method::POST, "/api/session/redeem" | "/api/rpc") => {
+                self.post(request, refreshing).await
+            }
             (
                 _,
                 "/"
@@ -476,7 +488,7 @@ impl Server {
         reply
     }
 
-    async fn post(&self, request: Request<Incoming>) -> Reply {
+    async fn post(&self, request: Request<Incoming>, refreshing: &AtomicBool) -> Reply {
         let headers = request.headers();
         if single_header(headers, ORIGIN) != Some(self.origin.as_str()) {
             return error(StatusCode::FORBIDDEN);
@@ -534,9 +546,11 @@ impl Server {
         let Some(token) = bearer else {
             return error(StatusCode::FORBIDDEN);
         };
+        let refresh = matches!(call, RpcRequest::Refresh { .. });
         let Ok(work) = self.prepare_rpc(&token, call) else {
             return error(StatusCode::FORBIDDEN);
         };
+        refreshing.store(refresh, Ordering::Relaxed);
         let result = tokio::task::spawn_blocking(move || work.run()).await;
         match result {
             Ok(Ok(reply)) => self.deliver_rpc(&token, reply),

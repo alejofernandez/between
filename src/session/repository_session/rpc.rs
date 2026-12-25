@@ -1,5 +1,66 @@
 //! Repository RPC adapter between the transport and the session dispatcher.
 use super::*;
+use crate::repository::{LayoutError, ReaderError};
+
+/// What a client may learn about a failed refresh, or `None` when the request
+/// must be denied. Every error is listed, so that a new one needs a decision.
+pub(super) fn refresh_failure(error: &RepositorySessionError) -> Option<RefreshOutcome> {
+    use RefreshOutcome::*;
+    let error = match error {
+        RepositorySessionError::Snapshot(SnapshotError::Read(error)) => error,
+        RepositorySessionError::Snapshot(
+            SnapshotError::StaleGeneration
+            | SnapshotError::MissingEntry
+            | SnapshotError::ContentNotCaptured
+            | SnapshotError::CommittedOnly
+            | SnapshotError::GenerationOverflow,
+        )
+        | RepositorySessionError::Session(_)
+        | RepositorySessionError::Busy
+        | RepositorySessionError::DiffLimit
+        | RepositorySessionError::DiffCancelled => return None,
+    };
+    Some(match error {
+        ReaderError::Cancelled => return None,
+        ReaderError::Layout(error) => match error {
+            // The checks around each read report every change this way.
+            LayoutError::Unavailable => Changed,
+            LayoutError::LimitExceeded => Limit,
+            LayoutError::UnsupportedPlatform
+            | LayoutError::UnsupportedLayout
+            | LayoutError::MissingGitGrant(_)
+            | LayoutError::MissingCommonGrant(_)
+            | LayoutError::GrantMismatch
+            | LayoutError::OnlineOnly => Unsupported,
+            LayoutError::InvalidPath | LayoutError::InvalidPointer => Unreadable,
+        },
+        ReaderError::LimitExceeded
+        | ReaderError::ObjectTooLarge
+        | ReaderError::DeadlineExceeded => Limit,
+        ReaderError::UnsupportedMetadata
+        | ReaderError::NoMergeBase
+        | ReaderError::MultipleMergeBases
+        | ReaderError::UnsupportedHistory
+        | ReaderError::UnsupportedIndex
+        | ReaderError::UnmergedIndex
+        | ReaderError::UnsupportedComparison
+        | ReaderError::UnsupportedWorktree
+        | ReaderError::UnsupportedIgnore
+        | ReaderError::NestedRepository => Unsupported,
+        ReaderError::InvalidConfig
+        | ReaderError::InvalidPackedRefs
+        | ReaderError::MissingOrPackedObject
+        | ReaderError::InvalidObject
+        | ReaderError::InvalidPack
+        | ReaderError::PackUnavailable
+        | ReaderError::MissingObject
+        | ReaderError::InvalidRevision
+        | ReaderError::MissingRevision
+        | ReaderError::AmbiguousRevision
+        | ReaderError::NonCommitRevision
+        | ReaderError::InvalidIndex => Unreadable,
+    })
+}
 
 impl RpcRequest {
     pub(crate) fn repository_request(&self) -> Option<RepositoryRequest<'_>> {
@@ -42,6 +103,17 @@ impl RpcRequest {
                     after: *after,
                 },
             ),
+            Self::Refresh {
+                resource,
+                generation,
+                ..
+            } => (
+                resource,
+                RepositoryRequest::Refresh {
+                    comparison_id: resource,
+                    generation: *generation,
+                },
+            ),
         };
         (resource.len() == 2 * COMPARISON_ID_BYTES
             && resource
@@ -73,7 +145,8 @@ impl RepositorySessionManager {
             self.authorize(request)?;
         }
         if let RepositoryRequest::Manifest { generation, .. }
-        | RepositoryRequest::Detail { generation, .. } = request
+        | RepositoryRequest::Detail { generation, .. }
+        | RepositoryRequest::Refresh { generation, .. } = request
         {
             // Validate generation before admission, without waiting on active work.
             // Never hold the lifecycle lock while acquiring the owner.
@@ -89,7 +162,18 @@ impl RepositorySessionManager {
         self.dispatch_mapped(
             token,
             request,
-            |owner, request| self.execute(owner, request),
+            |owner, request| match (request, self.execute(owner, request)) {
+                (RepositoryRequest::Refresh { generation, .. }, Err(error)) => {
+                    match refresh_failure(&error) {
+                        Some(outcome) => Ok(RepositoryResponse::NotRefreshed {
+                            generation,
+                            outcome,
+                        }),
+                        None => Err(error),
+                    }
+                }
+                (_, result) => result,
+            },
             |result| match (call, result) {
                 (
                     RpcRequest::Session { id, .. },
@@ -109,6 +193,21 @@ impl RepositorySessionManager {
                 (RpcRequest::Manifest { .. }, RepositoryResponse::Manifest { bytes, .. })
                 | (RpcRequest::Detail { .. }, RepositoryResponse::Detail { bytes, .. }) => {
                     Ok(bytes)
+                }
+                (RpcRequest::Refresh { id, .. }, response) => {
+                    let (generation, outcome) = match response {
+                        RepositoryResponse::Refreshed { generation } => {
+                            (generation, RefreshOutcome::Refreshed)
+                        }
+                        RepositoryResponse::NotRefreshed {
+                            generation,
+                            outcome,
+                        } => (generation, outcome),
+                        _ => return Err(Error::Denied.into()),
+                    };
+                    let budget = wire::Budget::new(&self.lifecycle.cancelled);
+                    wire::refresh_reply(*id, &self.comparison_id, generation, outcome, &budget)
+                        .map_err(RepositorySessionError::from)
                 }
                 _ => Err(Error::Denied.into()),
             },

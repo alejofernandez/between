@@ -11,17 +11,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 5;
+pub(super) const VERSION: u32 = 6;
 /// The largest integer that the viewer can represent exactly.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_REQUEST_ID: u64 = MAX_SAFE_INTEGER;
+const MAX_GENERATION: u64 = 2_147_483_647;
 
 pub(super) fn valid_request_id(id: u64) -> bool {
     (1..=MAX_REQUEST_ID).contains(&id)
 }
 
 pub(super) fn valid_generation(generation: u64) -> bool {
-    (1..=2_147_483_647).contains(&generation)
+    (1..=MAX_GENERATION).contains(&generation)
+}
+
+/// A refresh needs a generation after the current one.
+pub(super) fn valid_refresh(generation: u64) -> bool {
+    (1..MAX_GENERATION).contains(&generation)
 }
 
 /// A list position: the number of files the caller already received.
@@ -499,6 +505,42 @@ pub(super) fn session_reply(
     encode(
         request_id,
         serde_json::json!({"comparison": comparison_id, "generation": generation, "scopes": scopes}),
+        budget,
+    )
+}
+
+/// What a refresh did. Only `Refreshed` replaces the comparison, and nothing
+/// else about a failure is returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub enum RefreshOutcome {
+    Refreshed,
+    /// A file changed while it was read, or could not be opened safely.
+    Changed,
+    /// A size, count or time limit.
+    Limit,
+    /// A state that Between does not support, such as unmerged entries.
+    Unsupported,
+    /// Missing or damaged data.
+    Unreadable,
+}
+
+/// `generation` is the one that is current after the refresh.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) fn refresh_reply(
+    request_id: u64,
+    comparison_id: &str,
+    generation: u64,
+    outcome: RefreshOutcome,
+    budget: &Budget<'_>,
+) -> Result<Vec<u8>, ConversionError> {
+    if !valid_generation(generation) || !valid_request_id(request_id) {
+        return Err(ConversionError::Invalid);
+    }
+    encode(
+        request_id,
+        serde_json::json!({"id": comparison_id, "generation": generation, "outcome": outcome}),
         budget,
     )
 }

@@ -127,6 +127,8 @@ struct Viewer {
     process: Demo,
     token: String,
     id: String,
+    scopes: Value,
+    generation: u64,
 }
 
 impl Viewer {
@@ -137,38 +139,71 @@ impl Viewer {
             process,
             token,
             id: String::new(),
+            scopes: Value::Null,
+            generation: 1,
         };
-        let session = viewer.read(json!({"op": "session:read", "resource": null}));
-        assert_eq!(session["scopes"], json!(["session:read", "diff:read"]));
+        let mut session = viewer.read(json!({"op": "session:read", "resource": null}));
+        assert!(
+            [
+                json!(["session:read", "diff:read"]),
+                json!(["session:read", "diff:read", "diff:refresh"])
+            ]
+            .contains(&session["scopes"])
+        );
+        viewer.scopes = session["scopes"].take();
         assert_eq!(session["generation"], 1);
         viewer.id = session["comparison"].as_str().unwrap().to_owned();
         assert_eq!(viewer.id.len(), 32);
         viewer
     }
 
-    fn read(&self, mut request: Value) -> Value {
-        request["v"] = json!(5);
+    fn read(&self, request: Value) -> Value {
+        let reply = self.send(request);
+        status(&reply, 200);
+        let (_, body) = reply.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str::<Value>(body).unwrap()["result"].take()
+    }
+
+    fn send(&self, mut request: Value) -> String {
+        request["v"] = json!(6);
         request["id"] = json!(1);
         let headers = format!(
             "{}Authorization: Bearer {}\r\n",
             self.process.headers(),
             self.token
         );
-        let reply = self
-            .process
-            .roundtrip("POST", "/api/rpc", &headers, &request.to_string());
-        status(&reply, 200);
-        let (_, body) = reply.split_once("\r\n\r\n").unwrap();
-        serde_json::from_str::<Value>(body).unwrap()["result"].take()
+        self.process
+            .roundtrip("POST", "/api/rpc", &headers, &request.to_string())
+    }
+
+    /// Refresh, and check that only a success advances the generation.
+    fn refresh(&mut self) -> String {
+        let mut result = self.read(self.refresh_request());
+        let Value::String(outcome) = result["outcome"].take() else {
+            panic!("refresh without an outcome")
+        };
+        self.generation += u64::from(outcome == "refreshed");
+        assert_eq!(
+            result,
+            json!({"id": self.id, "generation": self.generation, "outcome": null})
+        );
+        outcome
+    }
+
+    fn refresh_request(&self) -> Value {
+        json!({"op": "diff:refresh", "resource": self.id, "generation": self.generation})
     }
 
     fn manifest(&self) -> Value {
-        self.read(json!({"op": "diff:manifest", "resource": self.id, "generation": 1, "after": 0}))
+        self.read(
+            json!({"op": "diff:manifest", "resource": self.id, "generation": self.generation,
+            "after": 0}),
+        )
     }
 
     fn detail(&self, file: &str, open: bool, after: usize) -> Value {
         self.read(
-            json!({"op": "diff:detail", "resource": self.id, "generation": 1,
+            json!({"op": "diff:detail", "resource": self.id, "generation": self.generation,
             "fileId": file, "open": open, "after": after}),
         )["detail"]
             .take()
@@ -396,6 +431,109 @@ fn later_changes_do_not_reach_an_open_comparison() {
     assert!(staged.everything() == before.1);
 }
 
+// US-033, SR-40: only an explicit refresh reads the index again, and the commit
+// chosen at the start stays, also when its branch moves.
+#[test]
+fn a_refresh_shows_the_staged_changes_of_that_moment() {
+    let repo = repository();
+    repo.write("edited.txt", "staged\n");
+    git(&repo.0, &["add", "edited.txt"]);
+    let mut viewer = Viewer::open(&mut between(&repo.0, &["HEAD", "INDEX"]));
+    assert_eq!(
+        viewer.scopes,
+        json!(["session:read", "diff:read", "diff:refresh"])
+    );
+    let (text, before) = viewer.everything();
+    assert_eq!(changes(&before), expected(&[("edited.txt", "modified")]));
+
+    repo.write("added.txt", "added\n");
+    repo.write("removed.txt", "again\n");
+    repo.write("long.txt", numbered(4999));
+    git(&repo.0, &["add", "added.txt", "removed.txt", "long.txt"]);
+    git(&repo.0, &["reset", "--quiet", "HEAD", "edited.txt"]);
+    assert!(viewer.everything() == (text.clone(), before));
+    assert_eq!(viewer.refresh(), "refreshed");
+    let staged = expected(&[
+        ("added.txt", "added"),
+        ("removed.txt", "added"),
+        ("long.txt", "modified"),
+    ]);
+    let (title, files) = viewer.everything();
+    assert_eq!((&title, changes(&files)), (&text, staged.clone()));
+
+    git(&repo.0, &["commit", "--quiet", "-m", "moved"]);
+    assert_eq!(viewer.refresh(), "refreshed");
+    assert_eq!(viewer.generation, 3);
+    assert_eq!(changes(&viewer.everything().1), staged);
+    viewer.close();
+}
+
+// US-033: an ordinary failure keeps the session, the files and the paging.
+#[test]
+fn a_failed_refresh_keeps_the_comparison_until_a_later_one_works() {
+    let repo = repository();
+    repo.write("long.txt", "changed\n".repeat(3000));
+    git(&repo.0, &["add", "long.txt"]);
+    let mut viewer = Viewer::open(&mut between(&repo.0, &["HEAD", "INDEX"]));
+    let before = viewer.everything();
+    let id = before.1[&hex("long.txt")].0["id"].as_str().unwrap();
+    let total = before.1[&hex("long.txt")].1["total"].clone();
+
+    let index = repo.0.join(".git/index");
+    let saved = fs::read(&index).unwrap();
+    let blob = git(&repo.0, &["rev-parse", "HEAD:edited.txt"]);
+    let stages: Vec<_> = (1..=3)
+        .map(|stage| format!("100644 {} {stage}\tconflict.txt\n", blob.trim()))
+        .collect();
+    let place = Folder::new();
+    place.write("stages", stages.concat());
+    let input = fs::File::open(place.0.join("stages")).unwrap();
+    let added = spawn_child(
+        Command::new("git")
+            .args(["update-index", "--index-info"])
+            .current_dir(&repo.0)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(input),
+    )
+    .unwrap()
+    .wait()
+    .unwrap();
+    assert!(added.success());
+    for (content, outcome) in [
+        (None, "unsupported"),
+        (Some(b"damaged".to_vec()), "unreadable"),
+    ] {
+        if let Some(content) = content {
+            fs::write(&index, content).unwrap();
+        }
+        assert_eq!(viewer.refresh(), outcome);
+        assert!(viewer.everything() == before);
+        let page = viewer.detail(id, false, 2048);
+        assert_eq!((&page["total"], &page["after"]), (&total, &json!(2048)));
+    }
+    fs::write(&index, saved).unwrap();
+    git(&repo.0, &["rm", "--quiet", "--cached", "edited.txt"]);
+    assert_eq!(viewer.refresh(), "refreshed");
+    assert_eq!(
+        changes(&viewer.everything().1),
+        expected(&[("long.txt", "modified"), ("edited.txt", "deleted")])
+    );
+}
+
+// SR-10 to SR-14: two commits cannot change, so nothing can ask for a refresh.
+#[test]
+fn a_committed_comparison_has_no_refresh() {
+    let repo = repository();
+    let viewer = Viewer::open(&mut between(&repo.0, &["main", "topic"]));
+    assert_eq!(viewer.scopes, json!(["session:read", "diff:read"]));
+    let before = viewer.everything();
+    status(&viewer.send(viewer.refresh_request()), 403);
+    assert!(viewer.everything() == before);
+}
+
 #[test]
 fn refusals_happen_before_any_launch() {
     let repo = repository();
@@ -617,7 +755,10 @@ fn a_full_session_leaves_the_repository_unchanged() {
         between(&repo.0, &["main", "topic", "--mode", "direct"]),
         between(&place.0.join("linked tree"), &grants),
     ] {
-        let viewer = Viewer::open(&mut command);
+        let mut viewer = Viewer::open(&mut command);
+        if viewer.scopes.as_array().unwrap().len() == 3 {
+            assert_eq!(viewer.refresh(), "refreshed");
+        }
         for (file, _) in viewer.everything().1.values() {
             if !file["closed"].is_null() {
                 viewer.detail(file["id"].as_str().unwrap(), true, 0);

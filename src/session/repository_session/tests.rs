@@ -930,6 +930,7 @@ fn poisoned_owner_or_lifecycle_lock_fails_closed() {
 mod changed;
 mod diff;
 mod open;
+mod refresh;
 
 // SR-08, SR-31, SR-40: a deadline-limited refresh must not renew inactivity.
 #[test]

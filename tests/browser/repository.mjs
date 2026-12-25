@@ -19,14 +19,20 @@ export function createRepository() {
   const root = mkdtempSync(join(tmpdir(), "between-us-031-"));
   const path = join(root, hostile.folder);
   mkdirSync(path);
+  const environment = {
+    PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: "2001-02-03T04:05:06Z",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_COMMITTER_DATE: "2001-02-03T04:05:06Z",
+  };
   const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", ...args], {
-    cwd: path, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    env: {
-      PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
-      GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: "2001-02-03T04:05:06Z",
-      GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_COMMITTER_DATE: "2001-02-03T04:05:06Z",
-    },
+    cwd: path, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: environment,
   }).trim();
+  // Three versions of one new file, as an unresolved merge leaves them.
+  const conflict = name => {
+    const blob = git("rev-parse", "HEAD:edited.txt");
+    execFileSync("git", ["update-index", "--index-info"], { cwd: path, stdio: ["pipe", "ignore", "ignore"], env: environment,
+      input: [1, 2, 3].map(stage => `100644 ${blob} ${stage}\t${name}\n`).join("") });
+  };
   const write = (name, content) => { mkdirSync(dirname(join(path, name)), { recursive: true }); writeFileSync(join(path, name), content); };
   const commit = message => { git("add", "--all"); git("commit", "--quiet", "-m", message); };
   try {
@@ -54,5 +60,5 @@ export function createRepository() {
     rmSync(root, { recursive: true, force: true });
     throw error;
   }
-  return { path, git, write, remove: name => rmSync(join(path, name)), discard: () => rmSync(root, { recursive: true, force: true }) };
+  return { path, git, write, conflict, remove: name => rmSync(join(path, name)), discard: () => rmSync(root, { recursive: true, force: true }) };
 }

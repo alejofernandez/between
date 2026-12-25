@@ -12,6 +12,7 @@ const visualDirectory = new URL("../../test-results/us-017/", import.meta.url);
 const listDirectory = new URL("../../test-results/us-022/", import.meta.url);
 const closedDirectory = new URL("../../test-results/us-024/", import.meta.url);
 const longDirectory = new URL("../../test-results/us-029/", import.meta.url);
+const refreshDirectory = new URL("../../test-results/us-033/", import.meta.url);
 const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
@@ -108,7 +109,9 @@ async function ready(page, launch, comparison = demoComparison) {
   const frame = page.frameLocator("iframe");
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   check(comparison.id.test(await frame.locator("#comparison").textContent()), "comparison id");
-  check(await frame.locator("#scopes").textContent() === "session:read, diff:read", "scopes");
+  const refreshes = comparison.refreshes === true;
+  check(await frame.locator("#scopes").textContent() === `session:read, diff:read${refreshes ? ", diff:refresh" : ""}`, "scopes");
+  check(await frame.locator("#refresh").count() === Number(refreshes) && await frame.locator("#read").count() === Number(!refreshes), "refresh only with its scope");
   check(await frame.locator("#diff").textContent() === comparison.text, "comparison text");
   const child = page.frames().find(candidate => candidate !== page.mainFrame());
   check(child && await child.evaluate(() => self.origin === "null"), "opaque origin");
@@ -290,7 +293,7 @@ async function longDiff(page, launch, engine) {
 
   // The working file changed between two pages.
   const answer = (route, call, detail) => route.fulfill({ status: 200, contentType: "application/json",
-    body: JSON.stringify({ v: 5, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
+    body: JSON.stringify({ v: 6, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
   backend = async (route, call) => answer(route, call, { kind: "unavailable", reason: "changed" });
   await frame.locator("#read").click();
   await firstPage();
@@ -330,7 +333,7 @@ async function repositoryComparison(browser, engine, args, title, scenario, prep
       page.on("pageerror", () => problems.push("pageerror"));
       page.on("dialog", dialog => { problems.push("dialog"); void dialog.dismiss(); });
       page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) problems.push("CSP"); });
-      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}` });
+      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, refreshes: args.includes("INDEX") });
       await scenario({ page, frame, repository, engine });
       check(await frame.locator("img, script[src='x'], #diff *, .file-path *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
       check(problems.length === 0, "no script, page error or policy report");
@@ -383,26 +386,139 @@ async function directComparison({ frame }) {
   await listed(frame, [...topicFiles, "main-only.txt|Deleted"]);
 }
 
-// Nothing after the start changes the comparison, except that an object can be lost.
+// Nothing after the start changes the comparison, except that an object can be
+// lost. A refresh that needs a lost object fails and changes nothing.
 async function stagedComparison({ frame, repository: { git, write, remove } }) {
   const expected = ["edited.txt|Modified", "Cargo.lock|Modified · Lockfile"];
   await listed(frame, expected);
-  const lock = git("rev-parse", ":Cargo.lock");
+  const lose = path => { const id = git("rev-parse", `:${path}`); remove(`.git/objects/${id.slice(0, 2)}/${id.slice(2)}`); };
   git("commit", "--quiet", "-m", "moved");
   git("branch", "--force", "main", "HEAD");
   write("edited.txt", "changed later\n");
   write("added later.txt", "changed later\n");
   git("add", "--all");
-  remove(`.git/objects/${lock.slice(0, 2)}/${lock.slice(2)}`);
-  await frame.locator("#read").click();
-  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
-  await listed(frame, expected);
+  lose("Cargo.lock");
+  await selectFile(frame, "Cargo.lock");
   await selectFile(frame, "edited.txt");
+  await listed(frame, expected);
   check(await frame.locator(".diff-row.addition .line-text").textContent() === "staged", "captured content");
   await selectFile(frame, "Cargo.lock");
   await frame.locator("#load").click();
   await frame.locator(".notice h3").filter({ hasText: "Diff unavailable" }).waitFor();
   check((await frame.locator(".detail-content").textContent()).includes("missing, damaged"), "lost object reported");
+  lose("added later.txt");
+  await frame.locator("#refresh").click();
+  await frame.locator("#status").filter({ hasText: "Git data is missing or damaged, so the earlier comparison is still shown." }).waitFor();
+  await listed(frame, expected);
+  await selectFile(frame, "edited.txt");
+  check(await frame.locator(".diff-row.addition .line-text").textContent() === "staged", "captured content after a failed refresh");
+}
+
+// US-033: every state change is made by Git in the repository, and reaches the
+// viewer only through the button.
+async function refreshedComparison({ page, frame, engine, repository: { git, write, conflict } }) {
+  const calls = [];
+  let hold;
+  await page.route("**/api/rpc", async route => {
+    const call = route.request().postDataJSON();
+    calls.push(call);
+    await hold?.(call);
+    await route.continue();
+  });
+  const start = git("rev-parse", "HEAD");
+  const button = frame.locator("#refresh");
+  const status = text => frame.locator("#status").filter({ hasText: text }).waitFor();
+  const refresh = async text => { await button.click(); await status(text); };
+  const focused = () => frame.locator("body").evaluate(() => document.activeElement?.id);
+  const pressed = () => frame.locator(".file-button[aria-pressed=true] .file-path").textContent();
+  const added = () => frame.locator(".diff-row.addition .line-text").first().textContent();
+  const shot = name => visual && engine === "chromium" ? capture(page, name, refreshDirectory) : undefined;
+  const first = ["edited.txt|Modified", "Cargo.lock|Modified · Lockfile"];
+
+  // Newly staged, changed and unstaged files, and a base branch that moved.
+  await selectFile(frame, "edited.txt");
+  write("a new.txt", "new\n");
+  write("edited.txt", "staged later\n");
+  write("long.txt", Array.from({ length: 3000 }, (_, index) => `changed ${index + 1}\n`).join(""));
+  git("add", "a new.txt", "edited.txt", "long.txt");
+  git("reset", "--quiet", "HEAD", "Cargo.lock");
+  git("commit", "--quiet", "-m", "moved");
+  await selectFile(frame, "Cargo.lock");
+  await selectFile(frame, "edited.txt");
+  await listed(frame, first);
+  check(await added() === "staged" && calls.every(call => call.op === "diff:detail" && call.generation === 1), "nothing changes before a refresh");
+  await shot("refresh-button");
+
+  // The earlier comparison stays while the new one is read, and so does the focus.
+  const held = gate(call => call.op === "diff:refresh");
+  const relisted = gate(call => call.op === "diff:manifest");
+  hold = call => held.hold(call) ?? relisted.hold(call);
+  calls.length = 0;
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const waiting = async () => {
+    await status("Refreshing comparison…");
+    await listed(frame, first);
+    check(await added() === "staged" && await pressed() === "edited.txt", "earlier comparison visible");
+    check(await button.getAttribute("aria-disabled") === "true" && await focused() === "refresh", "inactive button keeps the focus");
+    await page.keyboard.press("Enter");
+    await frame.locator(".file-button").first().click({ force: true });
+    await button.focus();
+  };
+  await within(held.waiting, 8000);
+  await waiting();
+  held.release();
+  await within(relisted.waiting, 8000);
+  await waiting();
+  relisted.release();
+  await status("Comparison refreshed");
+  hold = undefined;
+  check(calls.map(call => `${call.op}:${call.generation}`).join() === "diff:refresh:1,diff:manifest:2,diff:detail:2", "one refresh");
+  const second = ["a new.txt|Added", "edited.txt|Modified", "long.txt|Modified"];
+  await listed(frame, second);
+  check(await pressed() === "edited.txt" && await added() === "staged later", "same path selected, with its new content");
+  check(await focused() === "refresh", "focus stays on the button");
+
+  // An ordinary failure keeps the file, its rows and its next page.
+  await selectFile(frame, "long.txt");
+  const rows = frame.locator(".diff-row");
+  await rows.nth(2047).waitFor();
+  conflict("conflicted.txt");
+  await refresh("such as unresolved conflicts, so the earlier comparison is still shown.");
+  await listed(frame, second);
+  check(await pressed() === "long.txt" && await rows.count() === 2048, "rows kept after a failure");
+  await shot("refresh-failed");
+  await frame.locator("#more").click();
+  await rows.nth(2048).waitFor();
+  check(await page.locator("#status").textContent() === "Session connected", "paging works after a failure");
+  await status("Comparison ready");
+
+  // The selected file is not staged any more. Then nothing is, then too much.
+  git("reset", "--quiet", "--hard", start);
+  write("Cargo.lock", "version = 4\n");
+  write("edited.txt", "third\n");
+  git("add", "--all");
+  await refresh("Comparison refreshed");
+  await listed(frame, first);
+  check(await pressed() === "edited.txt", "first file that is not closed");
+  await selectFile(frame, "Cargo.lock");
+  await frame.locator("#load").click();
+  await frame.locator(".hunk").waitFor();
+  await refresh("Comparison refreshed");
+  await frame.locator("#closed-file").waitFor();
+  check(await pressed() === "Cargo.lock" && await rows.count() === 0, "loaded file closed again");
+  git("reset", "--quiet", "--hard", start);
+  await refresh("Comparison refreshed");
+  check(await frame.locator(".empty-list").count() === 1 && await frame.locator(".file-button").count() === 0, "empty comparison");
+  for (let number = 0; number <= 2000; number++) write(`many/${number}.txt`, "many\n");
+  git("add", "--all");
+  await refresh("Comparison refreshed. Changed files not listed");
+  check((await frame.locator("#unlisted").textContent()).includes("2,001 changed files"), "too many files");
+  git("rm", "--quiet", "--cached", "-r", "many");
+  git("rm", "--quiet", "--cached", "edited.txt");
+  await refresh("Comparison refreshed");
+  await listed(frame, ["edited.txt|Deleted"]);
+  check(await frame.locator("#read").count() === 0, "one button");
 }
 
 // The old side fills the first page and ends without a newline there, so every
@@ -454,7 +570,7 @@ async function generatedBackend(page, total, listed) {
     }
     await backend.hold?.(call);
     backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 5, id: call.id, result }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 6, id: call.id, result }) });
   });
   return backend;
 }
@@ -641,6 +757,7 @@ async function main() {
         ["committed comparison of a repository", ["main", hostile.branch], `main → ${shownBranch} (since they diverged)`, committedComparison],
         ["direct comparison of a repository", ["main", "HEAD", "--mode", "direct"], "main → HEAD", directComparison],
         ["staged comparison of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", stagedComparison],
+        ["refreshed comparison of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", refreshedComparison],
         ["missing final newline across pages", ["HEAD", "INDEX"], "HEAD → staged changes", unfinishedComparison, prepareUnfinished],
       ]) {
         stage = title;

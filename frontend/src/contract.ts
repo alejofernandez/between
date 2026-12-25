@@ -1,4 +1,4 @@
-// US-029 protocol v5. Keep independent of UI and transport.
+// US-033 protocol v6. Keep independent of UI and transport.
 // A demo name, or 32 lowercase hexadecimal digits for a repository.
 export type ComparisonId = string;
 export type Mode = "100644" | "100755" | "120000" | "160000";
@@ -19,17 +19,23 @@ export type FileChange = { id: string; change: Change; oldPath: string | null; n
 export type Comparison = { id: ComparisonId; text: string; generation: number; listed: boolean; total: number; files: FileChange[] };
 export type ListPage = Comparison & { after: number };
 export type Progress = { received: number; total: number };
-export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read")[] };
+export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read" | "diff:refresh")[] };
+export type RefreshFailure = "changed" | "limit" | "unsupported" | "unreadable";
+export type RefreshOutcome = "refreshed" | RefreshFailure;
+export type RefreshReply = { id: ComparisonId; generation: number; outcome: RefreshOutcome };
 export type DetailReply = { id: ComparisonId; generation: number; fileId: string; detail: Detail };
-export type Request = { v: 5; id: number; op: "session:read"; resource: null } |
-  { v: 5; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
-  { v: 5; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number };
+export type Request = { v: 6; id: number; op: "session:read"; resource: null } |
+  { v: 6; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
+  { v: 6; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
+  { v: 6; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number };
 
 export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 131072, field: 4096, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
 const modes = ["100644", "100755", "120000", "160000"];
 const changes = ["added", "deleted", "modified", "renamed", "mode-changed", "type-changed"];
 const closedReasons = ["lockfile", "large", "deferred"];
+const scopes = ["session:read", "diff:read", "diff:refresh"];
+const refreshFailures = ["changed", "limit", "unsupported", "unreadable"];
 
 export function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
@@ -55,9 +61,9 @@ function boundedArray(value: unknown, maximum: number): value is unknown[] {
 export function validSession(value: unknown): value is Session {
   return exact(value, ["comparison", "scopes", "generation"]) && validComparisonId(value.comparison) &&
     integer(value.generation, 1, limits.generation) &&
-    boundedArray(value.scopes, 2) &&
+    boundedArray(value.scopes, scopes.length) &&
     new Set(value.scopes).size === value.scopes.length &&
-    value.scopes.every(scope => scope === "session:read" || scope === "diff:read");
+    value.scopes.every(scope => oneOf(scope, scopes));
 }
 
 class Budget {
@@ -342,13 +348,15 @@ function validFileId(value: unknown): value is string {
 export function validRequest(value: unknown): value is Request {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as Record<string, unknown>;
-  if (request.v !== 5 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.v !== 6 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
   const keys = ["v", "id", "op", "resource", "generation"];
   if (request.op === "diff:detail") keys.push("fileId", "open", "after");
   else if (request.op === "diff:manifest") keys.push("after");
-  else return false;
-  return exact(request, keys) && validComparisonId(request.resource) && integer(request.generation, 1, limits.generation) &&
+  else if (request.op !== "diff:refresh") return false;
+  // A refresh needs a generation after the current one.
+  const last = request.op === "diff:refresh" ? limits.generation - 1 : limits.generation;
+  return exact(request, keys) && validComparisonId(request.resource) && integer(request.generation, 1, last) &&
     (request.op !== "diff:manifest" || integer(request.after, 0, limits.files - 1)) &&
     (request.op !== "diff:detail" || (validFileId(request.fileId) && typeof request.open === "boolean" && integer(request.after, 0, limits.detailRows - 1)));
 }
@@ -359,10 +367,18 @@ export function validDetail(value: unknown, expected: ComparisonId, generation: 
     encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }
 
-export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 5, id: number, result: unknown} {
-  if (!exact(value, ["v", "id", "result"]) || value.v !== 5 || value.id !== request.id) return false;
+// Only a success has another generation, and it is exactly the next one.
+export function validRefresh(value: unknown, expected: ComparisonId, generation: number): value is RefreshReply {
+  return exact(value, ["id", "generation", "outcome"]) && value.id === expected &&
+    (value.outcome === "refreshed" ? value.generation === generation + 1 :
+      oneOf(value.outcome, refreshFailures) && value.generation === generation);
+}
+
+export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 6, id: number, result: unknown} {
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 6 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
+    request.op === "diff:refresh" ? validRefresh(value.result, request.resource, request.generation) :
     file !== undefined && file.id === request.fileId && validDetail(value.result, request.resource, request.generation, file, request.open, request.after);
   return valid && encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }

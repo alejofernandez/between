@@ -460,5 +460,6 @@ mod tests;
 mod repository_session;
 #[cfg(unix)]
 pub use repository_session::{
-    RepositoryRequest, RepositoryResponse, RepositorySessionError, RepositorySessionManager,
+    RefreshOutcome, RepositoryRequest, RepositoryResponse, RepositorySessionError,
+    RepositorySessionManager,
 };

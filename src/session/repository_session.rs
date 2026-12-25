@@ -86,6 +86,12 @@ pub enum RepositoryResponse {
     Refreshed {
         generation: u64,
     },
+    /// An ordinary failure that a client may see. The earlier comparison and
+    /// its generation stay. Like an unavailable detail, it is not activity.
+    NotRefreshed {
+        generation: u64,
+        outcome: RefreshOutcome,
+    },
 }
 
 impl fmt::Debug for RepositoryResponse {
@@ -141,6 +147,14 @@ impl fmt::Debug for RepositoryResponse {
             Self::Refreshed { generation } => f
                 .debug_struct("Refreshed")
                 .field("generation", generation)
+                .finish(),
+            Self::NotRefreshed {
+                generation,
+                outcome,
+            } => f
+                .debug_struct("NotRefreshed")
+                .field("generation", generation)
+                .field("outcome", outcome)
                 .finish(),
         }
     }
@@ -329,7 +343,8 @@ impl RepositorySessionManager {
                     && wire::selection(file_id).is_some()
                     && wire::valid_row(after)
             }
-            _ => true,
+            RepositoryRequest::Refresh { generation, .. } => wire::valid_refresh(generation),
+            RepositoryRequest::Session | RepositoryRequest::Comparison { .. } => true,
         };
         if !valid {
             return Err(Error::Denied);
@@ -385,7 +400,7 @@ impl RepositorySessionManager {
             Ok(RepositoryResponse::Detail {
                 unavailable: true,
                 ..
-            })
+            } | RepositoryResponse::NotRefreshed { .. })
         );
         let outcome = outcome.and_then(project);
         // A terminal transition can cancel work and does not wait for this lock.
@@ -514,5 +529,6 @@ impl RepositorySessionManager {
 }
 
 mod rpc;
+pub use super::diff_wire::RefreshOutcome;
 #[cfg(test)]
 mod tests;

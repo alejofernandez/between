@@ -2,7 +2,7 @@
 import "./webrtc";
 import { render } from "preact";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Row, type JoinedHunk, type JoinedText, type Content, type ShownDetail } from "./contract";
+import { displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Row, type JoinedHunk, type JoinedText, type Content, type ShownDetail, type RefreshFailure, type RefreshOutcome } from "./contract";
 import { createViewerChannel } from "./channel";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
@@ -21,11 +21,24 @@ const unavailableReasons = {
   unreadable: "A Git object of this file is missing, damaged or does not match its ID.",
 } as const;
 
-type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; session?: Session; comparison?: Comparison; selected?: string; detail?: ShownDetail };
+const refreshFailures: Record<RefreshFailure, string> = {
+  changed: "Files changed while they were read, or cannot be read safely, so the earlier comparison is still shown.",
+  limit: "The comparison now exceeds a size, count or time limit, so the earlier comparison is still shown.",
+  unsupported: "The repository is in a state that Between does not support, such as unresolved conflicts, so the earlier comparison is still shown.",
+  unreadable: "Git data is missing or damaged, so the earlier comparison is still shown.",
+};
+
+type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; problem?: boolean; session?: Session; comparison?: Comparison; selected?: string; detail?: ShownDetail };
 type Detail = ShownDetail["detail"];
 
 function count(value: number) { return value.toLocaleString("en-US"); }
-function loadingMessage(comparison?: Comparison, progress?: Progress, detail?: ShownDetail) {
+function readyMessage({ listed }: Comparison, outcome?: RefreshOutcome) {
+  if (outcome && outcome !== "refreshed") return refreshFailures[outcome];
+  if (outcome) return listed ? "Comparison refreshed" : "Comparison refreshed. Changed files not listed";
+  return listed ? "Comparison ready" : "Changed files not listed";
+}
+function loadingMessage(comparison?: Comparison, progress?: Progress, detail?: ShownDetail, refreshing?: boolean) {
+  if (refreshing) return "Refreshing comparison…";
   if (progress) return `Reading changed files… ${count(progress.received)} of ${count(progress.total)}`;
   if (detail) return "Reading more rows…";
   return comparison ? "Reading file detail…" : "Reading comparison…";
@@ -72,13 +85,13 @@ function Contents({ old, next }: { old: Content | null; next: Content | null }) 
   return <dl class="reference-values"><dt>Old</dt>{value(old)}<dt>New</dt>{value(next)}</dl>;
 }
 
-function ClosedFile({ detail, load }: { detail: Extract<Detail, { kind: "closed" }>; load: () => void }) {
+function ClosedFile({ detail, loading, load }: { detail: Extract<Detail, { kind: "closed" }>; loading: boolean; load: () => void }) {
   return <div class="notice" id="closed-file">
     <h3>Diff not loaded</h3>
     <p>{closedReasons[detail.reason]}</p>
     <Contents old={detail.old} next={detail.new} />
     <p>Each size is the one recorded for this comparison.</p>
-    {detail.openable ? <button id="load" class="read-button" type="button" onClick={load}>Load diff</button> :
+    {detail.openable ? <button id="load" class="read-button" type="button" aria-disabled={loading} onClick={load}>Load diff</button> :
       <p>This file is above the {limits.openBytes / (1024 * 1024)} MiB limit, so its diff cannot be loaded.</p>}
   </div>;
 }
@@ -88,10 +101,10 @@ type Actions = { choose: (fileId: string) => void; load: () => void; more: () =>
 function FileDetail({ file, detail, loading, load, more }: { file: FileChange; detail?: Detail; loading: boolean } & Pick<Actions, "load" | "more">) {
   const content = useRef<HTMLDivElement>(null);
   // The button disappears while the diff is read, so keep the focus in its place.
-  const loadHere = () => { content.current?.focus(); load(); };
+  const loadHere = () => { if (loading) return; content.current?.focus(); load(); };
   // "Show more" keeps the focus until the last page arrives and removes it.
   const asked = useRef(false);
-  const moreHere = () => { asked.current = true; more(); };
+  const moreHere = () => { if (loading) return; asked.current = true; more(); };
   useLayoutEffect(() => {
     if (asked.current && document.activeElement === document.body) content.current?.focus({ preventScroll: true });
     asked.current = false;
@@ -112,7 +125,7 @@ function FileDetail({ file, detail, loading, load, more }: { file: FileChange; d
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><dd>{detail.old === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.old) : detail.old}</dd><dt>New</dt><dd>{detail.new === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.new) : detail.new}</dd></dl>
-        </div> : detail.kind === "closed" ? <ClosedFile detail={detail} load={loadHere} /> :
+        </div> : detail.kind === "closed" ? <ClosedFile detail={detail} loading={loading} load={loadHere} /> :
         detail.kind === "binary" ? <div class="notice"><h3>Binary file</h3><p>No text diff is available for binary content.</p><Contents old={detail.old} next={detail.new} /></div> :
         <div class="notice"><h3>{detail.kind === "unavailable" ? "Diff unavailable" : "Metadata change"}</h3>
           <p>{detail.kind === "unavailable" ? unavailableReasons[detail.reason] : "Inspect the old and new paths and modes above."}</p></div>}
@@ -148,15 +161,17 @@ function Unlisted({ total }: { total: number }) {
   </div>;
 }
 
-function Viewer({ view, read, ...actions }: { view: View; read: () => void } & Actions) {
+function Viewer({ view, read, refresh, ...actions }: { view: View; read: () => void; refresh: () => void } & Actions) {
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
       <div><h1 id="diff">{view.comparison ? displayText(view.comparison.text) : "Comparison"}</h1>
         <div class="session-meta"><span>Comparison <strong id="comparison">{view.session?.comparison ?? "—"}</strong></span><span>Scopes <strong id="scopes">{view.session?.scopes.join(", ") ?? "—"}</strong></span>{view.comparison && <span>Generation <strong>{view.comparison.generation}</strong></span>}</div>
       </div>
-      <button id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>
+      {view.session?.scopes.includes("diff:refresh") ?
+        <button key="refresh" id="refresh" class="read-button" type="button" aria-disabled={view.status !== "ready"} onClick={refresh}>Refresh</button> :
+        <button key="read" id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>}
     </header>
-    <p id="status" class="viewer-status" role="status">{view.message}</p>
+    <p id="status" class={`viewer-status${view.problem ? " problem" : ""}`} role="status">{view.message}</p>
     {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} {...actions} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
   </main>;
@@ -165,9 +180,9 @@ function Viewer({ view, read, ...actions }: { view: View; read: () => void } & A
 const root = document.getElementById("app")!;
 let view: View = { status: "connecting", message: "Connecting to Between…" };
 const channel = createViewerChannel({
-  loading(session, comparison, selected, progress, detail) { view = { status: "loading", message: loadingMessage(comparison, progress, detail), session, comparison, selected, detail }; update(); },
-  ready(session, comparison, selected, detail) { view = { status: "ready", message: comparison.listed ? "Comparison ready" : "Changed files not listed", session, comparison, selected, detail }; update(); },
+  loading(session, comparison, selected, progress, detail, refreshing) { view = { status: "loading", message: loadingMessage(comparison, progress, detail, refreshing), session, comparison, selected, detail }; update(); },
+  ready(session, comparison, selected, detail, outcome) { view = { status: "ready", message: readyMessage(comparison, outcome), problem: outcome !== undefined && outcome !== "refreshed", session, comparison, selected, detail }; update(); },
   closed(message) { view = { status: "closed", message }; update(); },
 });
-function update() { render(<Viewer view={view} read={channel.readComparison} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} />, root); }
+function update() { render(<Viewer view={view} read={channel.readComparison} refresh={channel.refresh} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} />, root); }
 update();

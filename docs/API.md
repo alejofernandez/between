@@ -1,10 +1,10 @@
 # Browser and CLI API
 
-This is the contract between the `between` process and the page it serves. It covers RPC version 5. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only for committed and staged changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
+This is the contract between the `between` process and the page it serves. It covers RPC version 6. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only for committed and staged changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
 
 The API is internal. The only supported client is the viewer embedded in the same binary, so a version is replaced, not kept alongside older ones.
 
-**This page is tested.** Each `request` below is sent to the demo backend, and the answer must equal the `reply` that follows it. The browser validator must accept both. The limits block must equal the constants in the browser code, and those that the backend shares. See [Changing the API](#changing-the-api).
+**This page is tested.** Each `request` below is sent to the demo backend, and the answer must equal the `reply` that follows it. The demo cannot refresh, so the `refresh_request` examples are sent to the backend of a synthetic repository, and the demo must deny them. The browser validator must accept every example. The limits block must equal the constants in the browser code, and those that the backend shares. See [Changing the API](#changing-the-api).
 
 ## Overview
 
@@ -60,7 +60,7 @@ The host treats any error as final. It ends the session in the page and asks for
 
 ## Session
 
-1. `between` captures the comparison first. Later changes in the repository do not change it. Only then does it listen, create the ticket, and print or open `http://127.0.0.1:<port>/#ticket=<64 hex digits>`. The ticket is in the fragment, so the browser does not send it with the page request. The host removes it from the address bar.
+1. `between` captures the comparison first. Later changes in the repository do not change it, unless the user asks for a [refresh](#diffrefresh). Only then does it listen, create the ticket, and print or open `http://127.0.0.1:<port>/#ticket=<64 hex digits>`. The ticket is in the fragment, so the browser does not send it with the page request. The host removes it from the address bar.
 2. The host sends `{"ticket": "<64 hex digits>"}` to `/api/session/redeem` and receives `{"token": "<64 hex digits>"}`. A ticket works once.
 3. The host keeps the token in memory only.
 
@@ -74,7 +74,7 @@ The host treats any error as final. It ends the session in the page and asks for
 
 If the comparison cannot be captured, `between` prints one line on standard error and exits with a failure code, without a URL. An interruption during the capture does the same.
 
-An `unavailable` detail or a rejected request does not count as activity.
+An `unavailable` detail, a failed refresh or a rejected request does not count as activity. A running request does not extend a lifetime either: when one ends during a refresh, the refresh stops and gets no reply.
 
 ## RPC
 
@@ -85,13 +85,16 @@ A request has the protocol version `v`, an `id` chosen by the caller (a positive
 | [`session:read`](#sessionread) | `session:read` | `null` | None |
 | [`diff:manifest`](#diffmanifest) | `diff:read` | Comparison ID | `generation`, `after` |
 | [`diff:detail`](#diffdetail) | `diff:read` | Comparison ID | `generation`, `fileId`, `open`, `after` |
+| [`diff:refresh`](#diffrefresh) | `diff:refresh` | Comparison ID | `generation` |
+
+Only a comparison with staged changes has the scope `diff:refresh`. Two commits cannot change, and neither can the demo, so their sessions do not get it.
 
 The backend works on one request at a time, and the viewer waits for each reply before sending the next request. The usual order is `session:read`, then `diff:manifest` until the list is complete, then `diff:detail` for each file the user selects, with more pages of a long diff when the user asks for them.
 
 Shared values:
 
 - **Comparison ID:** 32 random lowercase hexadecimal digits for a repository, `demo-a` or `demo-b` for synthetic data. A session can read only its own comparison.
-- **`generation`:** identifies one captured state of the comparison, from 1 to 2,147,483,647. A request for another generation is denied. It is always 1 today, because a comparison cannot be refreshed yet.
+- **`generation`:** identifies one captured state of the comparison, from 1 to 2,147,483,647. It starts at 1, and each successful [refresh](#diffrefresh) adds 1. A request for another generation is denied.
 - **Raw bytes:** paths and symlink targets are not always valid text, so they are sent as lowercase hexadecimal bytes. `7372632f61` is `src/a`.
 
 ### session:read
@@ -99,12 +102,12 @@ Shared values:
 Returns what this session may read.
 
 ```json request
-{"v": 5, "id": 1, "op": "session:read", "resource": null}
+{"v": 6, "id": 1, "op": "session:read", "resource": null}
 ```
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 1,
   "result": {"comparison": "demo-a", "generation": 1, "scopes": ["session:read", "diff:read"]}
 }
@@ -115,12 +118,12 @@ Returns what this session may read.
 Returns the changed files, one page at a time. `after` is the number of files already received, so the first request uses 0. A page holds as many files as fit in one reply.
 
 ```json request
-{"v": 5, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
+{"v": 6, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
 ```
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 2,
   "result": {
     "id": "demo-a",
@@ -181,7 +184,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 15,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -194,7 +197,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 15,
   "result": {
     "id": "demo-a",
@@ -249,7 +252,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 18,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -262,7 +265,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 18,
   "result": {
     "id": "demo-a",
@@ -319,7 +322,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 10,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -332,7 +335,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 10,
   "result": {
     "id": "demo-a",
@@ -353,7 +356,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 17,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -366,7 +369,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 17,
   "result": {
     "id": "demo-a",
@@ -404,7 +407,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 3,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -417,7 +420,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 3,
   "result": {
     "id": "demo-a",
@@ -438,7 +441,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 5,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -451,7 +454,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 5,
   "result": {
     "id": "demo-a",
@@ -468,7 +471,7 @@ The recorded commit of a submodule.
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 16,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -481,7 +484,7 @@ The recorded commit of a submodule.
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 16,
   "result": {
     "id": "demo-a",
@@ -502,7 +505,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 8,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -515,7 +518,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 8,
   "result": {"id": "demo-a", "generation": 1, "fileId": "f6", "detail": {"kind": "metadata"}}
 }
@@ -527,7 +530,7 @@ The detail cannot be shown. The rest of the comparison stays usable.
 
 ```json request
 {
-  "v": 5,
+  "v": 6,
   "id": 9,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -540,7 +543,7 @@ The detail cannot be shown. The rest of the comparison stays usable.
 
 ```json reply
 {
-  "v": 5,
+  "v": 6,
   "id": 9,
   "result": {
     "id": "demo-a",
@@ -556,6 +559,42 @@ The detail cannot be shown. The rest of the comparison stays usable.
 | `limit` | The detail exceeds a limit below, or took too long. One line above the `field` limit is enough, and the first page already reports it |
 | `changed` | Only with `open`: the working file no longer matches the comparison, or cannot be opened safely |
 | `unreadable` | Only with `open`: the Git object is missing or damaged |
+
+### diff:refresh
+
+Reads the staged changes again, for the same comparison. Everything chosen at the start stays: the folder, and the commit on the other side even if its branch has moved. The request says only which `generation` is shown now, and has no other parameter. Nothing refreshes a comparison unless this request is sent.
+
+```json refresh_request
+{"v": 6, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
+```
+
+```json refresh_reply
+{"v": 6, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
+```
+
+After `refreshed`, the generation is exactly the next one. The earlier list, its file IDs and its details are no longer valid, so start again with `diff:manifest`.
+
+A refresh that fails for an ordinary reason is a normal reply with the same generation. The earlier comparison stays complete, and reading it can continue, also in the middle of a long diff:
+
+```json refresh_request
+{"v": 6, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
+```
+
+```json refresh_reply
+{"v": 6, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
+```
+
+| `outcome` | Meaning |
+| --- | --- |
+| `refreshed` | The comparison was replaced |
+| `changed` | A file changed while it was read, or cannot be opened safely |
+| `limit` | A size, count or time limit |
+| `unsupported` | A state that Between does not support, such as unresolved conflicts |
+| `unreadable` | Missing or damaged data, such as a Git object or the index |
+
+The reply never says more than this. A missing scope, another comparison or generation, a generation that has no next one, and a session that ended are errors, as for every other request.
+
+A refresh can take 30 seconds. See [Limits](#limits).
 
 ## Limits
 
@@ -587,7 +626,9 @@ These are the values the browser checks, in the names used by `frontend/src/cont
 - `responseBytes`: one complete reply.
 - `largeBytes`, `openBytes`: when a file is closed, and when it cannot be opened.
 
-The backend stops computing a detail after 4.5 seconds. The host gives up after 5 seconds, and the viewer after 6.
+The backend stops computing a detail after 4.5 seconds. The host gives up after 5 seconds, and the viewer after 6. The backend also closes a connection after 5 seconds.
+
+A refresh has longer limits, because it captures the comparison again. The backend stops the capture after 30 seconds and reports `limit`. Once it has accepted the request, it closes the connection after 35 seconds. The host gives up after 35 seconds, and the viewer after 36. Closing the page ends the wait at once.
 
 ## Host and viewer messages
 
@@ -608,7 +649,8 @@ In addition to checking each message, both sides check the sequence:
 - a detail can be requested only when the list is complete, and only for a listed file;
 - a later page of a detail can be requested only for the file and the `open` value of the previous request, and only at the exact next position. Every other request discards the position;
 - the pages of a detail must follow each other, with the same `total`. Line numbers must continue, `continues` must be correct, nothing can follow a line without a line ending on the same side, and every complete hunk must have a change;
-- a `closed` reply must match the reason in the list.
+- a `closed` reply must match the reason in the list;
+- a refresh needs its scope and the current generation. Only a `refreshed` reply with exactly the next generation replaces it, and discards the list and the detail. After any other outcome, the generation must be the same, and the list and the detail stay as they were.
 
 ## Changing the API
 
