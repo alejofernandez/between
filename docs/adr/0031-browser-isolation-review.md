@@ -50,7 +50,7 @@ The attacker could then read only the comparison that was opened, until the sess
 
 ## Acceptance
 
-The maintainer accepted this risk for showing their own repositories in the viewer, limited to committed and staged changes on macOS. It does not cover working copy changes, other platforms, repositories from people they do not trust, or a public release. Each of those needs a new decision. Do not present Between as safe for hostile repositories.
+The maintainer accepted this risk for showing their own repositories in the viewer, limited to committed and staged changes on macOS. Later the same day they extended it to working copy changes, including new files that are not ignored. They were told that such files can hold content never meant to be committed. The acceptance does not cover other platforms, repositories from people they do not trust, or a public release. Each of those needs a new decision. Do not present Between as safe for hostile repositories.
 
 ## Limits
 

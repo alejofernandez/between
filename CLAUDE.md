@@ -47,7 +47,7 @@ The browser suite runs `target/debug/between` from its own checkout, so build th
 
 - Bring product direction and security risk decisions to them, with a recommendation. Decide routine technical matters yourself.
 - Explain results in plain language. Say what was not verified.
-- They accepted showing their own committed and staged changes in the browser, on macOS only. Anything wider needs their explicit decision. See [ADR 0031](docs/adr/0031-browser-isolation-review.md).
+- They accepted showing their own committed, staged and working copy changes in the browser, on macOS only. Anything wider needs their explicit decision. See [ADR 0031](docs/adr/0031-browser-isolation-review.md).
 
 ## Other agents
 
