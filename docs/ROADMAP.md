@@ -84,7 +84,7 @@ An investigation on 2026-12-26 questions this order. It covered 428 commits of t
 - In 64 to 76% of the replaced blocks, every deleted line has a similar added line, so before and after can be aligned.
 - With the file list open in a window of 1280 pixels, each side of a side by side view has room for about 55 characters. 31 to 41% of the replaced code lines are longer.
 
-The maintainer agreed to a side by side view for edits first, landed in [US-038](stories/US-038.md). Next is an outline of the functions that were added, removed or changed, in [US-039](stories/US-039.md) with [ADR 0035](adr/0035-recognize-functions.md). The maintainer's rule is not to infer when it is not clear, so moved functions are not labeled. Whether a change is a refactoring that keeps the behavior cannot be recognized, and Between must not claim it.
+The maintainer agreed to a side by side view for edits first, landed in [US-038](stories/US-038.md). An outline of the functions that were added, removed or changed landed in [US-039](stories/US-039.md) with [ADR 0035](adr/0035-recognize-functions.md). The maintainer's rule is not to infer when it is not clear, so moved functions are not labeled. Whether a change is a refactoring that keeps the behavior cannot be recognized, and Between must not claim it.
 
 These are hints on top of the exact line diff. They never hide a change by default, because a guess about what is unimportant can be wrong.
 

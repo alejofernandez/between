@@ -1,6 +1,6 @@
 # 0035 — Recognize functions with a small scanner
 
-Status: agreed design, not implemented. [US-039](../stories/US-039.md) implements it.
+Status: implemented in [US-039](../stories/US-039.md). Verified with synthetic data, and with the maintainer's own repositories on macOS.
 
 ## Context
 
@@ -34,6 +34,8 @@ A prototype was compared with the parsers of the TypeScript and Rust compilers. 
 In the last row, the comparison script did not recognize three functions. Reading them showed that the scanner was right. An earlier prototype joined two Rust functions when a `where` clause ended with a comma. The brackets still matched, so matching brackets alone do not prove that a range is correct.
 
 On 1,457 changed files in the recent history of two local repositories, no file was refused. The three labels covered 58 to 66% of the changed lines, 24 to 37% were outside functions, and 4 to 10% were in functions where the change was not clear.
+
+The Lead compared the implementation with the same compiler parsers again, on 11,738 files with 52,435 functions. It missed 151 and refused 3 files. The script reported six differences in Rust. All are functions with a parameter that takes a structure apart, which the script does not read. The Lead read three of them, and the scanner was right.
 
 ## Known limits
 
