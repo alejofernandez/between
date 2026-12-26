@@ -606,3 +606,46 @@ fn detail_observes_the_request_deadline() {
     assert!(detail(now + Duration::from_secs(60)).is_ok());
     assert_eq!(detail(now).unwrap_err(), DiffError::DeadlineExceeded);
 }
+
+// US-039: only cancellation ends the request. Any other end of the budget
+// leaves the diff without an outline.
+#[test]
+fn an_outline_that_does_not_fit_the_budget_is_left_out() {
+    let entry = |path: &[u8], id: u8, bytes: &[u8]| {
+        let id = ObjectId::from_bytes_or_panic(&[id; 20]);
+        [CapturedEntry::synthetic(
+            path,
+            id,
+            CapturedEntryKind::Regular,
+            Some(bytes),
+        )]
+    };
+    let new = b"fn a() {}\n".repeat(200);
+    let listed = |old: &[CapturedEntry], new: &[CapturedEntry], spend: fn(&mut Budget<'_>)| {
+        let cancelled = AtomicBool::new(false);
+        let manifest = DiffManifest::from_entries(1, old, new, &cancelled).unwrap();
+        let change = &manifest.changes()[0];
+        let mut budget = Budget::new(&cancelled);
+        let FileDetail::Text(hunks) = change.detail(&mut budget).unwrap() else {
+            panic!("expected text")
+        };
+        spend(&mut budget);
+        change
+            .outline(&hunks, &mut budget)
+            .map(|outline| outline.is_some())
+    };
+    let old = entry(b"a.rs", 1, b"");
+    let one = entry(b"a.rs", 2, b"fn a() {}\n");
+    let many = entry(b"a.rs", 2, &new);
+    assert_eq!(listed(&old, &one, |_| {}), Ok(true));
+    assert_eq!(listed(&old, &one, |b| b.remaining.work = 5), Ok(false));
+    assert_eq!(
+        listed(&old, &many, |b| b.deadline = Instant::now()),
+        Ok(false)
+    );
+    static CANCELLED: AtomicBool = AtomicBool::new(true);
+    assert_eq!(
+        listed(&old, &many, |b| b.cancelled = &CANCELLED),
+        Err(DiffError::Cancelled)
+    );
+}

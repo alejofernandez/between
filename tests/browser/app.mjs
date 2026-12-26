@@ -17,6 +17,7 @@ const workingDirectory = new URL("../../test-results/us-034/", import.meta.url);
 const shortenedDirectory = new URL("../../test-results/us-036/", import.meta.url);
 const marksDirectory = new URL("../../test-results/us-037/", import.meta.url);
 const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.url);
+const outlineDirectory = new URL("../../test-results/us-039/", import.meta.url);
 const sidesDirectory = new URL("../../test-results/us-038/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
@@ -314,7 +315,7 @@ async function longDiff(page, launch, engine) {
 
   // The working file changed between two pages.
   const answer = (route, call, detail) => route.fulfill({ status: 200, contentType: "application/json",
-    body: JSON.stringify({ v: 7, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
+    body: JSON.stringify({ v: 8, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
   backend = async (route, call) => answer(route, call, { kind: "unavailable", reason: "changed" });
   await frame.locator("#read").click();
   await firstPage();
@@ -325,7 +326,7 @@ async function longDiff(page, launch, engine) {
   await shot("long-unavailable");
 
   // A page that does not follow ends the session in the host.
-  backend = async (route, call) => answer(route, call, { kind: "text", total: 2060, after: 2048, hunks: [{ oldStart: 5001, oldCount: 0, newStart: 7048, newCount: 1, continues: true,
+  backend = async (route, call) => answer(route, call, { kind: "text", total: 2060, after: 2048, outline: null, hunks: [{ oldStart: 5001, oldCount: 0, newStart: 7048, newCount: 1, continues: true,
     rows: [{ kind: "addition", old: null, new: 7048, text: "skipped a line", ending: "lf", cut: null }] }] });
   await frame.locator("#read").click();
   await firstPage();
@@ -757,8 +758,8 @@ function prepareSides({ git, write, remove }) {
 // What each visual row shows: two sides, one full line, or a label. The numbers
 // are checked apart.
 function visualRows(frame) {
-  return frame.locator(".split-row, .only-row").evaluateAll(nodes => nodes.map(node => {
-    if (node.classList.contains("only-row")) return node.textContent;
+  return frame.locator(".split-row, .only-row, .function-row").evaluateAll(nodes => nodes.map(node => {
+    if (node.matches(".only-row, .function-row")) return node.textContent;
     const cells = [...node.querySelectorAll(".line-text")];
     if (node.classList.contains("full")) return [cells[0].textContent];
     return cells.map(cell => cell.classList.contains("empty") ? null : cell.textContent);
@@ -821,7 +822,7 @@ async function sideBySideComparison({ page, frame, engine }) {
   const hostileNew = escaped(`show('${hostile.line} \u0007');`);
   const same = text => [text, text];
   check(JSON.stringify(await visualRows(frame)) === JSON.stringify([
-    same("export function receipt(order) {"), same(""),
+    "Changed receipt()", same("export function receipt(order) {"), same(""),
     ["  const total = sum(order.items);", "  const total = withTax(sum(order.items), order.country);"],
     [null, "  audit(order.id);"],
     ["  return total;", "  return format(total);"],
@@ -830,7 +831,8 @@ async function sideBySideComparison({ page, frame, engine }) {
     ["  // gone for good", "  await flush(queue);"],
     same("// a short addition"),
     [null, "start();"], [null, "serve();"], [null, "stop();"],
-    same("// a short removal"),
+    // In the new version, these comments are directly above the function.
+    "Added withTax()", same("// a short removal"),
     ["unused();", null],
     same("// a long removal"),
     "Only removed", ["drop(1);"], ["drop(2);"], ["drop(3);"], ["drop(4);"],
@@ -986,6 +988,219 @@ async function sideBySideComparison({ page, frame, engine }) {
   await shot("unified-edits");
 }
 
+// US-039: the functions that changed. All code is invented.
+const shopBefore = `import { format } from "./format.js";
+
+function sum(items) {
+  let all = 0;
+  for (const item of items) all += item.price;
+  return all;
+}
+
+export function receipt(order) {
+  const total = sum(order.items);
+  audit(order);
+  return format(total);
+}
+
+// Ten and more.
+export function oldDiscount(order) {
+  if (order.items.length > 10) return 0.1;
+  return 0;
+}
+
+export function print(order) {
+  console.log(receipt(order));
+}
+
+class Basket {
+  static get size() {
+    return 1;
+  }
+
+  add(item) {
+    this.check();
+    this.check(item);
+    this.check(item.name);
+    this.check(item.price);
+    this.check(item.count);
+    this.items.push(item);
+  }
+}
+`;
+const shopAfter = `import { format } from "./format.js";
+import { rates } from "./rates.js";
+
+function sum(items) {
+  let all = 0;
+  for (const item of items) all += item.price;
+  return all;
+}
+
+export function receipt(order) {
+  const total = withTax(sum(order.items), order.country);
+  return format("Total", total);
+}
+
+// By country.
+export function withTax(amount, country) {
+  const rate = rates[country] ?? 0;
+  const tax = amount * rate;
+  return amount + tax;
+}
+
+export function print(order) {
+  console.log(receipt(order));
+}
+
+function clear() {
+  basket = undefined;
+  total = 0;
+}
+
+class Basket {
+  static get size() {
+    return 2;
+  }
+
+  add(item) {
+    this.check();
+    this.check(item);
+    this.check(item.name);
+    this.check(item.price);
+    this.check(item.count);
+    this.items.unshift(item);
+  }
+}
+`;
+const joined = "count\u200dall";
+const hostileCode = value => `impl Show<{ name("${hostile.line}") }> for Shelf {
+    fn ${value === 1 ? "one" : "two"}() { ${value} }
+
+    fn __proto__() {
+        keep();
+        call(${value});
+    }
+}
+`;
+
+function prepareOutline({ git, write }) {
+  const far = value => `${Array.from({ length: 1400 }, (_, index) => `row(${index}, ${value});\n`).join("")}function ${joined}() {\n  keep();\n  return ${value};\n}\n`;
+  const versions = [
+    { "shop.js": shopBefore, "far.js": far(1), "hostile.rs": hostileCode(1), "notes.txt": "function a() {}\n", "unclear.js": "function a() {\n  one();\n}\n(\n" },
+    { "shop.js": shopAfter, "far.js": far(2), "hostile.rs": hostileCode(2), "notes.txt": "function b() {}\n", "unclear.js": "function a() {\n  one();\n  two();\n}\n(\n" },
+  ];
+  versions.forEach((files, index) => {
+    for (const [name, text] of Object.entries(files)) write(name, text);
+    git("add", "--all");
+    if (index === 0) git("commit", "--quiet", "-m", "functions");
+  });
+}
+
+async function outlineComparison({ page, frame, engine }) {
+  const capturing = visual && engine === "chromium";
+  const shot = name => capturing ? capture(page, name, outlineDirectory) : undefined;
+  await listed(frame, ["far.js|Modified", "hostile.rs|Modified", "notes.txt|Modified", "shop.js|Modified", "unclear.js|Modified"]);
+  const entries = () => frame.locator(".function-entry").evaluateAll(nodes => nodes.map(node => `${node.localName}: ${node.textContent}`));
+  const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
+  const unifiedButton = frame.getByRole("button", { name: "Unified", exact: true });
+  const sideButton = frame.getByRole("button", { name: "Side by side", exact: true });
+
+  await selectFile(frame, "shop.js");
+  same(await entries(), [
+    "button: Changed receipt() 2 lines added, 3 removed line 10",
+    "button: Removed oldDiscount() 4 lines removed was line 15",
+    "button: Added withTax() 5 lines added line 15",
+    "button: Added clear() 4 lines added line 26",
+    "button: Changed size() Basket static get 1 line added, 1 removed line 32",
+    "button: Changed add() Basket 1 line added, 1 removed line 36",
+    "div: Other Outside these functions 2 lines added",
+  ], "the list");
+  check(await frame.locator(".function-list").evaluate(node => node.nextElementSibling.matches(".view-switch")), "the list is above the view buttons");
+  const labels = ["Changed receipt()", "Removed oldDiscount()", "Added withTax()", "Added clear()", "Changed size() Basket static get", "Changed add() Basket"];
+  const rows = await visualRows(frame);
+  same(rows.filter(row => typeof row === "string"), labels, "labels side by side, instead of the label of a full block");
+  same(rows[rows.indexOf("Changed receipt()") + 1], Array(2).fill("export function receipt(order) {"), "the label before the first row");
+  same(rows[rows.indexOf("Added withTax()") + 1], ["// Ten and more.", "// By country."], "both labels before a block with both kinds");
+  same(rows[rows.indexOf("Added clear()") + 1], ["function clear() {"], "the label of a full-width block");
+  check(await fits(frame), "the labels fit");
+  for (const change of ["added", "removed", "changed"]) check(await contrast(frame.locator(`.function-label.${change}`)) >= 4.5, "contrast of a label");
+  await shot("side-by-side");
+
+  // With the pointer and with the keyboard, in both views.
+  const jumped = async index => {
+    const found = await frame.locator(`[data-function="${index}"]`).evaluate(node => {
+      const box = node.closest(".file-detail").getBoundingClientRect();
+      const { top, bottom } = node.getBoundingClientRect();
+      const end = node.closest(".file-detail");
+      return { focused: document.activeElement === node, visible: top >= box.top - 1 && bottom <= box.bottom + 1,
+        first: Math.abs(top - box.top) <= 1 || end.scrollTop + end.clientHeight >= end.scrollHeight - 1 };
+    });
+    check(found.focused && found.visible && found.first, `the label of function ${index} has the focus and is at the top`);
+    check(await frame.locator("body").evaluate(() => document.scrollingElement.scrollTop) === 0, "only the file detail scrolls");
+  };
+  const code = split => frame.locator(split ? ".split-row" : ".diff-row").evaluateAll(nodes => nodes.map(node => node.textContent));
+  for (const split of [true, false]) {
+    await (split ? sideButton : unifiedButton).click();
+    same(await frame.locator(".function-row").allTextContents(), labels, "the labels of the view");
+    for (const [index, key] of [[1, undefined], [5, "Enter"], [0, "Space"], [4, undefined]]) {
+      const button = frame.locator("button.function-entry").nth(index);
+      if (key) await button.press(key);
+      else await button.click();
+      await jumped(index);
+      if (index === 1) await shot(split ? "side-by-side-jump" : "unified-jump");
+    }
+    check(await code(split).then(rows => rows.length) > 0, "rows");
+  }
+  await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+  await shot("unified");
+
+  // The labels are not part of copied code.
+  const line = (selector, text) => frame.locator(`${selector} code.line-text`).filter({ hasText: text }).first();
+  const unifiedText = await dragged(page, frame, line(".diff-row", "console.log("), line(".diff-row", "total = 0;"));
+  check(unifiedText.includes("console.log(") && unifiedText.includes("function clear() {") && unifiedText.includes("total = 0;") && !unifiedText.includes("Added"), "copied unified lines have no label");
+  await sideButton.click();
+  const next = text => frame.locator("code.line-text[data-side=new]").filter({ hasText: text }).first();
+  const wanted = shopAfter.split("\n");
+  const range = (from, to) => wanted.slice(wanted.findIndex(line => line.includes(from)), wanted.findIndex(line => line.includes(to)) + 1).join("\n");
+  check(await dragged(page, frame, next("return format("), next("const rate = ")) === range("return format(", "const rate = "), "copied lines across two labels");
+  check(await dragged(page, frame, next("console.log("), next("total = 0;")) === range("console.log(", "total = 0;"), "copied lines across the label of a full block");
+  await frame.locator("body").evaluate(() => { getSelection().removeAllRanges(); });
+  await page.setViewportSize({ width: 600, height: 720 });
+  await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+  check(await frame.locator("body").evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the list fits in a narrow window");
+  await shot("narrow");
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // A function on a later page.
+  await selectFile(frame, "far.js");
+  const shown = "count\\u{200d}all()";
+  same(await entries(), [`div: Changed ${shown} 1 line added, 1 removed, further down, not loaded yet line 1,401`, "div: Other Outside these functions 1,400 lines added, 1,400 removed"], "a function that is not loaded");
+  await shot("not-loaded");
+  await frame.locator("#more").click();
+  await frame.locator("button.function-entry").waitFor();
+  same((await entries())[0], `button: Changed ${shown} 1 line added, 1 removed line 1,401`, "a function that is loaded");
+  await frame.locator("button.function-entry").press("Enter");
+  await jumped(0);
+  await shot("later-page");
+
+  // Names and containers are text.
+  await selectFile(frame, "hostile.rs");
+  const container = `impl Show < { name ( "${escaped(hostile.line)}" ) } > for Shelf`;
+  const names = (await frame.locator(".function-row").allTextContents());
+  same(names, [`Removed one() ${container}`, `Added two() ${container}`, `Changed __proto__() ${container}`], "hostile names");
+  check(await frame.locator(".function-list img, .function-row img").count() === 0, "no markup from a name");
+  await shot("hostile");
+
+  // Another language, and a file that is not clear.
+  for (const name of ["notes.txt", "unclear.js"]) {
+    await selectFile(frame, name);
+    check(await frame.locator(".function-list, .function-row").count() === 0 && await frame.locator(".split-row").count() > 0, "a diff without an outline");
+    check(await frame.locator("#file-content").evaluate(node => node.firstElementChild.matches(".view-switch")), "nothing above the view buttons");
+    await shot(`without-outline-${name.split(".")[0]}`);
+  }
+}
+
 // US-036 in the side by side view.
 async function shortenedSides({ frame }) {
   await listed(frame, ["bundle.js|Modified"]);
@@ -1082,7 +1297,8 @@ function contrast(marks) {
       .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
     const style = getComputedStyle(node);
     // A transparent background would make this measure the wrong color.
-    if (!/^rgb\(/.test(style.backgroundColor) || style.backgroundColor === getComputedStyle(node.closest(".diff-row, code.line-text.addition, code.line-text.deletion")).backgroundColor) return 0;
+    const line = node.closest(".diff-row, code.line-text.addition, code.line-text.deletion, .function-row") ?? node.parentElement;
+    if (!/^rgb\(/.test(style.backgroundColor) || style.backgroundColor === getComputedStyle(line).backgroundColor) return 0;
     const [low, high] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => a - b);
     return (high + 0.05) / (low + 0.05);
   })));
@@ -1181,12 +1397,12 @@ async function generatedBackend(page, total, listed) {
       result = { id: "demo-a", text: "Generated comparison", generation: 1, listed, total, after: call.after,
         files: Array.from({ length: count }, (_, index) => generatedFile(call.after + index + 1)) };
     } else {
-      result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", total: 1, after: 0, hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, continues: false,
+      result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", total: 1, after: 0, outline: null, hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, continues: false,
         rows: [{ kind: "addition", old: null, new: 1, text: `generated line for ${call.fileId}`, ending: "lf", cut: null }] }] } };
     }
     await backend.hold?.(call);
     backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 7, id: call.id, result }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 8, id: call.id, result }) });
   });
   return backend;
 }
@@ -1380,6 +1596,7 @@ async function main() {
         ["shortened lines of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedComparison, prepareShortened],
         ["marks inside edited lines", ["HEAD", "INDEX"], "HEAD → staged changes", marksComparison, prepareMarks],
         ["side by side view", ["HEAD", "INDEX"], "HEAD → staged changes", sideBySideComparison, prepareSides],
+        ["functions that changed", ["HEAD", "INDEX"], "HEAD → staged changes", outlineComparison, prepareOutline],
         ["shortened lines side by side", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedSides, prepareShortened],
       ]) {
         stage = title;

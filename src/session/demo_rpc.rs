@@ -261,7 +261,7 @@ mod tests {
     }
     fn manifest() -> RpcRequest {
         RpcRequest::Manifest {
-            v: 7,
+            v: 8,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -270,7 +270,7 @@ mod tests {
     }
     fn detail(id: &str) -> RpcRequest {
         RpcRequest::Detail {
-            v: 7,
+            v: 8,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -308,7 +308,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Session {
-                    v: 7,
+                    v: 8,
                     id: 1,
                     resource: Value::Null
                 }
@@ -323,7 +323,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 7,
+                    v: 8,
                     id: 1,
                     resource: "demo-b".into(),
                     generation: 1,
@@ -336,7 +336,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 7,
+                    v: 8,
                     id: 1,
                     resource: "demo-a".into(),
                     generation: 2,
@@ -480,7 +480,7 @@ mod tests {
     fn denies_positions_outside_the_list() {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let at = |after| RpcRequest::Manifest {
-            v: 7,
+            v: 8,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -502,7 +502,7 @@ mod tests {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let list = read(&manager, &token, manifest());
         let at = |path: &[u8], open, after| RpcRequest::Detail {
-            v: 7,
+            v: 8,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -626,6 +626,6 @@ mod tests {
             }
         }
         assert!(request.is_none());
-        assert_eq!(checked, 11);
+        assert_eq!(checked, 12);
     }
 }

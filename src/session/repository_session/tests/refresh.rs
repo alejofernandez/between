@@ -16,7 +16,7 @@ fn staged() -> (Repo, ObjectId) {
 }
 
 fn call(id: &str, op: &str, generation: u64) -> RpcRequest {
-    let mut request = json!({"v": 7, "id": 7, "op": op, "resource": id, "generation": generation});
+    let mut request = json!({"v": 8, "id": 7, "op": op, "resource": id, "generation": generation});
     if op != "diff:refresh" {
         request["after"] = json!(0);
     }
@@ -39,7 +39,7 @@ fn rpc(
 }
 
 fn reply(id: &str, generation: u64, outcome: &str) -> Result<Value, Error> {
-    Ok(json!({"v": 7, "id": 7, "result": {"id": id, "generation": generation, "outcome": outcome}}))
+    Ok(json!({"v": 8, "id": 7, "result": {"id": id, "generation": generation, "outcome": outcome}}))
 }
 
 // An ordinary failure is a reply. The earlier comparison stays complete.

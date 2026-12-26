@@ -48,7 +48,7 @@ options.vnode = vnode => {
 
 let number = 0;
 const row = (kind, text, cut = null) => { number++; return { kind, old: kind === "addition" ? null : number, new: kind === "deletion" ? null : number, text, ending: "lf", cut }; };
-const page = (after, total, rows, continues = false) => ({ kind: "text", total, after, hunks: [{ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }] });
+const page = (after, total, rows, continues = false) => ({ kind: "text", total, after, outline: null, hunks: [{ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }] });
 const show = (detail, root) => render(h(TextDiff, { detail, loading: false, more() {}, split: false, choose() {} }), root);
 const texts = root => root.all("line-text").map(cell => cell.textContent);
 const marks = root => root.all("mark").map(span => { assert.equal(span.localName, "span"); return span.textContent; });
@@ -183,6 +183,6 @@ test("the view switch marks the active view", () => {
     assert.deepEqual(group.childNodes.map(button => button.textContent), ["Side by side", "Unified"]);
     assert.deepEqual(group.childNodes.map(button => String(attribute(button, "aria-pressed"))), pressed);
   }
-  render(h(TextDiff, { detail: joinPage(undefined, { kind: "text", total: 0, after: 0, hunks: [] }), loading: false, more() {}, split: true, choose() {} }), root);
+  render(h(TextDiff, { detail: joinPage(undefined, { kind: "text", total: 0, after: 0, outline: null, hunks: [] }), loading: false, more() {}, split: true, choose() {} }), root);
   assert.equal(root.all("view-switch").length, 0);
 });

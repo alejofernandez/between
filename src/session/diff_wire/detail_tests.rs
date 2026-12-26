@@ -15,9 +15,13 @@ pub(super) struct Fixture([Vec<CapturedEntry>; 2]);
 
 impl Fixture {
     pub(super) fn new(old: Option<&[u8]>, new: Option<&[u8]>) -> Self {
+        Self::named(b"file", old, new)
+    }
+
+    fn named(path: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Self {
         let side = |id, bytes: Option<&[u8]>| {
             bytes
-                .map(|bytes| entry(b"file", id, CapturedEntryKind::Regular, bytes))
+                .map(|bytes| entry(path, id, CapturedEntryKind::Regular, bytes))
                 .into_iter()
                 .collect()
         };
@@ -265,7 +269,7 @@ fn positions_outside_the_diff_are_denied() {
         assert!(denied(&two, false, after), "after {after}");
     }
     let empty = Fixture::new(None, Some(b""));
-    let nothing = json!({"kind":"text","total":0,"after":0,"hunks":[]});
+    let nothing = json!({"kind":"text","total":0,"after":0,"outline":null,"hunks":[]});
     assert_eq!(empty.page(0).unwrap(), nothing);
     assert!(denied(&empty, false, 1));
 
@@ -427,6 +431,96 @@ fn a_page_holds_128_hunks() {
         .map(|page| page["hunks"].as_array().unwrap().len())
         .collect();
     assert_eq!(hunks, [128, 2]);
+}
+
+// US-039: the functions are on the first page only, and change no row.
+#[test]
+fn the_first_page_has_the_outline_and_the_rows_stay_the_same() {
+    let version = |word: &str| {
+        let lines = (0..1500)
+            .map(|n| format!("  {word}({n});\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        format!("use {word};\nfn kept() {{\n  same();\n{lines}}}\nfn {word}<'a>() {{}}\n")
+    };
+    let (old, new) = (version("one"), version("two"));
+    let sides = (Some(old.as_bytes()), Some(new.as_bytes()));
+    let pages = Fixture::named(b"a.rs", sides.0, sides.1).pages();
+    assert!(pages.len() > 1);
+    assert_eq!(
+        pages[0]["outline"],
+        json!({
+            "functions": [
+                {"change":"changed","name":"kept","container":"","old":{"start":2,"end":1504},"new":{"start":2,"end":1504},"deletions":1500,"additions":1500},
+                {"change":"removed","name":"one","container":"","old":{"start":1505,"end":1505},"new":null,"deletions":1,"additions":0},
+                {"change":"added","name":"two","container":"","old":null,"new":{"start":1505,"end":1505},"deletions":0,"additions":1},
+            ],
+            "other": {"deletions":1,"additions":1},
+        })
+    );
+    for page in &pages[1..] {
+        assert_eq!(page["outline"], Value::Null);
+    }
+    let rows =
+        |pages: &[Value]| -> Vec<Value> { pages.iter().flat_map(page_rows).cloned().collect() };
+    let plain = Fixture::named(b"a.txt", sides.0, sides.1).pages();
+    assert_eq!(plain[0]["outline"], Value::Null);
+    assert!(rows(&pages) == rows(&plain));
+    // An added or deleted file has one label for all, and two languages none.
+    for fixture in [
+        Fixture::named(b"a.rs", None, sides.1),
+        Fixture::named(b"a.rs", sides.0, None),
+    ] {
+        assert_eq!(fixture.page(0).unwrap()["outline"], Value::Null);
+    }
+}
+
+#[test]
+fn the_first_page_is_full_with_an_outline() {
+    let version = |word: &str| -> String {
+        (0..200)
+            .map(|n| {
+                format!(
+                    "fn a{n}() {{\n  k();\n  {word}(\"{}\");\n}}\n",
+                    "\\\\".repeat(400)
+                )
+            })
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    let (old, new) = (version("one"), version("two"));
+    let fixture = Fixture::named(b"a.rs", Some(old.as_bytes()), Some(new.as_bytes()));
+    let bytes = fixture.reply(MAX_REQUEST_ID, false, 0).unwrap();
+    let page: Value = serde_json::from_slice(&bytes).unwrap();
+    let page = &page["result"]["detail"];
+    assert_eq!(page["outline"]["functions"].as_array().unwrap().len(), 200);
+    let next = &fixture.page(page_rows(page).len()).unwrap()["hunks"][0]["rows"][0];
+    let row = next.to_string().len() + 1;
+    assert!(bytes.len() <= MAX_RESPONSE && bytes.len() + row > MAX_RESPONSE);
+}
+
+#[test]
+fn an_outline_above_64_kib_is_left_out() {
+    let outline = |length: usize| {
+        let functions = |name: &str| -> String {
+            (100..300)
+                .map(|n| format!("  fn {name}{n}{}() {{}}\n", "x".repeat(200)))
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        let container = "A".repeat(length);
+        let new = format!("impl {container} {{\n{}}}\n", functions("f"));
+        let old = format!("impl {container} {{\n}}\n");
+        let fixture = Fixture::named(b"a.rs", Some(old.as_bytes()), Some(new.as_bytes()));
+        fixture.page(0).unwrap()["outline"].clone()
+    };
+    let base = outline(1).to_string().len();
+    assert!(base < 64 * 1024 - 200);
+    // Each byte of the container is there 200 times.
+    let most = 1 + (64 * 1024 - base) / 200;
+    assert!(most < 250);
+    assert_eq!(outline(most)["functions"].as_array().unwrap().len(), 200);
+    assert_eq!(outline(most + 1), Value::Null);
 }
 
 /// Time of the acceptance cases, one for each process so that its peak memory

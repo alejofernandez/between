@@ -56,7 +56,7 @@ export function createViewerChannel(events: ViewerEvents) {
   function request(op: Request["op"], fileId?: string, open = false, after = 0) {
     if (state !== "connected" || pending || !port) return;
     if (nextId >= Number.MAX_SAFE_INTEGER) { close("Viewer request denied."); return; }
-    const base = { v: 7 as const, id: ++nextId };
+    const base = { v: 8 as const, id: ++nextId };
     if (op === "session:read") pending = { ...base, op, resource: null };
     else if (!session) { close("Viewer request denied."); return; }
     else if (op === "diff:refresh") pending = { ...base, op, resource: session.comparison, generation: session.generation };

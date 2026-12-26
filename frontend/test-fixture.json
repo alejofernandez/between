@@ -11,6 +11,7 @@
       "kind": "text",
       "total": 10,
       "after": 0,
+      "outline": null,
       "hunks": [
         {
           "oldStart": 1,
@@ -125,6 +126,7 @@
       "kind": "text",
       "total": 2,
       "after": 0,
+      "outline": null,
       "hunks": [
         {
           "oldStart": 0,
@@ -166,6 +168,7 @@
       "kind": "text",
       "total": 1,
       "after": 0,
+      "outline": null,
       "hunks": [
         {
           "oldStart": 1,

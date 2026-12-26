@@ -1,8 +1,9 @@
 // The rows of a text diff, unified or side by side.
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { byteLength, displayText, type Row, type Cut, type JoinedHunk, type JoinedText } from "./contract";
+import { byteLength, displayText, type ChangedFunction, type Outline, type Row, type Cut, type JoinedHunk, type JoinedText } from "./contract";
 import { createMarker, type PageMarks, type Range } from "./marks";
-import { createSplitLayout, type Cell, type Unit } from "./split";
+import { countWords, labelKey, placeLabels, type Labels } from "./outline";
+import { createSplitLayout, type Cell, type Line, type Unit } from "./split";
 
 const rowMarks = { context: " ", addition: "+", deletion: "−" } as const;
 
@@ -30,16 +31,31 @@ function LineText({ row, marks }: Cell) {
 
 const rowKey = (row: Row) => `${row.old ?? "-"}:${row.new ?? "-"}`;
 
+const functionLabels = { added: "Added", removed: "Removed", changed: "Changed" } as const;
+
+function FunctionName({ value }: { value: ChangedFunction }) {
+  return <span class="function-name">{displayText(value.name)}(){value.container && <> <span class="function-container">{displayText(value.container)}</span></>}</span>;
+}
+
+// The functions that begin before a row. They are the targets of the list.
+function functionRows(row: Row | undefined, labels: Labels, functions: ChangedFunction[]) {
+  return ((row && labels.get(row)) ?? []).map(index => <div key={`function-${index}`} role="row" class="function-row" data-function={index} tabIndex={-1}>
+    <span role="cell" aria-colspan={columns.length}><span class={`function-label ${functions[index].change}`}>{functionLabels[functions[index].change]}</span> <FunctionName value={functions[index]} /></span>
+  </div>);
+}
+
 // The rows of one page. A loaded page never changes, so it is rendered again only
-// when the marks of its rows change.
-function Rows({ rows, marks }: { rows: Row[]; marks?: PageMarks }) {
-  return useMemo(() => <>{rows.map((row, index) => <div key={rowKey(row)} role="row" class={`diff-row ${row.kind}`}>
+// when the marks or labels of its rows change.
+function Rows({ rows, marks, labels, functions }: { rows: Row[]; marks?: PageMarks } & Named) {
+  return useMemo(() => <>{rows.flatMap((row, index) => [...functionRows(row, labels, functions), <div key={rowKey(row)} role="row" class={`diff-row ${row.kind}`}>
     <span role="cell" class="line-number old-number">{row.old ?? ""}</span>
     <span role="cell" class="line-number new-number">{row.new ?? ""}</span>
     <span role="cell" class="line-mark" aria-label={row.kind}>{rowMarks[row.kind]}</span>
     <code role="cell" class="line-text"><LineText row={row} marks={marks?.[index]} /></code>
-  </div>)}</>, [rows, marks]);
+  </div>])}</>, [rows, marks, labelKey(rows, labels), functions]);
 }
+
+type Named = { labels: Labels; functions: ChangedFunction[] };
 
 const sides = ["old", "new"] as const;
 type Side = typeof sides[number];
@@ -61,24 +77,31 @@ function SideCells({ side, cell }: { side: Side; cell?: Cell }) {
 
 // Rows of the side by side view that change together. A unit that stays the same
 // is not rendered again.
-function SplitUnit({ unit }: { unit: Unit }) {
+function SplitUnit({ unit, labels, functions }: { unit: Unit } & Named) {
+  // The first row of the unit can be below other rows of its block.
+  const before = (line: Line) => {
+    const row = line.full ? line.full.row : (line.old ?? line.new)?.row;
+    return row === unit.first ? undefined : row;
+  };
+  const key = labelKey([unit.first, ...labels.size > 0 ? unit.lines.map(before) : []], labels);
   return useMemo(() => <>
-    {unit.only && <div role="row" class="only-row"><span role="cell" aria-colspan={columns.length} class={`only-label ${unit.only}`}>Only {changes[unit.only]}</span></div>}
-    {unit.lines.map(line => line.full ?
+    {functionRows(unit.first, labels, functions)}
+    {unit.only && !labels.has(unit.first) && <div role="row" class="only-row"><span role="cell" aria-colspan={columns.length} class={`only-label ${unit.only}`}>Only {changes[unit.only]}</span></div>}
+    {unit.lines.flatMap(line => [...functionRows(before(line), labels, functions), line.full ?
       <div key={rowKey(line.full.row)} role="row" class="split-row full"><SideCells side={line.full.row.kind === "deletion" ? "old" : "new"} cell={line.full} /></div> :
-      <div key={`${line.old ? rowKey(line.old.row) : ""}|${line.new ? rowKey(line.new.row) : ""}`} role="row" class="split-row">{sides.map(side => <SideCells key={side} side={side} cell={line[side]} />)}</div>)}
-  </>, [unit]);
+      <div key={`${line.old ? rowKey(line.old.row) : ""}|${line.new ? rowKey(line.new.row) : ""}`} role="row" class="split-row">{sides.map(side => <SideCells key={side} side={side} cell={line[side]} />)}</div>])}
+  </>, [unit, key, functions]);
 }
 
 function HunkHeader({ hunk }: { hunk: JoinedHunk }) {
   return <h3 class="hunk-header">@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@</h3>;
 }
 
-function TextHunk({ hunk, marks }: { hunk: JoinedHunk; marks: (PageMarks | undefined)[] }) {
+function TextHunk({ hunk, marks, ...named }: { hunk: JoinedHunk; marks: (PageMarks | undefined)[] } & Named) {
   return <section class="hunk" aria-label="Diff hunk">
     <HunkHeader hunk={hunk} />
     <div class="hunk-rows" role="table" aria-label="Unified diff lines">
-      {hunk.pieces.map((rows, index) => <Rows key={index} rows={rows} marks={marks[index]} />)}
+      {hunk.pieces.map((rows, index) => <Rows key={index} rows={rows} marks={marks[index]} {...named} />)}
     </div>
   </section>;
 }
@@ -86,7 +109,7 @@ function TextHunk({ hunk, marks }: { hunk: JoinedHunk; marks: (PageMarks | undef
 // A selection that starts on one side stays on it: while the attribute is set,
 // the style keeps the other side out of selections. It is set before the browser
 // begins the selection.
-function SplitHunks({ hunks, units }: { hunks: JoinedHunk[]; units: Unit[][] }) {
+function SplitHunks({ hunks, units, ...named }: { hunks: JoinedHunk[]; units: Unit[][] } & Named) {
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const start = (event: PointerEvent) => {
@@ -111,7 +134,7 @@ function SplitHunks({ hunks, units }: { hunks: JoinedHunk[]; units: Unit[][] }) 
       <HunkHeader hunk={hunk} />
       <div class="hunk-rows" role="table" aria-label="Side by side diff lines" aria-colcount={columns.length}>
         <div role="row" class="column-names">{columns.map(name => <span key={name} role="columnheader">{name}</span>)}</div>
-        {units[index].map(unit => <SplitUnit key={rowKey(unit.first)} unit={unit} />)}
+        {units[index].map(unit => <SplitUnit key={rowKey(unit.first)} unit={unit} {...named} />)}
       </div>
     </section>)}
   </div>;
@@ -145,6 +168,39 @@ function ViewSwitch({ split, choose }: { split: boolean; choose: (split: boolean
   return <div class="view-switch" role="group" aria-label="Diff view">{button(true, "Side by side")}{button(false, "Unified")}</div>;
 }
 
+// Moves to the label of a function. Only the file detail is scrolled, and the
+// code of the hunk back to its beginning.
+function showFunction(button: Element, index: number) {
+  const scroller = button.closest(".file-detail")!;
+  const label = scroller.querySelector<HTMLElement>(`[data-function="${index}"]`);
+  if (!label) return;
+  label.parentElement!.scrollLeft = 0;
+  label.focus({ preventScroll: true });
+  scroller.scrollTop += label.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+}
+
+function FunctionList({ outline: { functions, other }, labels }: { outline: Outline; labels: Labels }) {
+  const loaded = new Set([...labels.values()].flat());
+  return <ul class="function-list" aria-label="Functions that changed">
+    {functions.map((value, index) => {
+      const content = <>
+        <span><span class={`function-label ${value.change}`}>{functionLabels[value.change]}</span></span>{" "}
+        <FunctionName value={value} />{" "}
+        <span class="function-counts">{countWords(value, count)}{!loaded.has(index) && ", further down, not loaded yet"}</span>{" "}
+        <span class="function-line">{value.new ? `line ${count(value.new.start)}` : `was line ${count(value.old!.start)}`}</span>
+      </>;
+      return <li key={index}>{loaded.has(index) ? <button type="button" class="function-entry" onClick={event => showFunction(event.currentTarget, index)}>{content}</button> : <div class="function-entry">{content}</div>}</li>;
+    })}
+    {other.deletions + other.additions > 0 && <li><div class="function-entry">
+      <span><span class="function-label">Other</span></span>{" "}
+      <span>Outside these functions</span>{" "}
+      <span class="function-counts">{countWords(other, count)}</span>
+    </div></li>}
+  </ul>;
+}
+
+const noFunctions: ChangedFunction[] = [];
+
 // `whole` is for an added or deleted file.
 type Props = { detail: JoinedText; loading: boolean; more: () => void; split: boolean; whole: boolean; choose: (split: boolean) => void };
 
@@ -155,10 +211,13 @@ export function TextDiff({ detail, loading, more, split, whole, choose }: Props)
   const layout = useMemo(createSplitLayout, []);
   const marks = useMemo(() => marker(detail), [detail]);
   const units = useMemo(() => split ? layout(detail, marks, marker.pairs, whole) : undefined, [marks, split, whole]);
+  const labels = useMemo(() => placeLabels(detail), [detail]);
+  const named = { labels, functions: detail.outline?.functions ?? noFunctions };
   if (detail.hunks.length === 0) return <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div>;
   return <>
+    {detail.outline && <FunctionList outline={detail.outline} labels={labels} />}
     <ViewSwitch split={split} choose={choose} />
-    {units ? <SplitHunks hunks={detail.hunks} units={units} /> : detail.hunks.map((hunk, index) => <TextHunk key={index} hunk={hunk} marks={marks[index]} />)}
+    {units ? <SplitHunks hunks={detail.hunks} units={units} {...named} /> : detail.hunks.map((hunk, index) => <TextHunk key={index} hunk={hunk} marks={marks[index]} {...named} />)}
     {detail.received < detail.total && <div class="more-rows">
       <p id="rows-shown">Showing {count(detail.received)} of {count(detail.total)} rows</p>
       <button id="more" class="read-button" type="button" aria-describedby="rows-shown" aria-disabled={loading} onClick={more}>Show more</button>

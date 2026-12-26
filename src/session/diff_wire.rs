@@ -1,7 +1,8 @@
 //! Bounded wire conversion of a computed manifest or a single selected detail.
 use crate::diff::{
-    ClosedReason, DiffError, DiffLine, DiffManifest, FileChange, FileChangeKind, FileDetail, Hunk,
-    LineKind, LineRange, MAX_LISTED_FILES as MAX_FILES, MAX_ROWS as MAX_DETAIL_ROWS,
+    Change, ClosedReason, Counts, DiffError, DiffLine, DiffManifest, FileChange, FileChangeKind,
+    FileDetail, Hunk, LineKind, LineRange, MAX_LISTED_FILES as MAX_FILES,
+    MAX_ROWS as MAX_DETAIL_ROWS, Outline, Span,
 };
 use crate::repository::{CapturedEntry, CapturedEntryKind};
 use serde::Serialize;
@@ -11,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 7;
+pub(super) const VERSION: u32 = 8;
 /// The largest integer that the viewer can represent exactly.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_REQUEST_ID: u64 = MAX_SAFE_INTEGER;
@@ -71,6 +72,8 @@ const MAX_FIELD: usize = 4096;
 const MAX_CUT_TEXT: usize = 512;
 const CUT_LEAD: usize = 32;
 const MAX_RESPONSE: usize = 256 * 1024;
+/// The encoded functions of one diff, which are part of its first page.
+const MAX_OUTLINE: usize = 64 * 1024;
 /// The host and the connection both give up after five seconds, so a limit
 /// reached here can still be reported.
 const DEADLINE: Duration = Duration::from_millis(4500);
@@ -222,6 +225,8 @@ enum Detail<'a> {
     Text {
         total: usize,
         after: usize,
+        /// Only on the first page.
+        outline: Option<WireOutline<'a>>,
         hunks: Vec<WireHunk<'a>>,
     },
     Binary {
@@ -246,6 +251,62 @@ enum Detail<'a> {
         old: Option<String>,
         new: Option<String>,
     },
+}
+
+/// The functions that changed, and the changed lines outside of them.
+#[derive(Clone, Serialize)]
+struct WireOutline<'a> {
+    functions: Vec<WireFunction<'a>>,
+    other: WireCounts,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct WireCounts {
+    deletions: usize,
+    additions: usize,
+}
+
+#[derive(Clone, Serialize)]
+struct WireFunction<'a> {
+    change: &'static str,
+    name: &'a str,
+    container: &'a str,
+    old: Option<WireSpan>,
+    new: Option<WireSpan>,
+    #[serde(flatten)]
+    counts: WireCounts,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct WireSpan {
+    start: usize,
+    end: usize,
+}
+
+/// Nothing if it is too long. An outline is never shortened.
+fn wire_outline(outline: &Outline) -> Result<Option<WireOutline<'_>>, ConversionError> {
+    let counts = |counts: Counts| WireCounts {
+        deletions: counts.deletions,
+        additions: counts.additions,
+    };
+    let span = |span: Option<Span>| span.map(|Span { start, end }| WireSpan { start, end });
+    let functions = outline.functions.iter().map(|function| WireFunction {
+        change: match function.change {
+            Change::Added => "added",
+            Change::Removed => "removed",
+            Change::Changed => "changed",
+        },
+        name: &function.name,
+        container: &function.container,
+        old: span(function.old),
+        new: span(function.new),
+        counts: counts(function.counts),
+    });
+    let wire = WireOutline {
+        functions: functions.collect(),
+        other: counts(outline.other),
+    };
+    Ok((encoded_len(&wire)? <= MAX_OUTLINE).then_some(wire))
 }
 
 /// The recorded size and object ID of one side.
@@ -735,7 +796,12 @@ pub(super) fn detail_reply(
         encode(id, result, budget)
     };
     let compute = |change: &FileChange<'_>, budget: &Budget<'_>| {
-        let hunks = match change.detail_by(budget.deadline, budget.cancelled)? {
+        let (value, outline) = if after == 0 {
+            change.detail_with_outline(budget.deadline, budget.cancelled)?
+        } else {
+            (change.detail_by(budget.deadline, budget.cancelled)?, None)
+        };
+        let hunks = match value {
             FileDetail::Text(hunks) => hunks,
             _ if after != 0 => return Err(ConversionError::Selection),
             other => return encode_detail(request_id, detail(change, other, budget)?, budget),
@@ -744,9 +810,11 @@ pub(super) fn detail_reply(
         if after != 0 && after >= total {
             return Err(ConversionError::Selection);
         }
+        let outline = outline.as_ref().map(wire_outline).transpose()?.flatten();
         let page = |hunks| Detail::Text {
             total,
             after,
+            outline: outline.clone(),
             hunks,
         };
         // Size the page with the longest correlation ID, as for the file list.
@@ -847,6 +915,9 @@ mod tests {
             ("cutText", MAX_CUT_TEXT),
             ("line", crate::diff::MAX_LINES),
             ("detailRows", MAX_DETAIL_ROWS),
+            ("functions", crate::diff::MAX_FUNCTIONS),
+            ("functionName", crate::diff::MAX_NAME),
+            ("outlineBytes", MAX_OUTLINE),
             ("textBytes", MAX_RESPONSE),
             ("responseBytes", MAX_RESPONSE),
         ] {

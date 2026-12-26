@@ -75,7 +75,7 @@ test("the full width starts at four lines of one kind", () => {
   }
 });
 
-const page = (after, total, hunks) => ({ kind: "text", total, after, hunks: hunks.map(([continues, rows]) => ({ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 })) });
+const page = (after, total, hunks) => ({ kind: "text", total, after, outline: null, hunks: hunks.map(([continues, rows]) => ({ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 })) });
 
 // The layout of all loaded rows, as text.
 function shown(units) {

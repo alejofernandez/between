@@ -14,9 +14,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod functions;
 mod lines;
+mod outline;
 
 pub use lines::{DiffLine, Hunk, LineKind, LineRange};
+pub(crate) use outline::{Change, Counts, Outline, Span};
+#[cfg(test)]
+pub(crate) use outline::{MAX_FUNCTIONS, MAX_NAME};
 
 /// The most changed files that a comparison can list and open. Above it, capture
 /// loads no content and the viewer receives only the total.
@@ -78,6 +83,9 @@ const fn work_limit(lines: usize, distance: usize) -> usize {
 /// Steps between two reads of the clock and the cancellation flag.
 const CHECK_STEPS: usize = 1024;
 const DEADLINE: Duration = Duration::from_secs(5);
+/// The outline ends this long before the deadline of the detail, so that the
+/// diff can still be sent without it.
+const OUTLINE_RESERVE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffLimit {
@@ -339,6 +347,53 @@ impl<'a> FileChange<'a> {
         let mut budget = Budget::new(cancelled);
         budget.deadline = budget.deadline.min(deadline);
         self.detail(&mut budget)
+    }
+
+    /// The same detail, and the functions that changed in a text diff if they
+    /// are clear. Without them the detail is still complete.
+    pub(crate) fn detail_with_outline(
+        &self,
+        deadline: Instant,
+        cancelled: &AtomicBool,
+    ) -> Result<(FileDetail<'a>, Option<Outline>), DiffError> {
+        let mut budget = Budget::new(cancelled);
+        budget.deadline = budget.deadline.min(deadline);
+        let detail = self.detail(&mut budget)?;
+        let FileDetail::Text(hunks) = &detail else {
+            return Ok((detail, None));
+        };
+        let outline = self.outline(hunks, &mut budget)?;
+        Ok((detail, outline))
+    }
+
+    fn outline(
+        &self,
+        hunks: &[Hunk<'_>],
+        budget: &mut Budget<'_>,
+    ) -> Result<Option<Outline>, DiffError> {
+        let (Some(base), Some(target)) = (self.base, self.target) else {
+            return Ok(None);
+        };
+        let language = functions::Language::of(base.path());
+        let Some(language) =
+            language.filter(|_| language == functions::Language::of(target.path()))
+        else {
+            return Ok(None);
+        };
+        let text = |entry| {
+            body(Some(entry), budget).map(|bytes| std::str::from_utf8(bytes.unwrap_or_default()))
+        };
+        let (Ok(old), Ok(new)) = (text(base)?, text(target)?) else {
+            return Ok(None);
+        };
+        if let Some(earlier) = budget.deadline.checked_sub(OUTLINE_RESERVE) {
+            budget.deadline = earlier;
+        }
+        match outline::outline([old, new], language, hunks, budget) {
+            Ok(outline) => Ok(outline),
+            Err(functions::Stop::Budget(DiffError::Cancelled)) => Err(DiffError::Cancelled),
+            Err(_) => Ok(None),
+        }
     }
 
     fn detail(&self, budget: &mut Budget<'_>) -> Result<FileDetail<'a>, DiffError> {
