@@ -910,7 +910,8 @@ async function sideBySideComparison({ page, frame, engine }) {
   await frame.locator("#more").click();
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   await frame.locator(".split-row").filter({ hasText: "added 11" }).waitFor();
-  check(await frame.locator(".split-row.full").count() === 0 && (await visualRows(frame)).filter(row => row[0] === null).length === 12, "on its side once complete");
+  const afterwards = await visualRows(frame);
+  check(await frame.locator(".split-row.full").count() === 0 && JSON.stringify([0, 1].map(side => afterwards.filter(row => row[side] === null).length)) === "[12,2040]", "added and removed lines on their sides once complete");
   check(await frame.locator(".split-row").filter({ hasText: "sep" }).evaluate(node => node.getBoundingClientRect().top) === lineBefore, "nothing above the block moves");
   check(await firstAdded.evaluate(node => node.getBoundingClientRect().top) === firstTop, "the first line stays");
 
@@ -1162,7 +1163,7 @@ async function outlineComparison({ page, frame, engine }) {
   const wanted = shopAfter.split("\n");
   const range = (from, to) => wanted.slice(wanted.findIndex(line => line.includes(from)), wanted.findIndex(line => line.includes(to)) + 1).join("\n");
   check(await dragged(page, frame, next("return format("), next("const rate = ")) === range("return format(", "const rate = "), "copied lines across two labels");
-  check(await dragged(page, frame, next("console.log("), next("total = 0;")) === range("console.log(", "total = 0;"), "copied lines across the label of a full block");
+  check(await dragged(page, frame, next("console.log("), next("total = 0;")) === range("console.log(", "total = 0;"), "copied lines across the label of added code");
   await frame.locator("body").evaluate(() => { getSelection().removeAllRanges(); });
   await page.setViewportSize({ width: 600, height: 720 });
   await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
