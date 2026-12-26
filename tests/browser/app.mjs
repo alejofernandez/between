@@ -24,6 +24,7 @@ const contextDirectory = new URL("../../test-results/us-041/", import.meta.url);
 const sidesDirectory = new URL("../../test-results/us-038/", import.meta.url);
 const codeDirectory = new URL("../../test-results/us-042/", import.meta.url);
 const headerDirectory = new URL("../../test-results/us-043/", import.meta.url);
+const treeDirectory = new URL("../../test-results/us-044/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -132,8 +133,17 @@ async function ready(page, launch, comparison = demoComparison) {
   return frame;
 }
 
+// A row of the tree shows the name alone. Its title has the complete path.
+const fileButton = (frame, path) => frame.locator(".file-button").and(frame.getByTitle(path));
+
+// The kind of change and the label of a file, from its accessible name.
+const kindOf = button => {
+  const title = button.getAttribute("title"), name = button.getAttribute("aria-label");
+  return name.startsWith(`${title}, `) ? name.slice(title.length + 2).split(", ").join(" · ") : `unexpected name ${name}`;
+};
+
 async function selectFile(frame, path, keyboard = false) {
-  const button = frame.locator(".file-button").filter({ hasText: path });
+  const button = fileButton(frame, path);
   check(await button.count() === 1, "unique changed file");
   if (keyboard) await button.press("Enter"); else await button.click();
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
@@ -216,7 +226,7 @@ async function closedFiles(page, launch, engine) {
   });
   const frame = await ready(page, launch);
   const shot = name => visual && engine === "chromium" ? capture(page, name, closedDirectory) : undefined;
-  const kind = path => frame.locator(".file-button").filter({ hasText: path }).locator(".file-kind").textContent();
+  const kind = path => fileButton(frame, path).evaluate(kindOf);
   const load = frame.locator("#load");
   check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first file that is not closed selected");
   check(await kind("package-lock.json") === "Modified · Lockfile", "lockfile reason listed");
@@ -369,7 +379,7 @@ async function repositoryComparison(browser, engine, args, title, scenario, prep
       page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) problems.push("CSP"); });
       const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, repository: true, refreshes: args.includes("INDEX") || args.includes("WORK") });
       await scenario({ page, frame, repository, engine });
-      check(await frame.locator("img, script[src='x'], #diff *, .file-path *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
+      check(await frame.locator("img, script[src='x'], #diff *, .file-name *, .folder-name *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
       check(problems.length === 0, "no script, page error or policy report");
     });
   } finally {
@@ -378,8 +388,10 @@ async function repositoryComparison(browser, engine, args, title, scenario, prep
 }
 
 async function listed(frame, expected) {
-  const files = await frame.locator(".file-button").evaluateAll(buttons => buttons.map(button =>
-    `${button.querySelector(".file-path").textContent}|${button.querySelector(".file-kind").textContent}`));
+  const files = await frame.locator(".file-button").evaluateAll((buttons, source) => {
+    const kindOf = new Function(`return ${source}`)();
+    return buttons.map(button => `${button.getAttribute("title")}|${kindOf(button)}`);
+  }, kindOf.toString());
   check(files.sort().join("\n") === [...expected].sort().join("\n"), "changed files");
 }
 
@@ -466,7 +478,7 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   const status = text => frame.locator("#status").filter({ hasText: text }).waitFor();
   const refresh = async text => { await button.click(); await status(text); };
   const focused = () => frame.locator("body").evaluate(() => document.activeElement?.id);
-  const pressed = () => frame.locator(".file-button[aria-pressed=true] .file-path").textContent();
+  const pressed = () => frame.locator(".file-button[aria-pressed=true]").getAttribute("title");
   const added = () => frame.locator(".diff-row.addition .line-text").first().textContent();
   const shot = name => visual && engine === "chromium" ? capture(page, name, refreshDirectory) : undefined;
   const first = ["edited.txt|Modified", "Cargo.lock|Modified · Lockfile"];
@@ -547,6 +559,7 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   git("reset", "--quiet", "--hard", start);
   await refresh("Comparison refreshed");
   check(await frame.locator(".empty-list").count() === 1 && await frame.locator(".file-button").count() === 0, "empty comparison");
+  check(await frame.locator(".list-button").count() === 0 && await frame.getByRole("searchbox").count() === 0, "an empty list has no filter and cannot be hidden");
   const empty = await headerState(frame);
   check(empty.complete && empty.inside && empty.separate && empty.height <= 48 && await frame.locator(".facts").count() === 0, `the header of an empty comparison: ${JSON.stringify(empty)}`);
   for (let number = 0; number <= 2000; number++) write(`many/${number}.txt`, "many\n");
@@ -1619,7 +1632,7 @@ const headerState = frame => frame.locator(".viewer-toolbar").evaluate(header =>
   const inside = node => box(node).left >= box(header).left - 0.5 && box(node).right <= box(header).right + 0.5 &&
     box(node).top >= box(header).top - 0.5 && box(node).bottom <= box(header).bottom + 0.5;
   const apart = (a, b) => box(a).right <= box(b).left + 0.5 || box(b).right <= box(a).left + 0.5 || box(a).bottom <= box(b).top + 0.5 || box(b).bottom <= box(a).top + 0.5;
-  const parts = [title, status, header.querySelector("details"), header.querySelector("button")];
+  const parts = [title, status, header.querySelector("details"), header.querySelector(".read-button"), ...header.querySelectorAll(".list-button")];
   return {
     height: box(header).height,
     complete: status.scrollWidth <= status.clientWidth && status.scrollHeight <= status.clientHeight + 1,
@@ -1992,7 +2005,7 @@ function generatedFile(number) {
   return { id: `f${number}`, change: "added", oldPath: null, oldMode: null, newPath: path, newMode: "100644", closed: null };
 }
 
-async function generatedBackend(page, total, listed) {
+async function generatedBackend(page, total, listed, files) {
   const backend = { calls: [], hold: undefined, sentAt: {} };
   await page.route("**/api/rpc", async route => {
     const call = route.request().postDataJSON();
@@ -2001,9 +2014,14 @@ async function generatedBackend(page, total, listed) {
     if (call.op === "session:read") {
       result = { comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read"] };
     } else if (call.op === "diff:manifest") {
-      const count = listed ? Math.min(pageFiles, total - call.after) : 0;
+      let count = listed ? Math.min(pageFiles, total - call.after) : 0;
+      // Long paths are sent in as many pages as the limit of a response needs.
+      for (let size = 0, index = 0; files && index < count; index++) {
+        size += files[call.after + index].newPath.length + 200;
+        if (size > 200000) count = index;
+      }
       result = { id: "demo-a", text: "Generated comparison", generation: 1, listed, total, after: call.after,
-        files: Array.from({ length: count }, (_, index) => generatedFile(call.after + index + 1)) };
+        files: files ? files.slice(call.after, call.after + count) : Array.from({ length: count }, (_, index) => generatedFile(call.after + index + 1)) };
     } else {
       result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", total: 1, after: 0, outline: null, rest: 0, hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, continues: false,
         rows: [{ kind: "addition", old: null, new: 1, text: `generated line for ${call.fileId}`, ending: "lf", cut: null }] }] } };
@@ -2305,7 +2323,10 @@ async function largeList(page, launch, engine) {
   await shown("f1500");
   check(await focused() === "f1500" && await scrollTop() === before, "focus and scroll kept after reading");
   // WebKit on macOS moves focus to buttons with Option+Tab.
-  await page.keyboard.press(engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
+  const tab = engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await page.keyboard.press(tab);
+  check(await frame.locator("body").evaluate(() => document.activeElement.textContent) === "module-16", "tab reaches the next folder");
+  await page.keyboard.press(tab);
   check(await focused() === "f1501", "tab reaches the next file");
   await page.keyboard.press("Space");
   await shown("f1501");
@@ -2346,6 +2367,7 @@ async function unlistedList(page, launch, engine) {
   const text = await frame.locator("#unlisted").textContent();
   check(text.includes("2,001 changed files") && text.includes("up to 2,000 changed files") && text.includes("2 MiB"), "total and limits shown");
   check(await frame.locator(".file-button").count() === 0 && !(await frame.locator("body").textContent()).includes("No change"), "not an empty comparison");
+  check(await frame.locator(".list-button").count() === 0, "no button to hide a list that is not there");
   check(await page.locator("#status").textContent() === "Session connected", "session stays connected");
   for (const width of [600, 1280]) {
     await page.setViewportSize({ width, height: 720 });
@@ -2356,6 +2378,329 @@ async function unlistedList(page, launch, engine) {
   await frame.locator("#read").click();
   await ready();
   check(backend.calls.map(call => call.op).join(",") === "session:read,diff:manifest,session:read,diff:manifest", "read again, no detail requested");
+}
+
+// US-044: the changed files as a tree. A small invented project.
+const longName = "a-very-long-descriptive-name-of-a-fixture-that-does-not-fit-the-list.json";
+const sessionLine = (number, word) => `    let value_${number} = allowance.take(${number}, "${word} words that are long enough to wrap in one side of the side by side view of a narrow window");`;
+const sessionFile = word => Array.from({ length: 120 }, (_, index) => sessionLine(index + 1, index % 7 === 3 ? word : "plain")).join("\n") + "\n";
+const changedPaths = [
+  "Cargo.lock", "Cargo.toml", "README.md", "assets/logo.svg", "docs/guide.md", "docs/setup.md",
+  "src/main.rs", "src/render/html/escape.rs", "src/render/html/page.rs", "src/session/allowance.rs", "src/session/clock.rs", "src/session/mod.rs",
+  "src/session/tokens.rs", "src/store/index.rs", "src/store/journal.rs", `tests/fixtures/data/${longName}`, "tests/smoke.sh",
+  "web/components/button.tsx", "web/components/tree/filter.tsx", "web/components/tree/list.tsx", "web/components/tree/row.tsx", "web/styles/base.css",
+];
+function prepareTree({ git, write, path }) {
+  for (const name of changedPaths) write(name, name === "src/session/mod.rs" ? sessionFile("earlier") : "earlier\n");
+  write("scripts/publish.sh", "publish the release\n".repeat(20));
+  write("src/store/old_index.rs", "gone\n");
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "tree");
+  for (const name of changedPaths) write(name, name === "src/session/mod.rs" ? sessionFile("later") : "later\n");
+  git("mv", "scripts/publish.sh", "scripts/release.sh");
+  rmSync(join(path, "src/store/old_index.rs"));
+  git("add", "--all");
+}
+
+// Every row of the list: its depth, its name, and `/` after a folder.
+const treeOf = frame => frame.locator(".file-list li > button").evaluateAll(buttons => buttons.map(button => {
+  const depth = Number(/depth-(\d)/.exec(button.className)[1]);
+  const open = button.getAttribute("aria-expanded");
+  return `${"  ".repeat(depth)}${button.querySelector(".folder-name, .file-name").textContent}${open === null ? "" : open === "true" ? "/" : "/ closed"}${button.classList.contains("marked") ? " marked" : ""}`;
+}));
+const projectTree = [
+  "Cargo.lock", "Cargo.toml", "README.md", "assets/", "  logo.svg", "docs/", "  guide.md", "  setup.md", "scripts/", "  release.sh",
+  "src/", "  main.rs", "  render/html/", "    escape.rs", "    page.rs", "  session/", "    allowance.rs", "    clock.rs", "    mod.rs", "    tokens.rs",
+  "  store/", "    index.rs", "    journal.rs", "    old_index.rs", "tests/", "  fixtures/data/", `    ${longName}`, "  smoke.sh",
+  "web/", "  components/", "    button.tsx", "    tree/", "      filter.tsx", "      list.tsx", "      row.tsx", "  styles/", "    base.css",
+];
+const folder = (frame, name) => frame.locator(".folder-button").filter({ has: frame.locator(".folder-name").getByText(name, { exact: true }) });
+const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
+
+// The panel of the list and where its rows are.
+const listState = frame => frame.locator(".workspace").evaluate(workspace => {
+  const panel = workspace.querySelector(".file-panel"), detail = workspace.querySelector(".file-detail");
+  const box = panel.getBoundingClientRect();
+  return {
+    width: Math.round(box.width), shown: box.width > 0 && box.height > 0, detailWidth: Math.round(detail.getBoundingClientRect().width),
+    above: box.height > 0 && box.bottom <= detail.getBoundingClientRect().top + 0.5, window: innerWidth,
+    sideways: panel.scrollWidth > panel.clientWidth,
+    heights: [...new Set([...panel.querySelectorAll(".file-list li")].map(row => Math.round(row.getBoundingClientRect().height)))],
+  };
+});
+// Whether the selected file, or the marked folder, is inside the visible part of the list.
+const inView = frame => frame.locator(".file-panel").evaluate(panel => {
+  const row = panel.querySelector(".file-button[aria-pressed=true], .folder-button.marked").getBoundingClientRect();
+  return row.top >= panel.querySelector(".file-head").getBoundingClientRect().bottom - 0.5 && row.bottom <= panel.getBoundingClientRect().bottom + 0.5;
+});
+
+async function treeComparison({ page, frame, engine, repository: { git, write } }) {
+  const capturing = visual && engine === "chromium";
+  const shot = async name => {
+    if (!capturing) return;
+    for (const width of [1280, 600]) {
+      await page.setViewportSize({ width, height: 720 });
+      await capture(page, `${name}-${width}`, treeDirectory);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+  };
+  const calls = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/rpc") calls.push(request.postDataJSON());
+  });
+  const active = () => frame.locator("body").evaluate(() => document.activeElement.querySelector(".folder-name")?.textContent);
+  const count = () => frame.locator(".file-panel h2 span").textContent();
+  const filter = frame.getByRole("searchbox", { name: "Filter files", exact: true });
+  const refresh = async () => {
+    await frame.locator("#refresh").click();
+    await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+  };
+  const heading = () => frame.locator("#selected-path").textContent();
+
+  same(await treeOf(frame), projectTree, "the tree");
+  check(await count() === "24", `count ${await count()}`);
+  const state = await listState(frame);
+  same(state.heights, [28], "one line for each row");
+  check(!state.sideways && state.width === 282, `the width at 1280: ${state.width}`);
+  check(await frame.locator(".file-list li li").count() === 0, "one flat list");
+
+  // Names, titles and labels.
+  for (const [path, name] of [["src/session/mod.rs", "src/session/mod.rs, Modified"], ["Cargo.lock", "Cargo.lock, Modified, Lockfile"],
+    ["scripts/release.sh", "scripts/release.sh, Renamed"], ["src/store/old_index.rs", "src/store/old_index.rs, Deleted"], [`tests/fixtures/data/${longName}`, `tests/fixtures/data/${longName}, Modified`]]) {
+    const button = frame.getByRole("button", { name, exact: true });
+    check(await button.count() === 1 && await button.getAttribute("title") === path, `the accessible name of ${path}`);
+  }
+  check(await frame.getByRole("button", { name: "Cargo.lock" }).locator(".file-label").textContent() === "Lockfile", "label shown");
+  check(await frame.getByRole("button", { name: "Cargo.lock" }).locator(".file-indicator").textContent() === "M", "letter shown");
+  check(await fileButton(frame, longName).locator(".file-name").evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === "ellipsis"), "a long name is shortened");
+  const indents = await frame.locator(".file-list li > button").evaluateAll(buttons => buttons.map(button => `${/depth-(\d)/.exec(button.className)[1]}:${getComputedStyle(button).paddingLeft}`));
+  same([...new Set(indents)].sort(), ["0:8px", "1:20px", "2:32px", "3:44px"], "12 pixels for each level");
+  await selectFile(frame, "src/session/mod.rs");
+  await shot("project");
+
+  // Keyboard and mouse.
+  const session = folder(frame, "session");
+  await session.press("Enter");
+  check(await session.getAttribute("aria-expanded") === "false" && await fileButton(frame, "src/session/clock.rs").count() === 0 && await active() === "session", "closed with Enter, focus stays");
+  check((await treeOf(frame)).includes("  session/ closed marked"), "the folder of the selected file is marked");
+  check(await frame.getByRole("button", { name: "session, contains the selected file", exact: true }).count() === 1, "the mark has words");
+  await session.press("Space");
+  check(await session.getAttribute("aria-expanded") === "true" && await fileButton(frame, "src/session/clock.rs").count() === 1, "opened with Space");
+  await folder(frame, "src").click();
+  await folder(frame, "web").click();
+  same((await treeOf(frame)).filter(row => row.includes("closed")), ["src/ closed marked", "web/ closed"], "closed folders");
+  check(await heading() === "src/session/mod.rs", "closing changes no selection");
+  await shot("closed-with-selected");
+
+  // The filter.
+  const before = calls.length;
+  await filter.fill("SESSION/");
+  check(await count() === "4 of 24", `count of the filter: ${await count()}`);
+  same(await treeOf(frame), ["src/session/", "  allowance.rs", "  clock.rs", "  mod.rs", "  tokens.rs"], "folders are open during a filter");
+  await shot("filter-results");
+  await filter.fill("web/");
+  check(await count() === "5 of 24" && await folder(frame, "web").getAttribute("aria-expanded") === "true" && await fileButton(frame, "web/styles/base.css").count() === 1, "a closed folder with a result is open during a filter");
+  await filter.fill("SESSION/");
+  await folder(frame, "src/session").click({ force: true });
+  check(await folder(frame, "src/session").getAttribute("aria-expanded") === "true" && await folder(frame, "src/session").getAttribute("aria-disabled") === "true", "a folder does not close during a filter");
+  await filter.fill("<img src=x onerror=alert(1)>");
+  check(await count() === "0 of 24" && await frame.locator(".no-match").textContent() === "No file matches the filter." && await frame.locator(".file-button").count() === 0, "no result is said");
+  check(await heading() === "src/session/mod.rs" && await frame.locator(".file-panel img").count() === 0, "a filter changes no selection");
+  await shot("filter-without-results");
+  await filter.press("Escape");
+  check(await filter.inputValue() === "" && await filter.evaluate(node => node === document.activeElement), "Escape clears the field");
+  check(await count() === "24" && await frame.locator(".no-match").textContent() === "", "all files again");
+  same((await treeOf(frame)).filter(row => row.includes("closed")), ["src/ closed marked", "web/ closed"], "the folders are as before");
+  await folder(frame, "src").click();
+  same((await treeOf(frame)).filter(row => row.includes("closed")), ["web/ closed"], "a click during the filter closed nothing");
+  await folder(frame, "src").click();
+  check(calls.length === before, "a filter sends nothing");
+
+  // Over a refresh, also when a folder disappears and comes back.
+  write("docs/new.md", "new\n");
+  git("add", "docs/new.md");
+  git("reset", "--quiet", "HEAD", "web");
+  await refresh();
+  same((await treeOf(frame)).filter(row => row.includes("closed")), ["src/ closed marked"], "closed after a refresh");
+  check(await folder(frame, "web").count() === 0, "the folder disappeared");
+  await filter.fill("store");
+  git("add", "web");
+  await refresh();
+  check(await filter.inputValue() === "store" && await count() === "3 of 25" && await folder(frame, "src/store").count() === 1, "the filter stays over a refresh");
+  await filter.press("Escape");
+  same((await treeOf(frame)).filter(row => row.includes("closed")), ["src/ closed marked", "web/ closed"], "a folder that came back is closed as before");
+
+  // The selected file is in view after a refresh.
+  await folder(frame, "src").click();
+  await folder(frame, "web").click();
+  await selectFile(frame, "web/styles/base.css");
+  const panel = frame.locator(".file-panel");
+  await panel.evaluate(node => { node.scrollTop = 0; });
+  check(!await inView(frame), "the selected file is outside of the list");
+  await refresh();
+  check(await inView(frame), "in view after a refresh");
+  await panel.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await selectFile(frame, "tests/smoke.sh");
+  check(await panel.evaluate(node => Math.abs(node.scrollTop + node.clientHeight - node.scrollHeight) <= 1), "a click on a visible row does not scroll");
+
+  // A row that is focused is not hidden behind the filter.
+  await selectFile(frame, "web/styles/base.css");
+  await fileButton(frame, "docs/guide.md").evaluate(node => node.focus());
+  check(await fileButton(frame, "docs/guide.md").evaluate(node => node.getBoundingClientRect().top >= node.closest(".file-panel").querySelector(".file-head").getBoundingClientRect().bottom - 0.5), "focus is below the filter");
+
+  for (const [width, expected] of [[900, 220], [1600, 320], [1280, 282]]) {
+    await page.setViewportSize({ width, height: 720 });
+    check((await listState(frame)).width === expected, `the width at ${width}: ${(await listState(frame)).width}`);
+  }
+  await page.setViewportSize({ width: 600, height: 720 });
+  check((await listState(frame)).above, "above the code up to 640 pixels");
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // Forced colors keep the icon of the button and the mark.
+  await folder(frame, "web").click();
+  await page.emulateMedia({ forcedColors: "active" });
+  const icon = await frame.locator(".list-button").evaluate(button => ({
+    stroke: getComputedStyle(button.querySelector("svg rect")).stroke, color: getComputedStyle(button).color, width: button.querySelector("svg").getBoundingClientRect().width,
+  }));
+  check(icon.stroke === icon.color && icon.width >= 14, `the icon in forced colors: ${JSON.stringify(icon)}`);
+  check(await folder(frame, "web").locator(".folder-mark").isVisible(), "the mark is visible without color");
+  await shot("forced-colors");
+  await page.emulateMedia({ forcedColors: null });
+}
+
+async function hidingList({ page, frame, engine, repository: { git } }) {
+  const capturing = visual && engine === "chromium";
+  const toggle = frame.getByRole("button", { name: "File list", exact: true });
+  const focused = () => toggle.evaluate(node => node === document.activeElement);
+  // The first line below the bar, and how far it is from the bar.
+  const place = () => frame.locator(".file-detail").evaluate(scroller => {
+    const top = scroller.querySelector(".detail-bar").getBoundingClientRect().bottom;
+    const row = [...scroller.querySelectorAll(".diff-row, .split-row")].find(row => row.getBoundingClientRect().bottom > top + 1);
+    return [row.querySelector(".new-number").textContent || row.querySelector(".old-number").textContent, Math.round(row.getBoundingClientRect().top - top), Math.round(row.getBoundingClientRect().height)];
+  });
+  check(await toggle.getAttribute("aria-expanded") === "true" && await frame.locator(".viewer-toolbar > *").first().getAttribute("class") === "list-button", "at the start of the header");
+  await selectFile(frame, "src/session/mod.rs");
+
+  for (const view of ["Side by side", "Unified"]) {
+    for (const width of [1280, 900, 600]) {
+      await page.setViewportSize({ width, height: 720 });
+      await frame.getByRole("button", { name: view, exact: true }).click();
+      const scroller = frame.locator(".file-detail");
+      // In the middle of the diff, and a few pixels into a line.
+      await scroller.evaluate(node => {
+        node.scrollTop = 0;
+        const bar = node.querySelector(".detail-bar").getBoundingClientRect().bottom;
+        const rows = node.querySelectorAll(".diff-row, .split-row");
+        node.scrollTop = rows[Math.floor(rows.length / 2)].getBoundingClientRect().top - bar + 7;
+      });
+      const before = await place();
+      await toggle.click();
+      const hidden = await listState(frame);
+      check(!hidden.shown && hidden.detailWidth === width, `the code has the whole width: ${JSON.stringify(hidden)}`);
+      check(await toggle.getAttribute("aria-expanded") === "false" && await focused(), "the button keeps the focus");
+      const after = await place();
+      check(after[0] === before[0] && Math.abs(after[1] - Math.max(before[1], 2 - after[2])) <= 1, `reading place when hiding, ${view} at ${width}: ${before} to ${after}`);
+      if (capturing && view === "Side by side" && width !== 900) await capture(page, `hidden-list-${width}`, treeDirectory);
+      await page.keyboard.press("Enter");
+      const shown = await listState(frame);
+      check(shown.shown && await focused() && await toggle.getAttribute("aria-expanded") === "true", "shown again with the keyboard");
+      const again = await place();
+      check(again[0] === after[0] && Math.abs(again[1] - Math.max(after[1], 2 - again[2])) <= 1, `reading place when showing, ${view} at ${width}: ${after} to ${again}`);
+      check(width > 640 ? !shown.above : shown.above, `the place of the list at ${width}`);
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // Over a refresh. Nothing but the button shows the list again.
+  await selectFile(frame, "web/styles/base.css");
+  await toggle.click();
+  await frame.locator("#refresh").click();
+  await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+  check(!(await listState(frame)).shown && await toggle.getAttribute("aria-expanded") === "false", "hidden after a refresh");
+  await toggle.click();
+  check((await listState(frame)).shown && await inView(frame), "the selected file is in view");
+
+  // An empty comparison has no button, and shows its empty list.
+  await toggle.click();
+  git("reset", "--quiet", "HEAD");
+  await frame.locator("#refresh").click();
+  await frame.locator(".empty-list").waitFor();
+  check(await toggle.count() === 0 && await frame.locator(".file-panel").isVisible(), "an empty list is not hidden");
+  git("add", "--all");
+  await frame.locator("#refresh").click();
+  await frame.locator(".file-detail").waitFor();
+  check(await toggle.getAttribute("aria-expanded") === "false" && !(await listState(frame)).shown, "the choice lasts as long as the page");
+}
+
+// Hostile names, and more levels than are indented.
+const hostileNames = [
+  `${hostile.folder}/<b>bold</b>.txt`,
+  `${hostile.folder}/a"quoted' name.txt`,
+  "back\\slash/x\\x2fy.txt",
+  `long ${"name ".repeat(30)}folder/inside.txt`,
+  ...Array.from({ length: 12 }, (_, level) => `${Array.from({ length: level + 1 }, (_, index) => `level-${index + 1}`).join("/")}/file.txt`),
+];
+function prepareHostileTree({ git, write }) {
+  for (const name of hostileNames) write(name, "new\n");
+  git("add", "--all");
+}
+
+async function hostileTree({ page, frame, engine }) {
+  const rows = await treeOf(frame);
+  for (const expected of ["<img src=x onerror=alert(1)>\\xe2\\x80\\xae/", "back\\\\slash/", "  x\\\\x2fy.txt"]) check(rows.includes(expected) || rows.some(row => row.trim() === expected.trim()), `shown as text: ${expected} in ${JSON.stringify(rows)}`);
+  check(await fileButton(frame, "<b>bold").getAttribute("aria-label") === `<img src=x onerror=alert(1)>\\xe2\\x80\\xae/<b>bold</b>.txt, Added`, "a hostile name in the accessible name");
+  const deepest = `${Array.from({ length: 12 }, (_, index) => `level-${index + 1}`).join("/")}/file.txt`;
+  check(await fileButton(frame, deepest).getAttribute("title") === deepest, "the complete deep path");
+  check((await fileButton(frame, deepest).getAttribute("class")).includes("depth-8") && await frame.locator(".file-list [class*=depth-9]").count() === 0, "at most 8 levels");
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    const state = await listState(frame);
+    same(state.heights, [28], `one line for each row at ${width}`);
+    check(!state.sideways, `no sideways scroll at ${width}`);
+    if (visual && engine === "chromium") await capture(page, `hostile-and-deep-${width}`, treeDirectory);
+  }
+  check(await frame.locator(".file-panel :is(b, img, script)").count() === 0, "names are text");
+  // The deepest rows, for the captures.
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    await frame.locator(".file-panel").evaluate(node => { node.scrollTop = node.scrollHeight; });
+    if (visual && engine === "chromium") await capture(page, `deep-levels-${width}`, treeDirectory);
+  }
+}
+
+// The deepest tree that a list can have: a file at each of 1,020 levels, and one
+// path of the greatest length.
+async function deepTree(page, launch, engine) {
+  const files = [...Array.from({ length: 1020 }, (_, index) => "612f".repeat(index + 1) + "66"), "622f".repeat(2047) + "6162"]
+    .map((path, index) => ({ id: `f${index + 1}`, change: "added", oldPath: null, oldMode: null, newPath: path, newMode: "100644", closed: null }));
+  const backend = await generatedBackend(page, files.length, true, files);
+  await page.goto(launch, { waitUntil: "domcontentloaded" });
+  const frame = page.frameLocator("iframe");
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor({ timeout: 30000 });
+  const lastPage = backend.calls.filter(call => call.op === "diff:manifest").at(-1).after;
+  const listTime = Date.now() - backend.sentAt[`diff:manifest:${lastPage}`];
+  check(await frame.locator(".file-button").count() === 1021 && await frame.locator(".folder-button").count() === 1021, "every level and file");
+  check(await frame.locator(".file-list li li").count() === 0, "one flat list");
+  const child = page.frames().find(candidate => candidate !== page.mainFrame());
+  const measure = action => child.evaluate(async action => {
+    const started = performance.now();
+    if (action === "filter") {
+      const field = document.querySelector("input");
+      field.value = "a/a/f";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    } else document.querySelector(".folder-button").click();
+    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+    return Math.round(performance.now() - started);
+  }, action);
+  const closing = await measure("close");
+  check(await frame.locator(".file-button").count() === 1, "the first folder closes all below it");
+  const opening = await measure("close");
+  const filtering = await measure("filter");
+  check(await frame.locator(".file-button").count() === 1019, "filtered");
+  if (engine === "chromium") {
+    const last = backend.calls.filter(call => call.op === "diff:manifest").length;
+    console.log(`  MEASURE deepest tree, ${last} pages: last page to ready ${listTime} ms, close ${closing} ms, open ${opening} ms, filter ${filtering} ms`);
+  }
 }
 
 async function main() {
@@ -2394,6 +2739,7 @@ async function main() {
         const frame = await ready(page, demo.launch);
         check(operations.length === 4 && operations.slice(1).map(item=>item.call.op).join(",") === "session:read,diff:manifest,diff:detail", "one initial file detail requested");
         const initial = operations[3].call.fileId;
+        check(await frame.locator(".list-button[aria-expanded=true]").count() === 1 && await frame.getByRole("searchbox").count() === 1, "the demo has the filter and the button");
         check((await page.locator(".host-bar").boundingBox()).height <= 32 && (await headerState(frame)).height <= 48, "slim headers in the demo");
         const selections = await inspectDetails(frame, visual && name === "chromium" ? () => capture(page,"text-diff") : undefined, visual && name === "chromium" ? () => capture(page, "link-detail") : undefined);
         if (visual && name === "chromium") await capture(page, "binary-detail");
@@ -2421,6 +2767,7 @@ async function main() {
       demo = undefined;
 
       for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList], ["closed files", closedFiles], ["long diff in pages", longDiff],
+        ["the deepest tree through generated pages", deepTree],
         ["first view at 1099 pixels", firstView(1099)], ["first view at 1100 pixels", firstView(1100)]]) {
         stage = title;
         demo = await startDemo();
@@ -2446,6 +2793,9 @@ async function main() {
         ["shortened lines side by side", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedSides, prepareShortened],
         ["code as it is, and the bar", ["HEAD", "INDEX"], "HEAD → staged changes", codeAsItIs, prepareCode],
         ["headers that give space to the code", ["HEAD", "INDEX"], "HEAD → staged changes", slimHeaders, prepareHeaders],
+        ["the changed files as a tree", ["HEAD", "INDEX"], "HEAD → staged changes", treeComparison, prepareTree],
+        ["hiding the list of files", ["HEAD", "INDEX"], "HEAD → staged changes", hidingList, prepareTree],
+        ["hostile and deep names in the tree", ["HEAD", "INDEX"], "HEAD → staged changes", hostileTree, prepareHostileTree],
       ]) {
         stage = title;
         await repositoryComparison(browser, name, args, text, scenario, prepare);

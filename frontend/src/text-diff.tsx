@@ -205,7 +205,8 @@ const visibleTop = (scroller: Element) => scroller.querySelector(".detail-bar")!
 // detail is scrolled. A row of hidden lines counts as a line: lines shown below
 // it are in the visible part, and lines shown above it are not. With `whole`, a
 // line that was partly above the edge moves to it, because the views have rows of
-// different heights.
+// different heights. A line that wraps less after a change of width stays in the
+// visible part.
 export function keepLine(scroller: Element, change: () => void, whole = false) {
   if (scroller.scrollTop === 0) return change();
   const top = visibleTop(scroller);
@@ -219,7 +220,10 @@ export function keepLine(scroller: Element, change: () => void, whole = false) {
   // Lines of both sides can be apart in the other view. The first one is used.
   const same = (gap && scroller.querySelector(`[data-gap="${gap}"]`)) ||
     [...scroller.querySelectorAll(shownRows)].find(row => lineNumbers(row).some((number, side) => number && number === numbers[side]));
-  if (same) scroller.scrollTop += same.getBoundingClientRect().top - top - offset;
+  if (!same) return;
+  // The file detail itself moves when the list above it is hidden.
+  const box = same.getBoundingClientRect();
+  scroller.scrollTop += box.top - visibleTop(scroller) - Math.max(offset, 2 - box.height);
 }
 
 export function ViewSwitch({ split, choose }: { split: boolean; choose: (split: boolean) => void }) {

@@ -5,11 +5,9 @@ import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { byteLength, displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Content, type ShownDetail, type ContextReply, type RefreshFailure, type RefreshOutcome } from "./contract";
 import { createViewerChannel } from "./channel";
 import { facts, metadataNote } from "./facts";
+import { changeLabels, FileList, ListButton, type ListState } from "./file-list";
 import { count, keepLine, TextDiff, unchangedLines, ViewSwitch, type Showing } from "./text-diff";
 
-const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
-
-const closedLabels = { lockfile: "Lockfile", large: "Large file", deferred: "Not loaded" } as const;
 const closedReasons = {
   lockfile: "Lockfiles are not loaded automatically.",
   large: `Files above ${limits.largeBytes / 1024} KiB are not loaded automatically.`,
@@ -108,7 +106,7 @@ function FileDetail({ file, shown, loading, load, more, split, chooseView, ...sh
   }, [detail]);
   return <article class="file-detail" aria-label="Selected file detail">
     <div class="detail-bar">
-      <span class={`change-label ${file.change}`}>{labels[file.change]}</span>
+      <span class={`change-label ${file.change}`}>{changeLabels[file.change]}</span>
       <PathHeading path={filePath(file)} />
       {detail?.kind === "text" && detail.hunks.length > 0 && <ViewSwitch split={split} choose={chooseView} />}
     </div>
@@ -126,21 +124,14 @@ function FileDetail({ file, shown, loading, load, more, split, chooseView, ...sh
   </article>;
 }
 
-function Workspace({ view, choose, ...actions }: { view: View & { comparison: Comparison } } & Actions & Layout) {
+function Workspace({ view, choose, list, ...actions }: { view: View & { comparison: Comparison }; list: ListState } & Actions & Layout) {
   const { comparison, detail, selected } = view;
   const loading = view.status !== "ready";
   const active = comparison.files.find(file => file.id === selected);
-  return <div class="workspace" aria-busy={loading}>
-    <nav class="file-panel" aria-label="Changed files">
-      <h2>Changed files <span>{comparison.files.length}</span></h2>
-      <ul class="file-list">{comparison.files.map(file => <li key={file.id}>
-        <button type="button" class="file-button" data-file-id={file.id} aria-pressed={file === active} aria-disabled={loading} onClick={() => choose(file.id)}>
-          <span class={`file-indicator ${file.change}`} aria-hidden="true">{labels[file.change][0]}</span>
-          <span class="file-caption"><span class="file-path">{filePath(file)}</span><span class="file-kind">{labels[file.change]}{file.closed && ` · ${closedLabels[file.closed]}`}</span></span>
-        </button>
-      </li>)}</ul>
-      {comparison.files.length === 0 && <p class="empty-list">No changed files.</p>}
-    </nav>
+  // An empty list has no button to show it again, so it is not hidden.
+  const hidden = list.hidden && comparison.files.length > 0;
+  return <div class={hidden ? "workspace list-hidden" : "workspace"} aria-busy={loading}>
+    <FileList {...list} hidden={hidden} files={comparison.files} active={active} loading={loading} choose={choose} />
     {active ? <FileDetail key={active.id} file={active} shown={detail?.fileId === active.id ? detail : undefined} loading={loading} allowed={view.session?.scopes.includes("context:read") ?? false} {...actions} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
   </div>;
 }
@@ -166,10 +157,11 @@ function Details({ view: { session, comparison } }: { view: View }) {
   </details>;
 }
 
-function Viewer({ view, read, refresh, ...actions }: { view: View; read: () => void; refresh: () => void } & Actions & Layout) {
+function Viewer({ view, read, refresh, list, toggleList, ...actions }: { view: View; read: () => void; refresh: () => void; list: ListState; toggleList: () => void } & Actions & Layout) {
   const title = view.comparison ? displayText(view.comparison.text) : "Comparison";
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
+      {view.comparison?.listed && view.comparison.files.length > 0 && <ListButton key="list" hidden={list.hidden} toggle={toggleList} />}
       <h1 id="diff" title={title}>{title}</h1>
       <p id="status" class={`viewer-status${view.problem ? " problem" : ""}`} role="status">{view.message}</p>
       <Details view={view} />
@@ -177,7 +169,7 @@ function Viewer({ view, read, refresh, ...actions }: { view: View; read: () => v
         <button key="refresh" id="refresh" class="read-button" type="button" aria-disabled={view.status !== "ready"} onClick={refresh}>Refresh</button> :
         <button key="read" id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>}
     </header>
-    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} {...actions} /> :
+    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} list={list} {...actions} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
   </main>;
 }
@@ -187,6 +179,24 @@ let view: View = { status: "connecting", message: "Connecting to Between…" };
 // Side by side needs room for two columns. A later resize does not change it.
 let split = window.innerWidth >= 1100;
 function chooseView(chosen: boolean) { split = chosen; update(); }
+// The list of files: its closed folders, its filter and whether it is hidden.
+let closedFolders: ReadonlySet<string> = new Set();
+let fileFilter = "";
+let listHidden = false;
+function toggleFolder(key: string) {
+  const next = new Set(closedFolders);
+  if (!next.delete(key)) next.add(key);
+  closedFolders = next;
+  update();
+}
+function setFilter(filter: string) { fileFilter = filter; update(); }
+// The code changes its width, so the first visible line keeps its place.
+function toggleList() {
+  const scroller = document.querySelector(".file-detail");
+  const change = () => { listHidden = !listHidden; update(); };
+  if (scroller) keepLine(scroller, change);
+  else change();
+}
 // The seconds of the last wait, while it lasts. It holds for every file.
 let wait: number | undefined;
 const channel = createViewerChannel({
@@ -207,5 +217,5 @@ function show(next: View) {
   if (scroller) keepLine(scroller, update);
   else update();
 }
-function update() { render(<Viewer view={view} read={channel.readComparison} refresh={channel.refresh} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} show={channel.showLines} wait={wait} split={split} chooseView={chooseView} />, root); }
+function update() { render(<Viewer view={view} list={{ closed: closedFolders, filter: fileFilter, hidden: listHidden, toggleFolder, setFilter }} toggleList={toggleList} read={channel.readComparison} refresh={channel.refresh} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} show={channel.showLines} wait={wait} split={split} chooseView={chooseView} />, root); }
 update();
