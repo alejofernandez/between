@@ -133,16 +133,14 @@ test("side by side shows the same text, marks and labels, and hostile text as te
   assert.deepEqual(sideRows(root), [texts(unified).join(" | ")], "the same label, ellipses and endings");
 });
 
-test("side by side labels long blocks of one kind, not added files", () => {
+test("side by side keeps added code on its side, and an added file has no sides", () => {
   const added = [row("addition", "a"), row("addition", "b"), row("addition", "c"), row("addition", "d")];
   const rows = [row("context", "s"), ...added];
   const root = new Node(1, "main");
   split(joinPage(undefined, page(0, 5, rows)), root);
-  assert.deepEqual(root.all("only-label").map(node => node.textContent), ["Only added"]);
-  assert.deepEqual(sideRows(root), ["s | s", "a", "b", "c", "d"]);
+  assert.deepEqual(sideRows(root), ["s | s", " | a", " | b", " | c", " | d"]);
   const whole = new Node(1, "main");
   split(joinPage(undefined, page(0, 4, added)), whole, true);
-  assert.equal(whole.all("only-label").length, 0);
   assert.deepEqual(sideRows(whole), ["a", "b", "c", "d"]);
 });
 

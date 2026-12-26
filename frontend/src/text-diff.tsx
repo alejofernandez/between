@@ -86,7 +86,6 @@ function SplitUnit({ unit, labels, functions }: { unit: Unit } & Named) {
   const key = labelKey([unit.first, ...labels.size > 0 ? unit.lines.map(before) : []], labels);
   return useMemo(() => <>
     {functionRows(unit.first, labels, functions)}
-    {unit.only && !labels.has(unit.first) && <div role="row" class="only-row"><span role="cell" aria-colspan={columns.length} class={`only-label ${unit.only}`}>Only {changes[unit.only]}</span></div>}
     {unit.lines.flatMap(line => [...functionRows(before(line), labels, functions), line.full ?
       <div key={rowKey(line.full.row)} role="row" class="split-row full"><SideCells side={line.full.row.kind === "deletion" ? "old" : "new"} cell={line.full} /></div> :
       <div key={`${line.old ? rowKey(line.old.row) : ""}|${line.new ? rowKey(line.new.row) : ""}`} role="row" class="split-row">{sides.map(side => <SideCells key={side} side={side} cell={line[side]} />)}</div>])}

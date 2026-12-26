@@ -3,22 +3,16 @@
 import type { JoinedText, Row } from "./contract";
 import type { Pair, PageMarks, Range } from "./marks";
 
-// A complete block with one kind of line uses the full width from this length on.
-const fullBlock = 4;
-
-// Positions in a block: one row in the full width, or one row of the two sides.
-export type Place = { full: number } | { old?: number; new?: number };
-export type Arrangement = { only?: Row["kind"]; places: Place[] };
+// The positions in a block that stand in one row of the two sides. A deleted line
+// is always on the old side, and an added line on the new side.
+export type Place = { old?: number; new?: number };
 
 // The places of one block: deleted and added rows without a context row. The
 // pairs are undefined while the block can continue on a page that is not loaded.
-export function arrange(block: readonly Row[], pairs: readonly Pair[] | undefined): Arrangement {
+export function arrange(block: readonly Row[], pairs: readonly Pair[] | undefined): Place[] {
   const old: number[] = [];
   const next: number[] = [];
   block.forEach((row, index) => (row.kind === "deletion" ? old : next).push(index));
-  if (pairs && block.length >= fullBlock && (old.length === 0 || next.length === 0)) {
-    return { only: block[0].kind, places: block.map((_, full) => ({ full })) };
-  }
   const places: Place[] = [];
   let i = 0;
   let j = 0;
@@ -31,13 +25,14 @@ export function arrange(block: readonly Row[], pairs: readonly Pair[] | undefine
     places.push({ old: old[i++], new: next[j++] });
   }
   fill(old.length, next.length);
-  return { places };
+  return places;
 }
 
 export type Cell = { row: Row; marks?: Range[] };
+// The full width is for the lines of an added or deleted file.
 export type Line = { full: Cell } | { full?: undefined; old?: Cell; new?: Cell };
 // Lines that are rendered together. `first` is the first of their rows.
-export type Unit = { first: Row; only?: Row["kind"]; lines: Line[] };
+export type Unit = { first: Row; lines: Line[] };
 
 // Keeps the layout of one diff while its pages arrive. A unit that no later page
 // can change is made once: the context rows of a page, the rows of a page of an
@@ -56,9 +51,9 @@ export function createSplitLayout() {
       let unit = made.get(first);
       if (!unit) {
         const paired = pairs(first);
-        const { only, places } = arrange(block.map(cell => cell.row), paired);
+        const places = arrange(block.map(cell => cell.row), paired);
         const at = (index?: number) => index === undefined ? undefined : block[index];
-        unit = { first, only, lines: places.map(place => "full" in place ? { full: block[place.full] } : { old: at(place.old), new: at(place.new) }) };
+        unit = { first, lines: places.map(place => ({ old: at(place.old), new: at(place.new) })) };
         if (paired) made.set(first, unit);
       }
       units.push(unit);

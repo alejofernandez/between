@@ -755,11 +755,11 @@ function prepareSides({ git, write, remove }) {
   git("add", "--all");
 }
 
-// What each visual row shows: two sides, one full line, or a label. The numbers
+// What each visual row shows: two sides, one full line, or the name of a function. The numbers
 // are checked apart.
 function visualRows(frame) {
-  return frame.locator(".split-row, .only-row, .function-row").evaluateAll(nodes => nodes.map(node => {
-    if (node.matches(".only-row, .function-row")) return node.textContent;
+  return frame.locator(".split-row, .function-row").evaluateAll(nodes => nodes.map(node => {
+    if (node.matches(".function-row")) return node.textContent;
     const cells = [...node.querySelectorAll(".line-text")];
     if (node.classList.contains("full")) return [cells[0].textContent];
     return cells.map(cell => cell.classList.contains("empty") ? null : cell.textContent);
@@ -835,9 +835,9 @@ async function sideBySideComparison({ page, frame, engine }) {
     "Added withTax()", same("// a short removal"),
     ["unused();", null],
     same("// a long removal"),
-    "Only removed", ["drop(1);"], ["drop(2);"], ["drop(3);"], ["drop(4);"],
+    ["drop(1);", null], ["drop(2);", null], ["drop(3);", null], ["drop(4);", null],
     same("// a long addition"),
-    "Only added", ["export function withTax(amount, country) {"], ["  const rate = rates[country] ?? 0;"], ["  return amount * (1 + rate);"], ["}"],
+    [null, "export function withTax(amount, country) {"], [null, "  const rate = rates[country] ?? 0;"], [null, "  return amount * (1 + rate);"], [null, "}"],
     same("// long lines"),
     [spaced("before"), spaced("after")], [unbroken("before"), unbroken("after")], [shownSpaces, "let basket = 1;"],
     same("// hostile"),
@@ -861,7 +861,7 @@ async function sideBySideComparison({ page, frame, engine }) {
   check(await fits(frame), "rows of one height, halves, and no sideways scrolling at 1280");
   await shot("side-by-side");
   if (capturing) {
-    await frame.locator(".only-row").last().evaluate(node => node.scrollIntoView({ block: "center" }));
+    await frame.locator(".line-text", { hasText: "export function withTax" }).evaluate(node => node.scrollIntoView({ block: "center" }));
     await shot("side-by-side-added-function");
     await frame.locator(".line-text", { hasText: "const words" }).first().evaluate(node => node.scrollIntoView({ block: "center" }));
     await shot("side-by-side-long-lines");
@@ -882,25 +882,24 @@ async function sideBySideComparison({ page, frame, engine }) {
   await shot("selected-old-side");
   const other = await dragged(page, frame, cell("new", "export function receipt"), cell("new", "// a rewritten block"));
   check(other === range(versionOf(1), "export function receipt(order) {", "// a rewritten block"), "the new side alone");
-  // Across full lines and a label.
+  // Across lines that only one side has.
   const full = await dragged(page, frame, cell("new", "// a long addition"), cell("new", "// long lines"));
-  check(full === range(versionOf(1), "// a long addition", "// long lines"), "full width lines of the new side");
-  // From a full line of the old side: added lines are not part of it.
+  check(full === range(versionOf(1), "// a long addition", "// long lines"), "added lines of the new side");
   const removed = await dragged(page, frame, cell("old", "drop(1);"), cell("old", "// a long addition"));
-  check(removed === range(versionOf(0), "drop(1);", "// a long addition"), "full width lines of the old side");
+  check(removed === range(versionOf(0), "drop(1);", "// a long addition"), "removed lines of the old side");
   await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
 
-  // Added and deleted files use the full width without a label.
+  // Added and deleted files have no other side, so they use the full width.
   for (const [file, kind, lines] of [["added.js", "addition", newFile], ["removed.js", "deletion", smallFile]]) {
     await selectFile(frame, file);
     check(await pressed() === "true false", "the choice applies to every file");
-    check(JSON.stringify(await visualRows(frame)) === JSON.stringify(lines.map(line => [line])), "every line in the full width, without label");
+    check(JSON.stringify(await visualRows(frame)) === JSON.stringify(lines.map(line => [line])), "every line in the full width");
     check(await frame.locator(`.split-row.full .line-mark.${kind}`).count() === lines.length, "lines of one side");
     check(await fits(frame), "full lines fit");
     if (file === "added.js") await shot("added-file");
   }
 
-  // A block of one kind across two pages fills its side until it is complete.
+  // A block of one kind across two pages stays on its side.
   await selectFile(frame, "grown.txt");
   const before = await visualRows(frame);
   check(before.slice(-6).every((row, index) => row.length === 2 && row[0] === null && row[1] === `added ${index}`), "an incomplete block on its side");
@@ -911,10 +910,9 @@ async function sideBySideComparison({ page, frame, engine }) {
   await frame.locator("#more").click();
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   await frame.locator(".split-row").filter({ hasText: "added 11" }).waitFor();
-  check(await frame.locator(".split-row.full").count() === 2040 + 12 && (await frame.locator(".only-row").allTextContents()).join() === "Only removed,Only added", "full width once complete");
+  check(await frame.locator(".split-row.full").count() === 0 && (await visualRows(frame)).filter(row => row[0] === null).length === 12, "on its side once complete");
   check(await frame.locator(".split-row").filter({ hasText: "sep" }).evaluate(node => node.getBoundingClientRect().top) === lineBefore, "nothing above the block moves");
-  const label = await frame.locator(".only-row").last().evaluate(node => node.getBoundingClientRect().height);
-  check(await firstAdded.evaluate(node => node.getBoundingClientRect().top) === firstTop + label, "the first line moves down only by its label");
+  check(await firstAdded.evaluate(node => node.getBoundingClientRect().top) === firstTop, "the first line stays");
 
   // A block with both kinds across two pages.
   await selectFile(frame, "paged.txt");
@@ -1119,10 +1117,10 @@ async function outlineComparison({ page, frame, engine }) {
   check(await frame.locator(".function-list").evaluate(node => node.nextElementSibling.matches(".view-switch")), "the list is above the view buttons");
   const labels = ["Changed receipt()", "Removed oldDiscount()", "Added withTax()", "Added clear()", "Changed size() Basket static get", "Changed add() Basket"];
   const rows = await visualRows(frame);
-  same(rows.filter(row => typeof row === "string"), labels, "labels side by side, instead of the label of a full block");
+  same(rows.filter(row => typeof row === "string"), labels, "labels side by side");
   same(rows[rows.indexOf("Changed receipt()") + 1], Array(2).fill("export function receipt(order) {"), "the label before the first row");
   same(rows[rows.indexOf("Added withTax()") + 1], ["// Ten and more.", "// By country."], "both labels before a block with both kinds");
-  same(rows[rows.indexOf("Added clear()") + 1], ["function clear() {"], "the label of a full-width block");
+  same(rows[rows.indexOf("Added clear()") + 1], [null, "function clear() {"], "the label of added code, which is on the new side");
   check(await fits(frame), "the labels fit");
   for (const change of ["added", "removed", "changed"]) check(await contrast(frame.locator(`.function-label.${change}`)) >= 4.5, "contrast of a label");
   await shot("side-by-side");

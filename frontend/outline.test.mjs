@@ -233,8 +233,8 @@ globalThis.document = {
   removeEventListener() {},
 };
 const show = (detail, split, root = new Node(1, "main")) => { render(h(TextDiff, { detail, loading: false, more() {}, split, whole: false, choose() {} }), root); return root; };
-const order = root => root.all("function-row", "only-row", "diff-row", "split-row").map(node => node.classes.includes("function-row") ? `# ${node.textContent}` :
-  node.classes.includes("only-row") ? `# ${node.textContent}` : node.all("line-text").map(cell => cell.textContent.trim()).join("|"));
+const order = root => root.all("function-row", "diff-row", "split-row").map(node => node.classes.includes("function-row") ? `# ${node.textContent}` :
+  node.all("line-text").map(cell => cell.textContent.trim()).join("|"));
 
 test("the list has a button for each loaded function", () => {
   const list = loaded(14);
@@ -269,14 +269,14 @@ test("labels are rows of both views, and the other rows stay the same", () => {
   }
 });
 
-test("a function label replaces the label of a full-width block", () => {
+test("a function label stands inside a block of added code", () => {
   const block = ["+fn b", "+x", "+}", "+"];
   const at = (start, lines) => pages([" a", ...lines, " z"], { functions: [named("added", "b", null, [start, start + 2], 0, 3)], other: { deletions: 0, additions: lines.length - 3 } });
   const first = at(2, block);
   const later = at(3, ["+use", ...block]);
   assert.ok(good(first) && good(later));
-  assert.deepEqual(order(show(join(first), true)), ["a|a", "# Added b()", "fn b", "x", "}", "", "z|z"]);
-  assert.deepEqual(order(show(join(later), true)), ["a|a", "# Only added", "use", "# Added b()", "fn b", "x", "}", "", "z|z"]);
+  assert.deepEqual(order(show(join(first), true)), ["a|a", "# Added b()", "|fn b", "|x", "|}", "|", "z|z"]);
+  assert.deepEqual(order(show(join(later), true)), ["a|a", "|use", "# Added b()", "|fn b", "|x", "|}", "|", "z|z"]);
 });
 
 test("names are shown as text, without raw control characters", () => {

@@ -19,13 +19,9 @@ function* matchings(old, next, i = 0, j = 0) {
 }
 
 // Checks one arrangement by the rules of the brief, without repeating how it was made.
-function follows(block, pairs, { only, places }, name) {
+function follows(block, pairs, places, name) {
   const old = block.flatMap((entry, i) => entry.kind === "deletion" ? [i] : []);
   const next = block.flatMap((entry, i) => entry.kind === "addition" ? [i] : []);
-  const full = pairs !== undefined && block.length >= 4 && (old.length === 0 || next.length === 0);
-  assert.equal(only, full ? block[0].kind : undefined, `${name}: label`);
-  if (full) return assert.deepEqual(places, block.map((_, i) => ({ full: i })), `${name}: every row in the full width`);
-  assert.ok(places.every(place => !("full" in place)), `${name}: no full width`);
   const sides = ["old", "new"].map(side => places.map(place => place[side]));
   assert.deepEqual(sides[0].filter(i => i !== undefined), old, `${name}: every deleted row once, in order`);
   assert.deepEqual(sides[1].filter(i => i !== undefined), next, `${name}: every added row once, in order`);
@@ -65,13 +61,12 @@ test("generated blocks of every shape follow the layout rules", () => {
   assert.ok(checked > 1000);
 });
 
-test("the full width starts at four lines of one kind", () => {
-  for (const make of [del, add]) {
-    const side = make === del ? "old" : "new";
-    const three = [make(), make(), make()];
-    assert.deepEqual(arrange(three, []), { places: [0, 1, 2].map(i => ({ old: undefined, new: undefined, [side]: i })) });
-    const four = [...three, make()];
-    assert.equal(arrange(four, []).only, four[0].kind);
+test("a block of one kind stays on its side at any length", () => {
+  for (const [side, make] of [["old", del], ["new", add]]) {
+    for (const length of [1, 3, 4, 50]) {
+      const block = Array.from({ length }, () => make());
+      assert.deepEqual(arrange(block, []), block.map((_, i) => ({ old: undefined, new: undefined, [side]: i })));
+    }
   }
 });
 
@@ -79,7 +74,7 @@ const page = (after, total, hunks) => ({ kind: "text", total, after, outline: nu
 
 // The layout of all loaded rows, as text.
 function shown(units) {
-  return units.map(hunk => hunk.flatMap(unit => [...unit.only ? [`only ${unit.only}`] : [], ...unit.lines.map(line => {
+  return units.map(hunk => hunk.flatMap(unit => [...unit.lines.map(line => {
     const cell = value => value ? `${value.row.text}${(value.marks ?? []).map(([a, b]) => `[${value.row.text.slice(a, b)}]`).join("")}` : "";
     return line.full ? `full ${cell(line.full)}` : `${cell(line.old)} | ${cell(line.new)}`;
   })]));
@@ -100,9 +95,9 @@ const first = [same("top"), del("one two three"), del("red green blue"), add("on
 const second = [add("w"), add("x"), add("y"), add("z")];
 const all = [...first, ...second];
 const expected = [["top | top", "one two three[three] | one two four[four]", "red green blue[blue] | red green gray[gray]", "middle | middle",
-  "only deletion", "full gone a", "full gone b", "full gone c", "full gone d", "then | then", " | new a", "after | after",
+  "gone a | ", "gone b | ", "gone c | ", "gone d | ", "then | then", " | new a", "after | after",
   "total = price * quantity;[quantity] | total = price * count;[count]", " | // rounding"],
-["only addition", "full w", "full x", "full y", "full z"]];
+[" | w", " | x", " | y", " | z"]];
 // The pages of `all` with a boundary before row `split`. The first hunk ends after `first`.
 function pages(split) {
   const hunks = [[false, first], [false, second]];
@@ -125,13 +120,13 @@ test("an incomplete block fills both sides from the top until it is complete", (
   assert.deepEqual(shown(load([waiting])), [["top | top", "alpha beta | one two four", "one two three | a", " | b"]]);
   assert.deepEqual(shown(load([waiting, page(6, 9, [[true, [same("end"), same("e2"), same("e3")]]])]))[0].slice(0, 5),
     ["top | top", "alpha beta | ", "one two three[three] | one two four[four]", " | a", " | b"]);
-  // One kind, long enough for the full width, stays on its side while it can grow.
+  // One kind has the same layout before and after it is complete.
   const added = [same("top"), add("a"), add("b"), add("c"), add("d")];
   assert.deepEqual(shown(load([page(0, 6, [[false, added]])])), [["top | top", " | a", " | b", " | c", " | d"]]);
-  assert.deepEqual(shown(load([page(0, 5, [[false, added]])])), [["top | top", "only addition", "full a", "full b", "full c", "full d"]]);
+  assert.deepEqual(shown(load([page(0, 5, [[false, added]])])), [["top | top", " | a", " | b", " | c", " | d"]]);
 });
 
-test("an added or deleted file uses the full width without a label, one unit for each page", () => {
+test("an added or deleted file uses the full width, one unit for each page", () => {
   for (const make of [add, del]) {
     const rows = [make("a"), make("b"), make("c"), make("d"), make("e")];
     const one = page(0, 5, [[false, rows.slice(0, 2)]]);
