@@ -2,23 +2,33 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 .host-shell { height: 100vh; display: flex; flex-direction: column; }
-.host-bar { display: flex; align-items: center; gap: 20px; padding: 10px 20px; background: #24292f; color: #f6f8fa; }
-.host-bar h1 { font-size: 17px; margin: 0; }
-.host-bar p { margin: 0; color: #d0d7de; font-size: 12px; }
+.host-bar { display: flex; align-items: center; gap: 16px; min-height: 32px; padding: 6px 16px; background: #24292f; color: #f6f8fa; }
+.host-bar h1 { font-size: 14px; line-height: 20px; margin: 0; }
+.host-bar p { margin: 0; color: #d0d7de; font-size: 12px; line-height: 16px; }
 #viewer { flex: 1; min-height: 0; display: flex; }
 #viewer iframe { display: block; width: 100%; height: 100%; border: 0; }
 .viewer-shell { height: 100vh; display: flex; flex-direction: column; min-width: 0; }
-.viewer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px 24px 12px; background: #fff; }
+/* One row. The title gives way to the status, which is never cut. */
+.viewer-toolbar { position: relative; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 16px; background: #fff; border-bottom: 1px solid #d0d7de; }
 h1, h2, h3, p, dl, dd { margin: 0; }
-h1 { font-size: 20px; line-height: 1.4; font-weight: 650; }
-.session-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 8px 18px; color: #57606a; font-size: 12px; }
-.session-meta strong { color: #24292f; font-weight: 550; }
+h1 { flex: 1 1 0; min-width: 6em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; line-height: 24px; font-weight: 650; }
 button { font: inherit; color: inherit; cursor: pointer; }
 button:disabled, button[aria-disabled=true] { cursor: default; opacity: .65; }
 button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .read-button { border: 1px solid #d0d7de; border-radius: 6px; padding: 8px 14px; background: #f6f8fa; white-space: nowrap; }
 .read-button:not(:disabled):hover { background: #eaeef2; }
-.viewer-status { color: #57606a; padding: 0 24px 12px; background: #fff; border-bottom: 1px solid #d0d7de; font-size: 12px; }
+.viewer-status { flex: 0 1 auto; min-width: 0; max-width: 32rem; color: #57606a; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.session-details summary { border: 1px solid #d0d7de; border-radius: 6px; padding: 8px 14px; background: #f6f8fa; white-space: nowrap; cursor: pointer; }
+.session-details summary:hover { background: #eaeef2; }
+.session-details summary:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
+/* Over the content, also over the bar of the file, and placed by the header. */
+.details-panel { position: absolute; top: 100%; right: 16px; z-index: 10; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; width: min(460px, calc(100% - 32px)); max-height: calc(100vh - 100px); overflow: auto; margin: 0; padding: 12px 16px; background: #fff; border: 1px solid #8c959f; border-radius: 6px; box-shadow: 0 8px 24px #1f23282e; font-size: 12px; }
+.session-details:not([open]) .details-panel { display: none; }
+.details-panel dt { color: #57606a; }
+.details-panel dd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.details-panel ul { list-style: none; margin: 0; padding: 0; }
+.details-panel li + li { margin-top: 6px; }
+.details-panel li span { display: block; font-family: system-ui, -apple-system, sans-serif; color: #57606a; }
 /* No change in size, so that a failed refresh does not move the rows. */
 .viewer-status.problem { color: #805100; font-weight: 650; }
 .workspace { display: grid; grid-template-columns: minmax(210px, 26%) minmax(0, 1fr); min-height: 0; flex: 1; }
@@ -40,7 +50,7 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .file-indicator.renamed, .change-label.renamed { color: #0550ae; background: #ddf4ff; }
 .file-detail { overflow-anchor: none; min-width: 0; min-height: 0; overflow: auto; }
 /* Stays at the top, above the rows that also stay in view. */
-.detail-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px; height: var(--bar-height); padding: 0 24px; background: #fff; border-bottom: 1px solid #d0d7de; white-space: nowrap; }
+.detail-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px; height: var(--bar-height); padding: 0 16px; background: #fff; border-bottom: 1px solid #d0d7de; white-space: nowrap; }
 .detail-bar > * { flex: none; }
 /* What is focused or jumped to below the bar stays clear of it. A padding on the
    scroller would also move the file when a button of the bar is focused. */
@@ -50,10 +60,13 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .path-folder, .path-name { overflow: hidden; text-overflow: ellipsis; }
 .path-folder { flex: 0 1 auto; min-width: 0; }
 .path-name { flex: 0 0 auto; max-width: 100%; }
-.metadata { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 9px 18px; padding: 12px 24px; background: #fff; border-bottom: 1px solid #d0d7de; font-size: 12px; }
-.metadata dt, .reference-values dt { color: #57606a; margin-bottom: 2px; }
-.metadata dd, .reference-values dd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
-.detail-content { padding: 16px 24px; min-width: 0; }
+/* Only what is notable about the file, and it scrolls away. */
+.facts { display: flex; flex-wrap: wrap; gap: 4px 24px; padding: 6px 16px; background: #fff; border-bottom: 1px solid #d0d7de; font-size: 12px; color: #57606a; }
+.facts p { min-width: 0; overflow-wrap: anywhere; }
+.fact-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #24292f; }
+.reference-values dt { color: #57606a; margin-bottom: 2px; }
+.reference-values dd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.detail-content { padding: 12px 16px; min-width: 0; }
 .diff-table { margin-bottom: 14px; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; overflow: hidden; }
 .diff-rows { overflow-x: auto; }
 .diff-row { display: grid; grid-template-columns: 44px 44px 22px minmax(max-content, 1fr); min-width: max-content; min-height: 26px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -134,6 +147,9 @@ button.function-entry:hover { background: #f1f3f5; }
 .notice .reference-values + p, .notice .read-button { margin-top: 12px; }
 .detail-content:focus { outline: none; }
 .empty-list { padding: 16px; }
-.empty-detail { margin: 20px 24px; align-self: start; }
+.empty-detail { margin: 12px 16px; align-self: start; }
 .empty-detail p + p { margin-top: 8px; }
-@media (max-width: 640px) { .function-entry { grid-template-columns: 74px minmax(0, 1fr); } .function-entry > :nth-child(n+3) { grid-column: 2; text-align: left; } .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100px, 35%) minmax(0, 1fr); } .file-panel { border-right: 0; border-bottom: 1px solid #d0d7de; } .viewer-toolbar { padding: 12px; } .viewer-status { padding: 0 12px 10px; } .metadata, .detail-content { padding: 12px; } .detail-bar { gap: 8px; padding: 0 12px; } }
+/* The status has its own row, with room for two lines, so that no longer message
+   moves the code. */
+@media (max-width: 900px) { .viewer-toolbar { flex-wrap: wrap; padding-top: 6px; row-gap: 6px; } .viewer-status { order: 1; flex-basis: 100%; max-width: none; min-height: 38px; } }
+@media (max-width: 640px) { .function-entry { grid-template-columns: 74px minmax(0, 1fr); } .function-entry > :nth-child(n+3) { grid-column: 2; text-align: left; } .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100px, 35%) minmax(0, 1fr); } .file-panel { border-right: 0; border-bottom: 1px solid #d0d7de; } .facts { padding-inline: 12px; } .detail-content { padding: 12px; } .detail-bar { gap: 8px; padding: 0 12px; } }

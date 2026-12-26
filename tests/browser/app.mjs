@@ -2,6 +2,8 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium, firefox, webkit } from "playwright";
 import { createRepository, hostile } from "./repository.mjs";
@@ -21,6 +23,7 @@ const outlineDirectory = new URL("../../test-results/us-039/", import.meta.url);
 const contextDirectory = new URL("../../test-results/us-041/", import.meta.url);
 const sidesDirectory = new URL("../../test-results/us-038/", import.meta.url);
 const codeDirectory = new URL("../../test-results/us-042/", import.meta.url);
+const headerDirectory = new URL("../../test-results/us-043/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -120,7 +123,7 @@ async function ready(page, launch, comparison = demoComparison) {
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   check(comparison.id.test(await frame.locator("#comparison").textContent()), "comparison id");
   const refreshes = comparison.refreshes === true;
-  check(await frame.locator("#scopes").textContent() === `session:read, diff:read${comparison.repository ? ", context:read" : ""}${refreshes ? ", diff:refresh" : ""}`, "scopes");
+  check((await frame.locator("#scopes code").allTextContents()).join(", ") === `session:read, diff:read${comparison.repository ? ", context:read" : ""}${refreshes ? ", diff:refresh" : ""}`, "scopes");
   check(await frame.locator("#refresh").count() === Number(refreshes) && await frame.locator("#read").count() === Number(!refreshes), "refresh only with its scope");
   check(await frame.locator("#diff").textContent() === comparison.text, "comparison text");
   const child = page.frames().find(candidate => candidate !== page.mainFrame());
@@ -136,6 +139,11 @@ async function selectFile(frame, path, keyboard = false) {
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   check(await button.getAttribute("aria-pressed") === "true", "file selection");
   return await button.getAttribute("data-file-id");
+}
+
+// The notable facts of the selected file, one after another. Empty without the row.
+async function facts(frame) {
+  return (await frame.locator(".facts p").allTextContents()).join("|");
 }
 
 // Side by side is the first view at this width. A scenario that checks the
@@ -177,17 +185,17 @@ async function inspectDetails(frame, captureText, captureLink) {
   selections.push(await selectFile(frame,"src/legacy.ts"));
   check(await frame.locator(".diff-row.deletion").count() === 1, "deleted file detail");
   selections.push(await selectFile(frame,"docs/overview.md"));
-  check((await frame.locator(".metadata").textContent()).includes("docs/intro.md"), "rename old path");
-  check((await frame.locator(".metadata").textContent()).includes("docs/overview.md"), "rename new path");
+  check((await facts(frame)) === "Renamed from docs/intro.md", "rename old path");
+  check(await frame.locator("#selected-path").getAttribute("title") === "docs/overview.md", "rename new path");
   selections.push(await selectFile(frame,"scripts/check.sh"));
-  check((await frame.locator(".metadata").textContent()).includes("100755"), "mode change");
+  check((await facts(frame)) === "Mode changed from Regular file (100644) to Executable file (100755)", "mode change");
   selections.push(await selectFile(frame,"current"));
   check((await frame.locator(".reference-values").textContent()).includes("new\\xfe"), "link target bytes as text");
   await captureLink?.();
   selections.push(await selectFile(frame,"vendor/example"));
   check((await frame.locator(".reference-values").textContent()).includes("0f".repeat(20)), "gitlink ID");
   selections.push(await selectFile(frame,"config"));
-  check((await frame.locator(".metadata").textContent()).includes("120000"), "type change mode");
+  check((await facts(frame)).includes("120000"), "type change mode");
   selections.push(await selectFile(frame,"generated/large.txt"));
   check(await frame.locator(".line-cut").textContent() === "Shortened: 3,585 of 4,097 bytes not shown", "shortened line");
   selections.push(await selectFile(frame,"src/empty.ts"));
@@ -390,7 +398,7 @@ async function committedComparison({ page, frame, engine }) {
   await selectFile(frame, "<script>");
   check(await frame.locator("#selected-path").textContent() === shownFile, "hostile file name shown as text");
   await selectFile(frame, "new name.txt");
-  check((await frame.locator(".metadata").textContent()).includes("old name.txt"), "rename");
+  check((await facts(frame)) === "Renamed from old name.txt", "rename");
   await selectFile(frame, "removed.txt");
   check(await rows.count() === 1 && await frame.locator(".diff-row.deletion").count() === 1, "deletion");
   await selectFile(frame, "image.bin");
@@ -539,6 +547,8 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   git("reset", "--quiet", "--hard", start);
   await refresh("Comparison refreshed");
   check(await frame.locator(".empty-list").count() === 1 && await frame.locator(".file-button").count() === 0, "empty comparison");
+  const empty = await headerState(frame);
+  check(empty.complete && empty.inside && empty.separate && empty.height <= 48 && await frame.locator(".facts").count() === 0, `the header of an empty comparison: ${JSON.stringify(empty)}`);
   for (let number = 0; number <= 2000; number++) write(`many/${number}.txt`, "many\n");
   git("add", "--all");
   await refresh("Comparison refreshed. Changed files not listed");
@@ -1421,10 +1431,11 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
       equal(await heading.textContent(), path, "the heading");
       equal(await heading.getAttribute("title"), path, "the complete path in the title");
       check(await frame.getByRole("heading", { level: 2, name: path, exact: true }).count() === 1, "the name of the heading");
-      check((await frame.locator(".metadata").textContent()).includes(path === renamedPath ? "from here.txt" : path), "the paths below");
+      // US-043: a path that did not change is not stated again below the bar.
+      if (path === renamedPath) check((await facts(frame)) === "Renamed from from here.txt", "the old path below");
+      else check(await frame.locator(".facts").count() === 0, `nothing notable below the bar: ${path}`);
       if (path === deepPath) {
         await scroller.evaluate(node => { node.scrollTop = 600; });
-        check(await frame.locator(".metadata").evaluate(node => node.getBoundingClientRect().bottom <= node.closest(".file-detail").getBoundingClientRect().top + 48), "the paths scroll away");
         await shot(`bar-scrolled-${width}`);
         await scroller.evaluate(node => { node.scrollTop = 0; });
         await shot(`long-path-${width}`);
@@ -1516,13 +1527,311 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
   check(Math.abs(await row(50).evaluate(node => node.getBoundingClientRect().top) - await barBottom(frame)) < 1, "a change of view keeps the first line below the bar");
 }
 
+// US-043: the headers give their space to the code. All files are invented.
+const longFolder = "a-very-long-folder-name/".repeat(8);
+const longOld = `${longFolder}<b>old\u202e.txt`;
+const longNew = "<b>renamed.txt";
+const shownLongOld = `${longFolder}<b>old\\xe2\\x80\\xae.txt`;
+const toolLines = Array.from({ length: 200 }, (_, index) => `tool line ${index + 1}\n`).join("");
+
+function prepareHeaders({ git, write, path }) {
+  const object = content => { write("target.tmp", content); const id = git("hash-object", "-w", "target.tmp"); rmSync(join(path, "target.tmp")); return id; };
+  const entry = (mode, id, name) => git("update-index", "--add", "--cacheinfo", `${mode},${id},${name}`);
+  const executable = name => git("update-index", "--chmod=+x", name);
+  const link = object("first-target");
+  write("middle.txt", "alpha\nbeta\ngamma\n");
+  write("start/tool.sh", "run the tool\n");
+  write("before name.txt", "kept words\n");
+  write("only-mode.sh", "same words\n");
+  write("edit-and-mode.sh", "old words\n");
+  write("gone-tool.sh", "gone tool\n");
+  write("gone-plain.txt", "gone plain\n");
+  write("kind", "a file that becomes a link\n");
+  write(longOld, "hostile words\n");
+  git("add", "--all");
+  executable("gone-tool.sh");
+  entry("120000", link, "gone-link");
+  entry("120000", link, "points");
+  git("commit", "--quiet", "-m", "headers");
+
+  write("middle.txt", "alpha\nchanged\ngamma\n");
+  write("edit-and-mode.sh", "new words\n");
+  write("fresh-plain.txt", "fresh plain\n");
+  write("fresh-tool.sh", toolLines);
+  git("add", "middle.txt", "edit-and-mode.sh", "fresh-plain.txt", "fresh-tool.sh");
+  executable("edit-and-mode.sh");
+  executable("fresh-tool.sh");
+  mkdirSync(join(path, "moved"));
+  git("mv", "start/tool.sh", "moved/tool now.sh");
+  executable("moved/tool now.sh");
+  git("mv", "before name.txt", "after name.txt");
+  git("mv", longOld, longNew);
+  executable("only-mode.sh");
+  git("rm", "--quiet", "--cached", "gone-tool.sh", "gone-plain.txt", "gone-link");
+  entry("120000", object("second-target"), "points");
+  entry("120000", object("link-target"), "kind");
+  entry("120000", object("fresh-target"), "fresh-link");
+  entry("160000", git("rev-parse", "HEAD"), "vendor/sub");
+}
+
+const regular = "Regular file (100644)", runnable = "Executable file (100755)", symbolic = "Symbolic link (120000)";
+const sameContent = "The content is the same, so there is no text diff.";
+// The file, its facts, and the text of its notice if it has no diff.
+const headerFiles = [
+  ["middle.txt", ""],
+  ["moved/tool now.sh", `Renamed from start/tool.sh|Mode changed from ${regular} to ${runnable}`, sameContent],
+  ["after name.txt", "Renamed from before name.txt", sameContent],
+  [longNew, `Renamed from ${shownLongOld}`, sameContent],
+  ["only-mode.sh", `Mode changed from ${regular} to ${runnable}`, "The content is the same. Only the mode changed."],
+  ["edit-and-mode.sh", `Mode changed from ${regular} to ${runnable}`],
+  ["gone-tool.sh", `Mode ${runnable}`],
+  ["gone-plain.txt", ""],
+  ["gone-link", `Mode ${symbolic}`],
+  ["kind", `Mode changed from ${regular} to ${symbolic}`, "The type of this file changed, so there is no text diff."],
+  ["points", ""],
+  ["fresh-plain.txt", ""],
+  ["fresh-tool.sh", `Mode ${runnable}`],
+  ["fresh-link", `Mode ${symbolic}`],
+  ["vendor/sub", "Mode Submodule (160000)"],
+];
+
+// Every message of the viewer that can be long, and the shortest one.
+const messages = [
+  "Comparison ready",
+  "Files changed while they were read, or cannot be read safely, so the earlier comparison is still shown.",
+  "The comparison now exceeds a size, count or time limit, so the earlier comparison is still shown.",
+  "The repository is in a state that Between does not support, such as unresolved conflicts, so the earlier comparison is still shown.",
+  "Git data is missing or damaged, so the earlier comparison is still shown.",
+  "Many unchanged lines were shown. Wait 60 seconds to show more",
+  "Showing 500 unchanged lines, 199,501 to 200,000",
+  "Reading changed files… 1,400 of 2,000",
+  "Comparison refreshed. Changed files not listed",
+  "Backend unavailable. Start a new Between invocation.",
+];
+
+// The top of the first row of the diff, from the top of the window.
+const firstRowTop = async frame => (await frame.locator(".diff-row, .split-row, .gap-row, .function-row").first().boundingBox()).y;
+// Where the header of the comparison and what it shows are.
+const headerState = frame => frame.locator(".viewer-toolbar").evaluate(header => {
+  const box = node => node.getBoundingClientRect();
+  const status = header.querySelector("#status"), title = header.querySelector("h1");
+  const lineHeight = parseFloat(getComputedStyle(status).lineHeight);
+  const inside = node => box(node).left >= box(header).left - 0.5 && box(node).right <= box(header).right + 0.5 &&
+    box(node).top >= box(header).top - 0.5 && box(node).bottom <= box(header).bottom + 0.5;
+  const apart = (a, b) => box(a).right <= box(b).left + 0.5 || box(b).right <= box(a).left + 0.5 || box(a).bottom <= box(b).top + 0.5 || box(b).bottom <= box(a).top + 0.5;
+  const parts = [title, status, header.querySelector("details"), header.querySelector("button")];
+  return {
+    height: box(header).height,
+    complete: status.scrollWidth <= status.clientWidth && status.scrollHeight <= status.clientHeight + 1,
+    lines: Math.round(status.scrollHeight / lineHeight),
+    ownRow: box(status).top >= box(title).bottom - 0.5,
+    inside: parts.every(inside), separate: parts.every((part, index) => parts.slice(index + 1).every(other => apart(part, other))),
+    titleLines: Math.round(box(title).height / parseFloat(getComputedStyle(title).lineHeight)),
+    wide: document.documentElement.scrollWidth <= innerWidth,
+  };
+});
+// The status text is changed where it is, so that Preact can change it again.
+const writeStatus = (frame, text) => frame.locator("#status").evaluate((node, text) => { node.firstChild.data = text; }, text);
+
+// Where the open panel is, and whether it is in front.
+const panelState = frame => frame.locator(".details-panel").evaluate(panel => {
+  const box = panel.getBoundingClientRect();
+  const front = (x, y) => panel.contains(document.elementFromPoint(x, y));
+  const bar = document.querySelector(".detail-bar")?.getBoundingClientRect();
+  const overlaps = Boolean(bar) && box.top < bar.bottom && box.bottom > bar.top && box.left < bar.right && box.right > bar.left;
+  return {
+    inside: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight && panel.scrollHeight <= panel.clientHeight,
+    corners: [[box.left + 3, box.top + 3], [box.right - 3, box.top + 3], [box.left + 3, box.bottom - 3], [box.right - 3, box.bottom - 3]].every(([x, y]) => front(x, y)),
+    overBar: overlaps && front((Math.max(box.left, bar.left) + Math.min(box.right, bar.right)) / 2, (Math.max(box.top, bar.top) + Math.min(box.bottom, bar.bottom)) / 2),
+    overlaps,
+  };
+});
+
+async function slimHeaders({ page, frame, engine, repository: { git, write, conflict } }) {
+  const capturing = visual && engine === "chromium";
+  const shot = async name => {
+    if (!capturing) return;
+    for (const width of [1280, 600]) {
+      await page.setViewportSize({ width, height: 720 });
+      await capture(page, `${name}-${width}`, headerDirectory);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+  };
+  const summary = frame.locator(".viewer-toolbar summary");
+  const details = frame.locator(".viewer-toolbar details");
+  const open = () => details.evaluate(node => node.open);
+  const hostBar = async () => (await page.locator(".host-bar").boundingBox()).height;
+
+  // Every kind of change, with and without each fact.
+  for (const [path, expected, notice] of headerFiles) {
+    await selectFile(frame, path);
+    check(await facts(frame) === expected, `facts of ${path}: ${await facts(frame)}`);
+    check(await frame.locator(".facts").count() === Number(expected !== ""), `a row only for what is notable: ${path}`);
+    check(await frame.locator("#selected-path").getAttribute("title") === path, `the complete path in the title: ${path}`);
+    check(await frame.locator(".metadata").count() === 0 && !/Old path|New path|Old mode|New mode/.test(await frame.locator(".file-detail").textContent()), `no permanent fields: ${path}`);
+    if (notice) check(await frame.locator(".notice p").textContent() === notice, `notice of ${path}: ${await frame.locator(".notice p").textContent()}`);
+    else check(!/above/.test(await frame.locator(".detail-content").textContent()), `no pointer to what is not there: ${path}`);
+  }
+  check(await frame.locator(".file-detail *").evaluateAll(nodes => nodes.every(node => !["B", "IMG", "SCRIPT"].includes(node.tagName))), "paths are text");
+
+  // A long hostile old path is complete, and wraps without a sideways scroll.
+  await selectFile(frame, longNew);
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    // An inline span has no own scroll size, so its lines are measured.
+    check(await frame.locator(".file-detail").evaluate(node => {
+      const right = node.querySelector(".facts").getBoundingClientRect().right;
+      return node.scrollWidth <= node.clientWidth && [...node.querySelectorAll(".facts p, .facts span")].every(part => [...part.getClientRects()].every(line => line.right <= right + 0.5)) &&
+        [...node.querySelectorAll(".facts, .facts p")].every(part => part.scrollWidth <= part.clientWidth);
+    }), `the old path wraps at ${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await shot("hostile-rename");
+  await selectFile(frame, "moved/tool now.sh");
+  await shot("renamed-with-new-mode");
+  await selectFile(frame, "fresh-tool.sh");
+  await shot("added-executable");
+  // The facts scroll away with the content.
+  const scroller = frame.locator(".file-detail");
+  await scroller.evaluate(node => { node.scrollTop = 600; });
+  check(await frame.locator(".facts").evaluate(node => node.getBoundingClientRect().bottom <= node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom), "the facts scroll away");
+  await scroller.evaluate(node => { node.scrollTop = 0; });
+
+  // The result to reach, for a modified file without an outline.
+  await selectFile(frame, "middle.txt");
+  check(await frame.locator(".function-list").count() === 0 && await frame.locator(".gap-row").count() === 0, "no outline");
+  const top = await firstRowTop(frame);
+  console.log(`  first row of the diff at ${top} pixels`);
+  check(await hostBar() <= 32, `the host bar: ${await hostBar()}`);
+  check((await headerState(frame)).height <= 48, "one row");
+  check(top <= 145, `the first row at ${top}`);
+  const space = await scroller.evaluate(node => {
+    const table = node.querySelector(".diff-table").getBoundingClientRect();
+    return [table.top - node.querySelector(".detail-bar").getBoundingClientRect().bottom, table.left - node.getBoundingClientRect().left, node.getBoundingClientRect().right - table.right].map(Math.round).join();
+  });
+  check(space === "12,16,16", `space around the diff: ${space}`);
+  await shot("modified-file");
+
+  // The title is one line, shortened, and complete in its title.
+  const title = frame.locator("#diff");
+  check(await title.getAttribute("title") === await title.textContent(), "the complete title");
+  await page.setViewportSize({ width: 600, height: 720 });
+  const long = await title.evaluate(node => {
+    const text = node.firstChild.data;
+    node.firstChild.data = text.repeat(4);
+    const style = getComputedStyle(node);
+    const found = [node.scrollWidth > node.clientWidth, style.textOverflow, node.getBoundingClientRect().height <= parseFloat(style.lineHeight) + 0.5].join();
+    node.firstChild.data = text;
+    return found;
+  });
+  check(long === "true,ellipsis,true", `a long title: ${long}`);
+
+  // No message moves the code or is cut, at any width.
+  check(await frame.getByRole("status").count() === 1 && await frame.locator("#status").getAttribute("role") === "status", "announced as a status");
+  for (const width of [600, 900, 901, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    const place = await firstRowTop(frame);
+    for (const message of messages) {
+      await writeStatus(frame, message);
+      const state = await headerState(frame);
+      check(state.complete && state.inside && state.separate && state.wide && state.titleLines === 1 && state.lines <= 2, `the message at ${width}: ${message}: ${JSON.stringify(state)}`);
+      check(state.ownRow === width <= 900, `the status row at ${width}: ${JSON.stringify(state)}`);
+      check(width <= 900 || state.height <= 48, `one row at ${width}: ${state.height}`);
+      check(await firstRowTop(frame) === place, `the code moved at ${width}: ${message}`);
+    }
+    await writeStatus(frame, "Comparison ready");
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // Details, closed at first, opens over the content with the keyboard.
+  check(!await open(), "closed at first");
+  check(!await frame.locator("#scopes").isVisible() && !await frame.locator("#comparison").isVisible(), "not shown while closed");
+  for (const width of [1280, 900, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    const place = await firstRowTop(frame);
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    check(await open() && await frame.locator("#scopes").isVisible(), `opened with Enter at ${width}`);
+    check(await firstRowTop(frame) === place, `opening moves nothing at ${width}`);
+    const state = await panelState(frame);
+    check(state.inside && state.corners, `the panel is complete at ${width}: ${JSON.stringify(state)}`);
+    check(width < 900 || state.overlaps && state.overBar, `over the bar at ${width}: ${JSON.stringify(state)}`);
+    await page.keyboard.press("Space");
+    check(!await open() && await firstRowTop(frame) === place, `closed with Space at ${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await summary.press("Enter");
+  const panel = await frame.locator(".details-panel").textContent();
+  for (const words of ["Comparison", "Scopes", "Generation", "session:readRead the state of this session", "diff:readRead the changed files and their differences", "context:readShow unchanged lines", "diff:refreshCapture the comparison again"]) {
+    check(panel.includes(words), `Details: ${words}`);
+  }
+  check(/^[0-9a-f]{32}$/.test(await frame.locator("#comparison").textContent()), "the ID of the comparison");
+  check(await frame.locator("#generation").textContent() === "1", "the generation");
+  await shot("details-open");
+  await page.emulateMedia({ forcedColors: "active" });
+  check(await frame.locator(".details-panel").evaluate(node => getComputedStyle(node).borderTopStyle === "solid" && parseFloat(getComputedStyle(node).borderTopWidth) >= 1), "a border with forced colors");
+  check(await summary.evaluate(node => getComputedStyle(node).borderTopStyle === "solid"), "the button with forced colors");
+  check((await headerState(frame)).complete, "the status with forced colors");
+  if (capturing) await capture(page, "details-forced-colors", headerDirectory);
+  await page.emulateMedia({ forcedColors: "none" });
+
+  // It stays open while the content changes and during and after a refresh.
+  await selectFile(frame, "fresh-plain.txt");
+  check(await open(), "open with another file");
+  let hold;
+  await page.route("**/api/rpc", async route => { await hold?.(route.request().postDataJSON()); await route.continue(); });
+  const held = gate(call => call.op === "diff:refresh");
+  hold = held.hold;
+  write("middle.txt", "alpha\nchanged again\ngamma\n");
+  git("add", "middle.txt");
+  await frame.locator("#refresh").press("Enter");
+  await within(held.waiting, 8000);
+  await frame.locator("#status").filter({ hasText: "Refreshing comparison…" }).waitFor();
+  check(await open(), "open during a refresh");
+  await summary.press("Enter");
+  check(!await open(), "closed with the keyboard during a refresh");
+  await summary.press("Enter");
+  check(await open(), "opened with the keyboard during a refresh");
+  held.release();
+  await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+  check(await open() && await frame.locator("#generation").textContent() === "2", "open after a refresh, with the new generation");
+  await summary.press("Space");
+  check(!await open(), "closed after a refresh");
+
+  // A real failure does not move the code either.
+  await selectFile(frame, "middle.txt");
+  hold = undefined;
+  conflict("conflicted.txt");
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    await frame.locator("#refresh").click();
+    await frame.locator("#status").filter({ hasText: "such as unresolved conflicts" }).waitFor();
+    const state = await headerState(frame);
+    check(state.complete && state.inside && state.separate, `the failure at ${width}: ${JSON.stringify(state)}`);
+    const place = await firstRowTop(frame);
+    await selectFile(frame, "fresh-plain.txt");
+    await selectFile(frame, "middle.txt");
+    check(await firstRowTop(frame) === place, `the same place with the shortest message at ${width}`);
+    await frame.locator("#refresh").click();
+    await frame.locator("#status").filter({ hasText: "such as unresolved conflicts" }).waitFor();
+    if (capturing) await capture(page, `longest-failure-${width}`, headerDirectory);
+  }
+}
+
 // The first view depends on the width when the viewer loads, not later.
-const firstView = width => async (page, launch) => {
+const firstView = width => async (page, launch, engine) => {
   await page.setViewportSize({ width, height: 720 });
   const frame = await ready(page, launch);
   const side = width >= 1100;
   check(await frame.locator(".view-switch").count() === 0, "no buttons for a binary file");
   await selectFile(frame, "src/greeting.ts");
+  if (visual && engine === "chromium" && side) {
+    for (const shown of [1280, 600]) {
+      await page.setViewportSize({ width: shown, height: 720 });
+      await capture(page, `demo-${shown}`, headerDirectory);
+    }
+    await page.setViewportSize({ width, height: 720 });
+  }
   const chosen = () => frame.locator(".view-switch button[aria-pressed=true]").textContent();
   check(await chosen() === (side ? "Side by side" : "Unified"), "first view");
   await page.setViewportSize({ width: side ? 800 : 1280, height: 720 });
@@ -2038,6 +2347,11 @@ async function unlistedList(page, launch, engine) {
   check(text.includes("2,001 changed files") && text.includes("up to 2,000 changed files") && text.includes("2 MiB"), "total and limits shown");
   check(await frame.locator(".file-button").count() === 0 && !(await frame.locator("body").textContent()).includes("No change"), "not an empty comparison");
   check(await page.locator("#status").textContent() === "Session connected", "session stays connected");
+  for (const width of [600, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    const state = await headerState(frame);
+    check(state.complete && state.inside && state.separate && (width < 901 || state.height <= 48), `the header without a list at ${width}: ${JSON.stringify(state)}`);
+  }
   if (visual && engine === "chromium") await capture(page, "list-unlisted", listDirectory);
   await frame.locator("#read").click();
   await ready();
@@ -2080,6 +2394,7 @@ async function main() {
         const frame = await ready(page, demo.launch);
         check(operations.length === 4 && operations.slice(1).map(item=>item.call.op).join(",") === "session:read,diff:manifest,diff:detail", "one initial file detail requested");
         const initial = operations[3].call.fileId;
+        check((await page.locator(".host-bar").boundingBox()).height <= 32 && (await headerState(frame)).height <= 48, "slim headers in the demo");
         const selections = await inspectDetails(frame, visual && name === "chromium" ? () => capture(page,"text-diff") : undefined, visual && name === "chromium" ? () => capture(page, "link-detail") : undefined);
         if (visual && name === "chromium") await capture(page, "binary-detail");
         check(diagnostics.length === 0, "no page errors or CSP diagnostics");
@@ -2130,6 +2445,7 @@ async function main() {
         ["the wait after many unchanged lines", ["HEAD", "INDEX"], "HEAD → staged changes", contextWait, prepareContext],
         ["shortened lines side by side", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedSides, prepareShortened],
         ["code as it is, and the bar", ["HEAD", "INDEX"], "HEAD → staged changes", codeAsItIs, prepareCode],
+        ["headers that give space to the code", ["HEAD", "INDEX"], "HEAD → staged changes", slimHeaders, prepareHeaders],
       ]) {
         stage = title;
         await repositoryComparison(browser, name, args, text, scenario, prepare);
@@ -2217,6 +2533,10 @@ async function main() {
         await page.locator("#status").filter({ hasText: "Backend unavailable" }).waitFor();
         check(await page.locator("iframe").count() === 0, "backend loss revokes viewer");
         check(!(await page.locator("body").textContent()).includes("src/greeting.ts"), "obsolete data cleared");
+        for (const width of [600, 1280]) {
+          await page.setViewportSize({ width, height: 720 });
+          check((await page.locator(".host-bar").boundingBox()).height <= 32, `the host bar of a closed session at ${width}`);
+        }
         if (visual && name === "chromium") await capture(page, "backend-unavailable");
       });
       console.log("  PASS " + stage);

@@ -4,10 +4,10 @@ import { render } from "preact";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { byteLength, displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Content, type ShownDetail, type ContextReply, type RefreshFailure, type RefreshOutcome } from "./contract";
 import { createViewerChannel } from "./channel";
+import { facts, metadataNote } from "./facts";
 import { count, keepLine, TextDiff, unchangedLines, ViewSwitch, type Showing } from "./text-diff";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
-const modeLabels = { "100644": "Regular file", "100755": "Executable file", "120000": "Symbolic link", "160000": "Submodule" } as const;
 
 const closedLabels = { lockfile: "Lockfile", large: "Large file", deferred: "Not loaded" } as const;
 const closedReasons = {
@@ -26,6 +26,14 @@ const refreshFailures: Record<RefreshFailure, string> = {
   limit: "The comparison now exceeds a size, count or time limit, so the earlier comparison is still shown.",
   unsupported: "The repository is in a state that Between does not support, such as unresolved conflicts, so the earlier comparison is still shown.",
   unreadable: "Git data is missing or damaged, so the earlier comparison is still shown.",
+};
+
+// What each scope allows, in a few words.
+const scopeWords: Record<Session["scopes"][number], string> = {
+  "session:read": "Read the state of this session",
+  "diff:read": "Read the changed files and their differences",
+  "context:read": "Show unchanged lines",
+  "diff:refresh": "Capture the comparison again",
 };
 
 type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; problem?: boolean; session?: Session; comparison?: Comparison; selected?: string; detail?: ShownDetail };
@@ -53,7 +61,11 @@ function loadingMessage(comparison?: Comparison, progress?: Progress, detail?: S
 }
 function pathLabel(hex: string | null) { return hex === null ? "—" : displayBytes(hex); }
 function filePath(file: FileChange) { return pathLabel(file.newPath ?? file.oldPath); }
-function modeLabel(mode: FileChange["oldMode"]) { return mode === null ? "—" : `${modeLabels[mode]} (${mode})`; }
+
+function Facts({ file }: { file: FileChange }) {
+  const found = facts(file);
+  return found.length === 0 ? null : <div class="facts">{found.map(({ label, path }) => <p key={label}>{label}{path !== undefined && <> <span class="fact-path">{path}</span></>}</p>)}</div>;
+}
 
 // The folder is shortened before the last part of a path.
 function PathHeading({ path }: { path: string }) {
@@ -100,12 +112,7 @@ function FileDetail({ file, shown, loading, load, more, split, chooseView, ...sh
       <PathHeading path={filePath(file)} />
       {detail?.kind === "text" && detail.hunks.length > 0 && <ViewSwitch split={split} choose={chooseView} />}
     </div>
-    <dl class="metadata">
-      <div><dt>Old path</dt><dd>{pathLabel(file.oldPath)}</dd></div>
-      <div><dt>New path</dt><dd>{pathLabel(file.newPath)}</dd></div>
-      <div><dt>Old mode</dt><dd>{modeLabel(file.oldMode)}</dd></div>
-      <div><dt>New mode</dt><dd>{modeLabel(file.newMode)}</dd></div>
-    </dl>
+    <Facts file={file} />
     <div class="detail-content" id="file-content" ref={content} tabIndex={-1}>
       {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} context={shown?.context} {...showing} loading={loading} more={moreHere} split={split} whole={file.change === "added" || file.change === "deleted"} /> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
@@ -114,7 +121,7 @@ function FileDetail({ file, shown, loading, load, more, split, chooseView, ...sh
         </div> : detail.kind === "closed" ? <ClosedFile detail={detail} loading={loading} load={loadHere} /> :
         detail.kind === "binary" ? <div class="notice"><h3>Binary file</h3><p>No text diff is available for binary content.</p><Contents old={detail.old} next={detail.new} /></div> :
         <div class="notice"><h3>{detail.kind === "unavailable" ? "Diff unavailable" : "Metadata change"}</h3>
-          <p>{detail.kind === "unavailable" ? unavailableReasons[detail.reason] : "Inspect the old and new paths and modes above."}</p></div>}
+          <p>{detail.kind === "unavailable" ? unavailableReasons[detail.reason] : metadataNote(file.change)}</p></div>}
     </div>
   </article>;
 }
@@ -147,17 +154,29 @@ function Unlisted({ total }: { total: number }) {
   </div>;
 }
 
+// The same information at any time, which opens over the content.
+function Details({ view: { session, comparison } }: { view: View }) {
+  return <details class="session-details">
+    <summary>Details</summary>
+    <dl class="details-panel">
+      <dt>Comparison</dt><dd id="comparison">{session?.comparison ?? "–"}</dd>
+      <dt>Scopes</dt><dd>{session ? <ul id="scopes">{session.scopes.map(scope => <li key={scope}><code>{scope}</code><span>{scopeWords[scope]}</span></li>)}</ul> : <span id="scopes">–</span>}</dd>
+      <dt>Generation</dt><dd id="generation">{comparison?.generation ?? "–"}</dd>
+    </dl>
+  </details>;
+}
+
 function Viewer({ view, read, refresh, ...actions }: { view: View; read: () => void; refresh: () => void } & Actions & Layout) {
+  const title = view.comparison ? displayText(view.comparison.text) : "Comparison";
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
-      <div><h1 id="diff">{view.comparison ? displayText(view.comparison.text) : "Comparison"}</h1>
-        <div class="session-meta"><span>Comparison <strong id="comparison">{view.session?.comparison ?? "—"}</strong></span><span>Scopes <strong id="scopes">{view.session?.scopes.join(", ") ?? "—"}</strong></span>{view.comparison && <span>Generation <strong>{view.comparison.generation}</strong></span>}</div>
-      </div>
+      <h1 id="diff" title={title}>{title}</h1>
+      <p id="status" class={`viewer-status${view.problem ? " problem" : ""}`} role="status">{view.message}</p>
+      <Details view={view} />
       {view.session?.scopes.includes("diff:refresh") ?
         <button key="refresh" id="refresh" class="read-button" type="button" aria-disabled={view.status !== "ready"} onClick={refresh}>Refresh</button> :
         <button key="read" id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>}
     </header>
-    <p id="status" class={`viewer-status${view.problem ? " problem" : ""}`} role="status">{view.message}</p>
     {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} {...actions} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
   </main>;
