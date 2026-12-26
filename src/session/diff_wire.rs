@@ -801,8 +801,9 @@ fn unavailable(error: ConversionError) -> Result<&'static str, ConversionError> 
     }
 }
 
-/// Encode one page of the detail of one selected file. A closed file is described unless `open` is set, and only then may `load` read what
-/// the snapshot omitted. A selected file may independently exceed its budget.
+/// Encode one page of the detail of one selected file. A closed file is
+/// described unless `open` is set, and only then may `load` read what the
+/// snapshot omitted. A selected file may independently exceed its budget.
 /// Only a text diff has rows after a position other than 0. Every page is
 /// computed again from the content.
 #[allow(clippy::too_many_arguments)]
