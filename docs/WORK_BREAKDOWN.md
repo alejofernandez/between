@@ -106,7 +106,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-038](stories/US-038.md) | Show edits side by side | US-037 | `landed` | Implementer (Claude Sonnet), Lead review |
 | [US-039](stories/US-039.md) | List the functions that changed | US-038 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-040](stories/US-040.md) | Keep added and removed code on its own side | US-039 | `landed` | Lead, independent review (Claude Sonnet) |
-| [US-041](stories/US-041.md) | Show unchanged lines on request | US-040 | `assigned` | Claude Opus 5.6 sub-agent, Lead review |
+| [US-041](stories/US-041.md) | Show unchanged lines on request | US-040 | `landed` | Claude Opus 5.6 sub-agent, Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -161,6 +161,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-039:** Implementer, Claude Opus sub-agent, because a subtle mistake in the scanner would give a function the wrong label. Branch `feat/m2-us-039-function-outline`, dedicated worktree `between-us-039/Code diff tool`, base `c2c5867`. Reviewed and fast-forwarded `d7100f2` with the Lead correction `7d2cec4`. All suites passed on integrated `main`.
 
 - **US-040:** Lead (Claude Opus 5.6), a small correction after the maintainer used the view. Branch `fix/m2-us-040-own-side`, base `258e45a`. An independent Claude Sonnet sub-agent reviewed `3262407` and found no code defects. The Lead corrected the outdated text and one check it named in `f859885` and fast-forwarded. All suites passed on integrated `main`.
+
+- **US-041:** Claude Opus 5.6 sub-agent, because a subtle mistake could give more authority than intended. Branch `feat/m2-us-041-context-read`, base `9c45158`, rebased on `0df632d` when the maintainer asked for longer waits. The Lead read the complete diff, removed three other guards, compared real files with Git, wrapped one comment in `e1a2cd5` and fast-forwarded. All suites passed on integrated `main`.
 
 ## Later milestones
 

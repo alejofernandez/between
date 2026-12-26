@@ -63,7 +63,7 @@ Make the local viewer practical for daily inspection.
 
 - file and hunk navigation;
 - unified and split views where useful;
-- expandable context;
+- expandable context (landed early in [US-041](stories/US-041.md) with [ADR 0036](adr/0036-context-read.md));
 - manual comparison refresh for `INDEX` and `WORK`;
 - safe syntax highlighting;
 - clear display of authorized scope and session state; and
