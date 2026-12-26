@@ -64,8 +64,10 @@ function ClosedFile({ detail, loading, load }: { detail: Extract<Detail, { kind:
 }
 
 type Actions = { choose: (fileId: string) => void; load: () => void; more: () => void };
+// The view of text diffs. It lasts as long as the page, for every file.
+type Layout = { split: boolean; chooseView: (split: boolean) => void };
 
-function FileDetail({ file, detail, loading, load, more }: { file: FileChange; detail?: Detail; loading: boolean } & Pick<Actions, "load" | "more">) {
+function FileDetail({ file, detail, loading, load, more, split, chooseView }: { file: FileChange; detail?: Detail; loading: boolean } & Pick<Actions, "load" | "more"> & Layout) {
   const content = useRef<HTMLDivElement>(null);
   // The button disappears while the diff is read, so keep the focus in its place.
   const loadHere = () => { if (loading) return; content.current?.focus(); load(); };
@@ -88,7 +90,7 @@ function FileDetail({ file, detail, loading, load, more }: { file: FileChange; d
       </dl>
     </div>
     <div class="detail-content" id="file-content" ref={content} tabIndex={-1}>
-      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} loading={loading} more={moreHere} /> :
+      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} loading={loading} more={moreHere} split={split} whole={file.change === "added" || file.change === "deleted"} choose={chooseView} /> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><dd>{detail.old === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.old) : detail.old}</dd><dt>New</dt><dd>{detail.new === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.new) : detail.new}</dd></dl>
@@ -100,7 +102,7 @@ function FileDetail({ file, detail, loading, load, more }: { file: FileChange; d
   </article>;
 }
 
-function Workspace({ view, choose, load, more }: { view: View & { comparison: Comparison } } & Actions) {
+function Workspace({ view, choose, load, more, ...layout }: { view: View & { comparison: Comparison } } & Actions & Layout) {
   const { comparison, detail, selected } = view;
   const loading = view.status !== "ready";
   const active = comparison.files.find(file => file.id === selected);
@@ -115,7 +117,7 @@ function Workspace({ view, choose, load, more }: { view: View & { comparison: Co
       </li>)}</ul>
       {comparison.files.length === 0 && <p class="empty-list">No changed files.</p>}
     </nav>
-    {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} loading={loading} load={load} more={more} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
+    {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} loading={loading} load={load} more={more} {...layout} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
   </div>;
 }
 
@@ -128,7 +130,7 @@ function Unlisted({ total }: { total: number }) {
   </div>;
 }
 
-function Viewer({ view, read, refresh, ...actions }: { view: View; read: () => void; refresh: () => void } & Actions) {
+function Viewer({ view, read, refresh, ...actions }: { view: View; read: () => void; refresh: () => void } & Actions & Layout) {
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
       <div><h1 id="diff">{view.comparison ? displayText(view.comparison.text) : "Comparison"}</h1>
@@ -146,10 +148,13 @@ function Viewer({ view, read, refresh, ...actions }: { view: View; read: () => v
 
 const root = document.getElementById("app")!;
 let view: View = { status: "connecting", message: "Connecting to Between…" };
+// Side by side needs room for two columns. A later resize does not change it.
+let split = window.innerWidth >= 1100;
+function chooseView(chosen: boolean) { split = chosen; update(); }
 const channel = createViewerChannel({
   loading(session, comparison, selected, progress, detail, refreshing) { view = { status: "loading", message: loadingMessage(comparison, progress, detail, refreshing), session, comparison, selected, detail }; update(); },
   ready(session, comparison, selected, detail, outcome) { view = { status: "ready", message: readyMessage(comparison, outcome), problem: outcome !== undefined && outcome !== "refreshed", session, comparison, selected, detail }; update(); },
   closed(message) { view = { status: "closed", message }; update(); },
 });
-function update() { render(<Viewer view={view} read={channel.readComparison} refresh={channel.refresh} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} />, root); }
+function update() { render(<Viewer view={view} read={channel.readComparison} refresh={channel.refresh} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} split={split} chooseView={chooseView} />, root); }
 update();

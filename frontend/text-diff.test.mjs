@@ -34,6 +34,8 @@ globalThis.document = {
   createElement: name => new Node(1, name),
   createElementNS: (_, name) => new Node(1, name),
   createTextNode: data => new Node(3, "#text", data),
+  addEventListener() {},
+  removeEventListener() {},
 };
 
 // Every row element that Preact is asked to create, by its text.
@@ -47,7 +49,7 @@ options.vnode = vnode => {
 let number = 0;
 const row = (kind, text, cut = null) => { number++; return { kind, old: kind === "addition" ? null : number, new: kind === "deletion" ? null : number, text, ending: "lf", cut }; };
 const page = (after, total, rows, continues = false) => ({ kind: "text", total, after, hunks: [{ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }] });
-const show = (detail, root) => render(h(TextDiff, { detail, loading: false, more() {} }), root);
+const show = (detail, root) => render(h(TextDiff, { detail, loading: false, more() {}, split: false, choose() {} }), root);
 const texts = root => root.all("line-text").map(cell => cell.textContent);
 const marks = root => root.all("mark").map(span => { assert.equal(span.localName, "span"); return span.textContent; });
 
@@ -103,4 +105,84 @@ test("loading a page renders an earlier page again only when its marks changed",
   assert.deepEqual(load(fourth), keys(fourth), "no earlier page");
   // A block without marks changes no page.
   assert.deepEqual(load(fifth), keys(fifth), "no earlier page");
+});
+
+// US-038: the side by side view.
+const split = (detail, root, whole = false) => render(h(TextDiff, { detail, loading: false, more() {}, split: true, whole, choose() {} }), root);
+// The rendered text of each row, side by side or across the full width.
+const sideRows = root => root.all("split-row").map(element => element.all("line-text").map(cell => cell.textContent).join(" | "));
+const attribute = (node, name) => node.getAttribute(name) ?? node[name];
+
+test("side by side shows the same text, marks and labels, and hostile text as text", () => {
+  const hostile = ["<img src=x>", "\u202e", "\u0007", "\t", "\\", "\u2028", "\ud800", "🚀", "&amp;"];
+  const rows = [];
+  for (const value of hostile) rows.push(row("deletion", `keep <b>bold</b> ${value} old${value} tail`), row("addition", `keep <b>bold</b> ${value}${value} new tail ${value}`), row("context", value));
+  const root = new Node(1, "main");
+  split(joinPage(undefined, page(0, rows.length, rows)), root);
+  const expected = [];
+  for (let i = 0; i < rows.length; i += 3) expected.push(`${displayText(rows[i].text)} | ${displayText(rows[i + 1].text)}`, `${displayText(rows[i + 2].text)} | ${displayText(rows[i + 2].text)}`);
+  assert.deepEqual(sideRows(root), expected);
+  const shown = marks(root);
+  assert.ok(shown.some(text => text.includes("\\u{202e}")) && shown.some(text => text.includes("\\\\")), "marks with escaped text");
+  assert.ok(shown.every(text => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)), "no raw control inside a mark");
+
+  const unified = new Node(1, "main");
+  const shortened = [{ ...row("deletion", "one two", { before: 3, after: 4 }), ending: "crlf" }, { ...row("addition", "one six"), ending: "none" }];
+  show(joinPage(undefined, page(0, 2, shortened)), unified);
+  split(joinPage(undefined, page(0, 2, shortened)), root);
+  assert.deepEqual(sideRows(root), [texts(unified).join(" | ")], "the same label, ellipses and endings");
+});
+
+test("side by side labels long blocks of one kind, not added files", () => {
+  const added = [row("addition", "a"), row("addition", "b"), row("addition", "c"), row("addition", "d")];
+  const rows = [row("context", "s"), ...added];
+  const root = new Node(1, "main");
+  split(joinPage(undefined, page(0, 5, rows)), root);
+  assert.deepEqual(root.all("only-label").map(node => node.textContent), ["Only added"]);
+  assert.deepEqual(sideRows(root), ["s | s", "a", "b", "c", "d"]);
+  const whole = new Node(1, "main");
+  split(joinPage(undefined, page(0, 4, added)), whole, true);
+  assert.equal(whole.all("only-label").length, 0);
+  assert.deepEqual(sideRows(whole), ["a", "b", "c", "d"]);
+});
+
+test("side by side: loading a page renders only the block that was incomplete again", () => {
+  const first = [row("context", "s"), row("deletion", "a b c"), row("addition", "a b d"), row("context", "t"), row("deletion", "one two three")];
+  const root = new Node(1, "main");
+  let detail, received = 0;
+  const count = options.vnode;
+  let made = [];
+  options.vnode = vnode => {
+    if (vnode.type === "div" && /^split-row/.test(vnode.props.class)) made.push(vnode.key);
+    count(vnode);
+  };
+  const load = rows => {
+    detail = joinPage(detail, page(received, 10, rows, received > 0));
+    received += rows.length;
+    made = [];
+    split(detail, root);
+    return made.length;
+  };
+  try {
+    assert.equal(load(first), 4);
+    assert.equal(load([row("addition", "one two four")]), 1, "the incomplete block");
+    assert.equal(load([row("context", "u")]), 2, "the block once complete, and the new context row");
+    assert.equal(load([row("context", "v")]), 1);
+    assert.deepEqual(sideRows(root), ["s | s", "a b c | a b d", "t | t", "one two three | one two four", "u | u", "v | v"]);
+  } finally {
+    options.vnode = count;
+  }
+});
+
+test("the view switch marks the active view", () => {
+  const root = new Node(1, "main");
+  const detail = joinPage(undefined, page(0, 1, [row("context", "s")]));
+  for (const [chosen, pressed] of [[true, ["true", "false"]], [false, ["false", "true"]]]) {
+    render(h(TextDiff, { detail, loading: false, more() {}, split: chosen, choose() {} }), root);
+    const [group] = root.all("view-switch");
+    assert.deepEqual(group.childNodes.map(button => button.textContent), ["Side by side", "Unified"]);
+    assert.deepEqual(group.childNodes.map(button => String(attribute(button, "aria-pressed"))), pressed);
+  }
+  render(h(TextDiff, { detail: joinPage(undefined, { kind: "text", total: 0, after: 0, hunks: [] }), loading: false, more() {}, split: true, choose() {} }), root);
+  assert.equal(root.all("view-switch").length, 0);
 });

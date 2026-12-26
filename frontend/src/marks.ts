@@ -179,42 +179,52 @@ function ranges({ ids, ends }: Line, kept: Uint8Array): Range[] | undefined {
   return result.length > 0 ? result : undefined;
 }
 
+// A pair of similar lines: the positions among the deleted and the added rows of
+// their block.
+export type Pair = [deleted: number, added: number];
+
 // The marks of one complete block: deleted and added rows without a context row.
 export function markBlock(block: readonly Row[]): (Range[] | undefined)[] {
+  return compareBlock(block).marks;
+}
+
+function compareBlock(block: readonly Row[]) {
   const marks: (Range[] | undefined)[] = new Array(block.length);
   const deleted: number[] = [];
   const added: number[] = [];
   block.forEach((row, index) => (row.kind === "deletion" ? deleted : added).push(index));
-  if (deleted.length === 0 || added.length === 0 || deleted.length * added.length > maxPairs) return marks;
+  if (deleted.length === 0 || added.length === 0 || deleted.length * added.length > maxPairs) return { marks, pairs: [] };
   const known = new Map<string, number>();
   // A shortened row is not compared, because a part of it is missing.
   const line = (index: number) => block[index].cut ? undefined : split(block[index].text, known);
   const old = deleted.map(line);
   const next = added.map(line);
   const similarity = similarities(old, next, known.size);
-  for (const [i, j] of inOrder(deleted.length, added.length, (i, j) => similarity[i * added.length + j])) {
+  const pairs = inOrder(deleted.length, added.length, (i, j) => similarity[i * added.length + j]);
+  for (const [i, j] of pairs) {
     const [kept, other] = common(old[i]!.ids, next[j]!.ids);
     marks[deleted[i]] = ranges(old[i]!, kept);
     marks[added[j]] = ranges(next[j]!, other);
   }
-  return marks;
+  return { marks, pairs };
 }
 
 // Keeps the marks of one diff while its pages arrive. A block is compared once,
 // when it is complete, and only then does a page get another marks object.
 export function createMarker() {
   const pages = new WeakMap<Row[], PageMarks>();
-  // The first row of each compared block.
-  const compared = new WeakSet<Row>();
-  return ({ hunks, total, received }: JoinedText): (PageMarks | undefined)[][] => hunks.map((hunk, index) => {
+  // The pairs of each compared block, by its first row.
+  const compared = new WeakMap<Row, Pair[]>();
+  const mark = ({ hunks, total, received }: JoinedText): (PageMarks | undefined)[][] => hunks.map((hunk, index) => {
     let block: Row[] = [];
     // The page and position of each row of the block.
     let places: [Row[], number][] = [];
     const finish = () => {
       if (block.length > 0 && !compared.has(block[0])) {
-        compared.add(block[0]);
+        const { marks: found, pairs } = compareBlock(block);
+        compared.set(block[0], pairs);
         const changed = new Map<Row[], (Range[] | undefined)[]>();
-        markBlock(block).forEach((marks, i) => {
+        found.forEach((marks, i) => {
           if (!marks) return;
           const [rows, at] = places[i];
           let page = changed.get(rows);
@@ -236,4 +246,6 @@ export function createMarker() {
     if (index < hunks.length - 1 || received === total) finish();
     return hunk.pieces.map(rows => pages.get(rows));
   });
+  // Undefined until the block that begins with this row is complete.
+  return Object.assign(mark, { pairs: (first: Row) => compared.get(first) });
 }

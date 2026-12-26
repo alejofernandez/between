@@ -17,6 +17,7 @@ const workingDirectory = new URL("../../test-results/us-034/", import.meta.url);
 const shortenedDirectory = new URL("../../test-results/us-036/", import.meta.url);
 const marksDirectory = new URL("../../test-results/us-037/", import.meta.url);
 const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.url);
+const sidesDirectory = new URL("../../test-results/us-038/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -134,6 +135,14 @@ async function selectFile(frame, path, keyboard = false) {
   return await button.getAttribute("data-file-id");
 }
 
+// Side by side is the first view at this width. A scenario that checks the
+// unified view chooses it, once a text diff is shown.
+async function unified(frame) {
+  const button = frame.getByRole("button", { name: "Unified", exact: true });
+  await button.click();
+  check(await button.getAttribute("aria-pressed") === "true", "unified view chosen");
+}
+
 // The kinds of the shown rows, from top to bottom, one letter each.
 async function rowKinds(rows) {
   const boxes = await rows.evaluateAll(nodes => nodes.map(node =>
@@ -146,6 +155,7 @@ async function inspectDetails(frame, captureText, captureLink) {
   check(await frame.locator(".file-button").count() === 14, "changed files visible");
   check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first sorted file selected");
   selections.push(await selectFile(frame,"src/greeting.ts"));
+  await unified(frame);
   check(await frame.locator(".hunk").count() === 2, "multiple computed hunks visible");
   const blocks = (await rowKinds(frame.locator(".diff-row"))).split(" ").filter(Boolean);
   check(blocks.length === 2 && blocks.every(block => /^-+\++$/.test(block)), "deletions above their replacement");
@@ -211,9 +221,10 @@ async function closedFiles(page, launch, engine) {
   await shot("closed-lockfile");
   await load.press("Enter");
   await frame.locator(".hunk").waitFor();
+  check(await frame.locator("body").evaluate(() => document.activeElement?.id) === "file-content", "focus moves to the loaded diff");
+  await unified(frame);
   check((await frame.locator(".diff-row.addition").textContent()).includes("1.0.1"), "loaded lockfile diff");
   check(await rowKinds(frame.locator(".diff-row")) === "   -+   ", "deletion above its replacement");
-  check(await frame.locator("body").evaluate(() => document.activeElement?.id) === "file-content", "focus moves to the loaded diff");
   await shot("opened-lockfile");
 
   await frame.locator("#read").click();
@@ -254,6 +265,7 @@ async function longDiff(page, launch, engine) {
   const firstPage = async () => {
     await frame.locator("#load").click();
     await more.waitFor();
+    await unified(frame);
     check(await rows.count() === 2048 && await frame.locator(".hunk").count() === 1, "first page shown at once");
     check(await frame.locator("#rows-shown").textContent() === "Showing 2,048 of 2,060 rows", "missing rows stated");
     check(await header(0) === "@@ -4999,3 +4999,2048 @@", "header for the rows loaded so far");
@@ -286,6 +298,9 @@ async function longDiff(page, launch, engine) {
   await complete();
   check(await focused() === "file-content" && await position() === before, "focus and scroll kept after reading");
   await shot("long-complete");
+  await frame.getByRole("button", { name: "Side by side", exact: true }).click();
+  check(await fits(frame) && await frame.locator(".split .line-number").evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)),
+    "numbers of five digits fit side by side");
   check(details.join() === "false:0,false:0,true:0,true:2048", "one page for each request");
 
   // With the mouse, after the file was closed by reading again.
@@ -365,6 +380,7 @@ async function committedComparison({ page, frame, engine }) {
   const rows = frame.locator(".diff-row");
   const capturing = visual && engine === "chromium";
   await selectFile(frame, "edited.txt");
+  await unified(frame);
   check(await frame.locator(".diff-row.addition .line-text").textContent() === "<img src=x onerror=alert(1)>\\u{202e}", "hostile line shown as text");
   check(await frame.locator(".diff-row.deletion .line-text").textContent() === "two", "old line");
   if (capturing) await capture(page, "repository-text", repositoryDirectory);
@@ -408,6 +424,7 @@ async function stagedComparison({ frame, repository: { git, write, remove } }) {
   lose("Cargo.lock");
   await selectFile(frame, "Cargo.lock");
   await selectFile(frame, "edited.txt");
+  await unified(frame);
   await listed(frame, expected);
   check(await frame.locator(".diff-row.addition .line-text").textContent() === "staged", "captured content");
   await selectFile(frame, "Cargo.lock");
@@ -445,6 +462,7 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
 
   // Newly staged, changed and unstaged files, and a base branch that moved.
   await selectFile(frame, "edited.txt");
+  await unified(frame);
   write("a new.txt", "new\n");
   write("edited.txt", "staged later\n");
   write("long.txt", Array.from({ length: 3000 }, (_, index) => `changed ${index + 1}\n`).join(""));
@@ -553,6 +571,7 @@ async function workingComparison({ page, frame, engine, repository: { write, rem
   const first = [".gitignore|Added", "Cargo.lock|Modified · Lockfile", "edited.txt|Modified", "soon.hidden|Added", `${shownNewFile}|Added`];
   await listed(frame, first);
   await selectFile(frame, "<b>new</b>");
+  await unified(frame);
   check(await frame.locator("#selected-path").textContent() === shownNewFile, "hostile new file name shown as text");
   check(await added() === "<img src=x onerror=alert(1)>\\u{202e}", "hostile new line shown as text");
   await selectFile(frame, "edited.txt");
@@ -608,6 +627,7 @@ function prepareUnfinished({ git, write }) {
 
 async function unfinishedComparison({ page, frame }) {
   await listed(frame, ["unfinished.txt|Modified"]);
+  await unified(frame);
   const rows = frame.locator(".diff-row");
   await rows.nth(2047).waitFor();
   check(await rows.count() === 2048 && await frame.locator(".diff-row.deletion").count() === 2048, "a page of deletions");
@@ -634,6 +654,7 @@ function prepareShortened({ git, write }) {
 
 async function shortenedComparison({ page, frame, engine }) {
   await listed(frame, ["bundle.js|Modified"]);
+  await unified(frame);
   const rows = frame.locator(".diff-row");
   check(await rowKinds(rows) === "  -+ -+", "every row shown");
   const texts = await rows.locator(".line-text").allTextContents();
@@ -668,6 +689,336 @@ async function shortenedComparison({ page, frame, engine }) {
   }
   if (visual && engine === "chromium") await capture(page, "shortened-lines", shortenedDirectory);
 }
+
+// US-038: the side by side view. All code is invented.
+const spaced = word => `const words = "${"tea and more ".repeat(30)}${word}";`;
+const unbroken = word => `const key = "${"k".repeat(400)}${word}";`;
+// Only in the old or the new version, or in both with another text.
+const sideFile = [
+  "export function receipt(order) {",
+  "",
+  ["  const total = sum(order.items);", "  const total = withTax(sum(order.items), order.country);"],
+  [null, "  audit(order.id);"],
+  ["  return total;", "  return format(total);"],
+  "}",
+  "// a rewritten block",
+  ['  throw new Error("nothing left");', "  queue.push(basket, shelf);"],
+  ["  // gone for good", "  await flush(queue);"],
+  "// a short addition",
+  [null, "start();"],
+  [null, "serve();"],
+  [null, "stop();"],
+  "// a short removal",
+  ["unused();", null],
+  "// a long removal",
+  ["drop(1);", null],
+  ["drop(2);", null],
+  ["drop(3);", null],
+  ["drop(4);", null],
+  "// a long addition",
+  [null, "export function withTax(amount, country) {"],
+  [null, "  const rate = rates[country] ?? 0;"],
+  [null, "  return amount * (1 + rate);"],
+  [null, "}"],
+  "// long lines",
+  [spaced("before"), spaced("after")],
+  [unbroken("before"), unbroken("after")],
+  ["let basket = 1;" + " ".repeat(200), "let basket = 1;"],
+  "// hostile",
+  ["show('<b>old</b> \u202e');", `show('${hostile.line} \u0007');`],
+  "// end",
+];
+const versionOf = side => sideFile.map(entry => typeof entry === "string" ? entry : entry[side]).filter(line => line !== null);
+const escaped = text => text.replaceAll("\u202e", "\\u{202e}").replaceAll("\u0007", "\\u{7}");
+const smallFile = ["alpha();", "beta();", "gamma();", "delta();", "epsilon();"];
+// Other text than the deleted file, so that Git sees no rename.
+const newFile = ["one();", "two();", "three();", "four();", "five();"];
+
+function prepareSides({ git, write, remove }) {
+  const paged = word => Array.from({ length: 2400 }, (_, index) => `${pagedLine(index + 1, word)}${index % 40 === 0 ? ` // ${"long ".repeat(60)}` : ""}\n`).join("");
+  // 2,040 removed lines and a context line, so that the block of 12 added lines
+  // begins with 6 rows at the end of the first page.
+  const removed = Array.from({ length: 2040 }, (_, index) => `old ${index}\n`).join("");
+  const added = Array.from({ length: 12 }, (_, index) => `added ${index}\n`).join("");
+  write("receipt.js", versionOf(0).join("\n") + "\n");
+  write("removed.js", smallFile.join("\n") + "\n");
+  write("paged.txt", paged("old"));
+  write("grown.txt", `head\n${removed}sep\ntail\n`);
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "sides");
+  write("receipt.js", versionOf(1).join("\n") + "\n");
+  write("added.js", newFile.join("\n") + "\n");
+  remove("removed.js");
+  write("paged.txt", paged("new"));
+  write("grown.txt", `head\nsep\n${added}tail\n`);
+  git("add", "--all");
+}
+
+// What each visual row shows: two sides, one full line, or a label. The numbers
+// are checked apart.
+function visualRows(frame) {
+  return frame.locator(".split-row, .only-row").evaluateAll(nodes => nodes.map(node => {
+    if (node.classList.contains("only-row")) return node.textContent;
+    const cells = [...node.querySelectorAll(".line-text")];
+    if (node.classList.contains("full")) return [cells[0].textContent];
+    return cells.map(cell => cell.classList.contains("empty") ? null : cell.textContent);
+  }));
+}
+
+// The numbers and texts of one side, from top to bottom.
+function sideLines(rows, side) {
+  return rows.evaluateAll((nodes, side) => nodes.flatMap(node => {
+    const number = node.querySelector(`.${side}-number:not(.empty)`);
+    if (!number?.textContent) return [];
+    // The text follows the number and the change mark.
+    return [`${number.textContent} ${number.nextElementSibling.matches(".line-mark") ? number.nextElementSibling.nextElementSibling.textContent : node.querySelector(".line-text").textContent}`];
+  }), side);
+}
+
+// Every cell is as high as its row, and nothing is wider than its place.
+function fits(frame) {
+  return frame.locator(".file-detail").evaluate(detail => {
+    const wide = [detail, ...detail.querySelectorAll(".hunk-rows, .line-text:not(.empty)")].filter(node => node.scrollWidth > node.clientWidth);
+    const uneven = [...detail.querySelectorAll(".split-row")].filter(row => {
+      const { top, height } = row.getBoundingClientRect();
+      return [...row.children].some(cell => { const box = cell.getBoundingClientRect(); return Math.abs(box.top - top) > 0.5 || Math.abs(box.height - height) > 0.5; });
+    });
+    const halves = [...detail.querySelectorAll(".split-row:not(.full)")].filter(row => Math.abs(row.children[3].getBoundingClientRect().left - row.getBoundingClientRect().left - row.clientWidth / 2) > 1);
+    return wide.length === 0 && uneven.length === 0 && halves.length === 0 && document.documentElement.scrollWidth <= innerWidth;
+  });
+}
+
+// Drags from the start of one line to the end of another, and reads what is selected.
+async function dragged(page, frame, from, to) {
+  // Away from the edges, where a drag scrolls.
+  await from.evaluate(node => { node.scrollIntoView({ block: "start" }); node.closest(".file-detail").scrollTop -= 80; });
+  const first = await from.boundingBox();
+  const last = await to.boundingBox();
+  await page.mouse.move(first.x + 2.5, first.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(first.x + 40, first.y + 8, { steps: 4 });
+  await page.mouse.move(last.x + last.width - 4, last.y + last.height - 4, { steps: 12 });
+  await page.mouse.up();
+  return frame.locator("body").evaluate(() => getSelection().toString());
+}
+
+async function sideBySideComparison({ page, frame, engine }) {
+  const calls = [];
+  page.on("request", request => { if (request.method() === "POST") calls.push(request.url()); });
+  const capturing = visual && engine === "chromium";
+  const shot = name => capturing ? capture(page, name, sidesDirectory) : undefined;
+  await listed(frame, ["added.js|Added", "grown.txt|Modified", "paged.txt|Modified", "receipt.js|Modified", "removed.js|Deleted"]);
+  const rows = frame.locator(".split-row");
+  const sideButton = frame.getByRole("button", { name: "Side by side", exact: true });
+  const unifiedButton = frame.getByRole("button", { name: "Unified", exact: true });
+  const pressed = async () => `${await sideButton.getAttribute("aria-pressed")} ${await unifiedButton.getAttribute("aria-pressed")}`;
+  const focusedText = () => frame.locator("body").evaluate(() => document.activeElement?.textContent);
+
+  await selectFile(frame, "receipt.js");
+  check(await pressed() === "true false" && await frame.locator(".diff-row").count() === 0, "side by side first at this width");
+  const shownSpaces = "let basket = 1;" + " ".repeat(200);
+  const hostileOld = escaped("show('<b>old</b> \u202e');");
+  const hostileNew = escaped(`show('${hostile.line} \u0007');`);
+  const same = text => [text, text];
+  check(JSON.stringify(await visualRows(frame)) === JSON.stringify([
+    same("export function receipt(order) {"), same(""),
+    ["  const total = sum(order.items);", "  const total = withTax(sum(order.items), order.country);"],
+    [null, "  audit(order.id);"],
+    ["  return total;", "  return format(total);"],
+    same("}"), same("// a rewritten block"),
+    ['  throw new Error("nothing left");', "  queue.push(basket, shelf);"],
+    ["  // gone for good", "  await flush(queue);"],
+    same("// a short addition"),
+    [null, "start();"], [null, "serve();"], [null, "stop();"],
+    same("// a short removal"),
+    ["unused();", null],
+    same("// a long removal"),
+    "Only removed", ["drop(1);"], ["drop(2);"], ["drop(3);"], ["drop(4);"],
+    same("// a long addition"),
+    "Only added", ["export function withTax(amount, country) {"], ["  const rate = rates[country] ?? 0;"], ["  return amount * (1 + rate);"], ["}"],
+    same("// long lines"),
+    [spaced("before"), spaced("after")], [unbroken("before"), unbroken("after")], [shownSpaces, "let basket = 1;"],
+    same("// hostile"),
+    [hostileOld, hostileNew],
+    same("// end"),
+  ]), "the layout of every kind of block");
+  const numbered = lines => lines.map((line, index) => `${index + 1} ${escaped(line)}`).join("\n");
+  const everyRow = frame.locator(".split-row");
+  for (const [side, index] of [["old", 0], ["new", 1]]) {
+    check((await sideLines(everyRow, side)).join("\n") === numbered(versionOf(index)), `every ${side} line once, with its number`);
+  }
+  check(await frame.locator(".line-text *:not(span.mark):not(.line-ending):not(br)").count() === 0, "only mark elements in lines");
+  check((await frame.locator(".line-text .mark").allTextContents()).includes(" ".repeat(200)), "white space at the end marked");
+  const spaceMark = frame.locator(".mark").filter({ hasText: /^ {200}$/ });
+  check(await spaceMark.evaluate(node => node.getClientRects().length > 1 && node.getBoundingClientRect().width > 100), "the mark of the spaces is visible on several lines");
+  check(await frame.getByRole("columnheader").allTextContents().then(names => names.join()) === "Old line number,Old change,Old code,New line number,New change,New code", "columns have names");
+  check(await frame.getByRole("cell", { name: "added", exact: true }).count() === await frame.locator(".line-mark.addition").count() &&
+    await frame.getByRole("cell", { name: "removed", exact: true }).count() === await frame.locator(".line-mark.deletion").count() &&
+    await frame.locator(".line-mark.addition").count() === 16, "changed lines are announced");
+  check(await contrast(frame.locator(".split .mark")) >= 4.5, "contrast of text on a mark");
+  check(await fits(frame), "rows of one height, halves, and no sideways scrolling at 1280");
+  await shot("side-by-side");
+  if (capturing) {
+    await frame.locator(".only-row").last().evaluate(node => node.scrollIntoView({ block: "center" }));
+    await shot("side-by-side-added-function");
+    await frame.locator(".line-text", { hasText: "const words" }).first().evaluate(node => node.scrollIntoView({ block: "center" }));
+    await shot("side-by-side-long-lines");
+  }
+  await page.setViewportSize({ width: 1100, height: 720 });
+  check(await pressed() === "true false" && await fits(frame), "no sideways scrolling at 1100");
+  if (capturing) {
+    await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+    await shot("side-by-side-1100");
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // One side only, with the copied lines of that side in order.
+  const cell = (side, text) => frame.locator(`code.line-text[data-side=${side}]`).filter({ hasText: text }).first();
+  const range = (version, from, to) => version.slice(version.indexOf(from), version.indexOf(to) + 1).join("\n");
+  const selected = await dragged(page, frame, cell("old", "export function receipt"), cell("old", "// a rewritten block"));
+  check(selected === range(versionOf(0), "export function receipt(order) {", "// a rewritten block"), "the old side alone, with its empty line");
+  await shot("selected-old-side");
+  const other = await dragged(page, frame, cell("new", "export function receipt"), cell("new", "// a rewritten block"));
+  check(other === range(versionOf(1), "export function receipt(order) {", "// a rewritten block"), "the new side alone");
+  // Across full lines and a label.
+  const full = await dragged(page, frame, cell("new", "// a long addition"), cell("new", "// long lines"));
+  check(full === range(versionOf(1), "// a long addition", "// long lines"), "full width lines of the new side");
+  // From a full line of the old side: added lines are not part of it.
+  const removed = await dragged(page, frame, cell("old", "drop(1);"), cell("old", "// a long addition"));
+  check(removed === range(versionOf(0), "drop(1);", "// a long addition"), "full width lines of the old side");
+  await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
+
+  // Added and deleted files use the full width without a label.
+  for (const [file, kind, lines] of [["added.js", "addition", newFile], ["removed.js", "deletion", smallFile]]) {
+    await selectFile(frame, file);
+    check(await pressed() === "true false", "the choice applies to every file");
+    check(JSON.stringify(await visualRows(frame)) === JSON.stringify(lines.map(line => [line])), "every line in the full width, without label");
+    check(await frame.locator(`.split-row.full .line-mark.${kind}`).count() === lines.length, "lines of one side");
+    check(await fits(frame), "full lines fit");
+    if (file === "added.js") await shot("added-file");
+  }
+
+  // A block of one kind across two pages fills its side until it is complete.
+  await selectFile(frame, "grown.txt");
+  const before = await visualRows(frame);
+  check(before.slice(-6).every((row, index) => row.length === 2 && row[0] === null && row[1] === `added ${index}`), "an incomplete block on its side");
+  const firstAdded = frame.locator(".split-row").filter({ hasText: "added 0" }).first();
+  await frame.locator("#more").scrollIntoViewIfNeeded();
+  const lineBefore = await frame.locator(".split-row").filter({ hasText: "sep" }).evaluate(node => node.getBoundingClientRect().top);
+  const firstTop = await firstAdded.evaluate(node => node.getBoundingClientRect().top);
+  await frame.locator("#more").click();
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  await frame.locator(".split-row").filter({ hasText: "added 11" }).waitFor();
+  check(await frame.locator(".split-row.full").count() === 2040 + 12 && (await frame.locator(".only-row").allTextContents()).join() === "Only removed,Only added", "full width once complete");
+  check(await frame.locator(".split-row").filter({ hasText: "sep" }).evaluate(node => node.getBoundingClientRect().top) === lineBefore, "nothing above the block moves");
+  const label = await frame.locator(".only-row").last().evaluate(node => node.getBoundingClientRect().height);
+  check(await firstAdded.evaluate(node => node.getBoundingClientRect().top) === firstTop + label, "the first line moves down only by its label");
+
+  // A block with both kinds across two pages.
+  await selectFile(frame, "paged.txt");
+  const last = rows.filter({ hasText: pagedLine(1537, "old") });
+  check(JSON.stringify((await visualRows(frame)).at(-1)) === JSON.stringify([pagedLine(1537, "old"), null]), "a deletion ends the first page");
+  check(await last.locator(".mark").count() === 0, "no marks while the block can continue");
+  await last.evaluate(node => node.scrollIntoView({ block: "center" }));
+  const top = await last.evaluate(node => node.getBoundingClientRect().top);
+  await frame.locator("#more").click();
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  await rows.filter({ hasText: pagedLine(1537, "new") }).waitFor();
+  check((await last.locator(".mark").allTextContents()).join() === "old,new", "paired and marked once complete");
+  check(await last.evaluate(node => node.getBoundingClientRect().top) === top, "the first row of the block stays");
+  await shot("across-pages");
+
+  // The choice of view, with the keyboard: the focus stays, the first visible
+  // line stays visible, the page header does not move, and nothing is sent.
+  const scroller = frame.locator(".file-detail");
+  // The first line below the upper edge of the file detail, by its numbers.
+  const firstLine = () => scroller.evaluate(node => {
+    const edge = node.getBoundingClientRect().top;
+    const line = [...node.querySelectorAll(".diff-row, .split-row")].find(row => row.getBoundingClientRect().bottom > edge + 1);
+    return ["old", "new"].map(side => line.querySelector(`.${side}-number`)?.textContent ?? "");
+  });
+  const visible = ([old, next]) => scroller.evaluate((node, [old, next]) => {
+    const box = node.getBoundingClientRect();
+    return [...node.querySelectorAll(".diff-row, .split-row")].some(row => {
+      const found = [["old", old], ["new", next]].some(([side, number]) => number && row.querySelector(`.${side}-number`)?.textContent === number);
+      const { top, bottom } = row.getBoundingClientRect();
+      return found && top >= box.top - 1 && bottom <= box.bottom + 1;
+    });
+  }, [old, next]);
+  const toolbar = () => frame.locator(".viewer-toolbar").evaluate(node => node.getBoundingClientRect().top);
+  const header = await toolbar();
+  const sent = calls.length;
+  // Context lines, both lines of a pair, and lines far down a long file.
+  for (const [number, key] of [[2, "Enter"], [44, "Space"], [1001, "Enter"], [1537, "Enter"], [2300, "Space"]]) {
+    for (const [button, state, selector] of [[unifiedButton, "false true", ".diff-row"], [sideButton, "true false", ".split-row"]]) {
+      const shown = state === "false true" ? ".split-row" : ".diff-row";
+      await scroller.evaluate((node, [shown, number]) => {
+        const row = [...node.querySelectorAll(shown)].find(row => row.querySelector(".new-number")?.textContent === String(number) || row.querySelector(".old-number")?.textContent === String(number));
+        node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top + 4;
+      }, [shown, number]);
+      const line = await firstLine();
+      await button.evaluate(node => node.focus({ preventScroll: true }));
+      await page.keyboard.press(key);
+      check(await pressed() === state && await frame.locator(selector).count() > 0, "view changed with the keyboard");
+      check(await focusedText() === await button.textContent(), "focus stays on the button");
+      check(await visible(line), "the first visible line stays visible");
+      check(await toolbar() === header, "the page header does not move");
+    }
+  }
+  check(await page.evaluate(() => scrollY) === 0 && await frame.locator("body").evaluate(() => document.scrollingElement.scrollTop) === 0, "only the file detail scrolls");
+  // With the pointer, with the buttons partly above the edge.
+  await scroller.evaluate(node => { node.scrollTop = 0; node.scrollTop = node.querySelector(".view-switch").getBoundingClientRect().top - node.getBoundingClientRect().top + 8; });
+  const near = await firstLine();
+  await unifiedButton.click();
+  check(await pressed() === "false true" && await visible(near) && await focusedText() === "Unified", "view changed with the pointer");
+  await shot("unified");
+  await sideButton.click();
+  check(await pressed() === "true false" && await visible(near) && await focusedText() === "Side by side", "view changed back with the pointer");
+  check(calls.length === sent, "changing the view sends no request");
+
+  // The choice survives a refresh.
+  await unifiedButton.click();
+  await frame.locator("#refresh").click();
+  await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+  await frame.locator(".diff-row").first().waitFor();
+  check(await pressed() === "false true", "the choice survives a refresh");
+  await selectFile(frame, "receipt.js");
+  await shot("unified-edits");
+}
+
+// US-036 in the side by side view.
+async function shortenedSides({ frame }) {
+  await listed(frame, ["bundle.js|Modified"]);
+  const label = (missing, total) => `Shortened: ${missing} of ${total} bytes not shown`;
+  const changed = [label("4,488", "5,000"), label("33,491", "34,003"), label("33,519", "34,031")];
+  const context = `${changed[0]}${"c".repeat(512)}…`;
+  check(JSON.stringify(await visualRows(frame)) === JSON.stringify([
+    ["first", "first"], [context, context],
+    [`${changed[1]}…${"a".repeat(32)}old${"b".repeat(477)}…`, `${changed[2]}…${"a".repeat(32)}<img src=x onerror=alert(1)>\\u{202e}${"b".repeat(449)}…`],
+    ["between", "between"], ["last", imitation],
+  ]), "shortened lines as in the unified view");
+  check(await frame.locator(".line-cut").count() === 4 && await frame.locator(".line-gap").count() === 6, "labels and ellipses on both sides");
+  check(await frame.locator(".split-row").nth(2).locator(".mark").count() === 0, "a shortened line is not marked");
+  check(await fits(frame), "shortened lines fit");
+}
+
+// The first view depends on the width when the viewer loads, not later.
+const firstView = width => async (page, launch) => {
+  await page.setViewportSize({ width, height: 720 });
+  const frame = await ready(page, launch);
+  const side = width >= 1100;
+  check(await frame.locator(".view-switch").count() === 0, "no buttons for a binary file");
+  await selectFile(frame, "src/greeting.ts");
+  const chosen = () => frame.locator(".view-switch button[aria-pressed=true]").textContent();
+  check(await chosen() === (side ? "Side by side" : "Unified"), "first view");
+  await page.setViewportSize({ width: side ? 800 : 1280, height: 720 });
+  await selectFile(frame, "src/legacy.ts");
+  check(await chosen() === (side ? "Side by side" : "Unified"), "a later size change keeps the view");
+  for (const file of ["assets/icon.bin", "current", "src/empty.ts", "package-lock.json", "scripts/check.sh"]) {
+    await selectFile(frame, file);
+    check(await frame.locator(".view-switch").count() === 0, "buttons only above a text diff");
+  }
+};
 
 // Generated RPC responses for lists the synthetic demo does not contain. The
 // actual host and viewer validate them; the backend paging has its own HTTP test.
@@ -731,7 +1082,7 @@ function contrast(marks) {
       .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
     const style = getComputedStyle(node);
     // A transparent background would make this measure the wrong color.
-    if (!/^rgb\(/.test(style.backgroundColor) || style.backgroundColor === getComputedStyle(node.closest(".diff-row")).backgroundColor) return 0;
+    if (!/^rgb\(/.test(style.backgroundColor) || style.backgroundColor === getComputedStyle(node.closest(".diff-row, code.line-text.addition, code.line-text.deletion")).backgroundColor) return 0;
     const [low, high] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => a - b);
     return (high + 0.05) / (low + 0.05);
   })));
@@ -740,6 +1091,7 @@ function contrast(marks) {
 async function marksComparison({ page, frame, engine }) {
   await listed(frame, ["notes.js|Modified", "paged.txt|Modified"]);
   await selectFile(frame, "notes.js");
+  await unified(frame);
   const rows = frame.locator(".diff-row");
   const shown = () => rows.evaluateAll(nodes => nodes.filter(node => !node.classList.contains("context")).map(node => [
     node.classList.contains("deletion") ? "-" : "+",
@@ -1008,7 +1360,8 @@ async function main() {
       await demo.stop();
       demo = undefined;
 
-      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList], ["closed files", closedFiles], ["long diff in pages", longDiff]]) {
+      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList], ["closed files", closedFiles], ["long diff in pages", longDiff],
+        ["first view at 1099 pixels", firstView(1099)], ["first view at 1100 pixels", firstView(1100)]]) {
         stage = title;
         demo = await startDemo();
         await context(browser, page => scenario(page, demo.launch, name));
@@ -1026,6 +1379,8 @@ async function main() {
         ["missing final newline across pages", ["HEAD", "INDEX"], "HEAD → staged changes", unfinishedComparison, prepareUnfinished],
         ["shortened lines of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedComparison, prepareShortened],
         ["marks inside edited lines", ["HEAD", "INDEX"], "HEAD → staged changes", marksComparison, prepareMarks],
+        ["side by side view", ["HEAD", "INDEX"], "HEAD → staged changes", sideBySideComparison, prepareSides],
+        ["shortened lines side by side", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedSides, prepareShortened],
       ]) {
         stage = title;
         await repositoryComparison(browser, name, args, text, scenario, prepare);
