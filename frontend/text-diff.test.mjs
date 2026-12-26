@@ -5,7 +5,7 @@ import test from "node:test";
 import { build } from "esbuild";
 
 const built = await build({ stdin: { contents: 'export * from "./src/text-diff.tsx"; export * from "./src/contract.ts"; export * from "./src/context.ts"; export { h, render, options } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
-const { TextDiff, joinPage, displayText, addLines, failLines, h, render, options } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const { TextDiff, ViewSwitch, joinPage, displayText, addLines, failLines, h, render, options } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 
 class Node {
   constructor(type, name, data) { this.nodeType = type; this.localName = name; this.data = data; this.childNodes = []; this.parentNode = null; this.attributes = []; this.namespaceURI = "http://www.w3.org/1999/xhtml"; }
@@ -50,6 +50,13 @@ let number = 0;
 const row = (kind, text, cut = null) => { number++; return { kind, old: kind === "addition" ? null : number, new: kind === "deletion" ? null : number, text, ending: "lf", cut }; };
 const page = (after, total, rows, continues = false) => ({ kind: "text", total, after, outline: null, rest: 0, hunks: [{ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }] });
 const show = (detail, root) => render(h(TextDiff, { detail, loading: false, more() {}, split: false, choose() {} }), root);
+// US-042: line text as it is shown. A tab and a backslash stay, and each other
+// hidden character is written as `\u{…}`.
+const shownText = text => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char === "\t" ? char : `\\u{${char.codePointAt(0).toString(16)}}`);
+const nodesOf = node => [node, ...node.childNodes.flatMap(nodesOf)];
+// The names of the elements in the line cells, by their class.
+const elementsIn = root => root.all("line-text").flatMap(cell => nodesOf(cell).slice(1).filter(node => node.nodeType === 1).map(node => node.class ?? node.getAttribute("class") ?? node.localName));
+const rawHidden = root => nodesOf(root).some(node => node.nodeType === 3 && /[^\t\P{Cc}]|[\p{Cf}\p{Zl}\p{Zp}]/u.test(node.data));
 const texts = root => root.all("line-text").map(cell => cell.textContent);
 const marks = root => root.all("mark").map(span => { assert.equal(span.localName, "span"); return span.textContent; });
 
@@ -59,11 +66,11 @@ test("hostile characters and markup are shown as before, inside and outside mark
   for (const value of hostile) rows.push(row("deletion", `keep <b>bold</b> ${value} old${value} tail`), row("addition", `keep <b>bold</b> ${value}${value} new tail ${value}`), row("context", value));
   const root = new Node(1, "main");
   show(joinPage(undefined, page(0, rows.length, rows)), root);
-  assert.deepEqual(texts(root), rows.map(entry => displayText(entry.text)));
+  assert.deepEqual(texts(root), rows.map(entry => shownText(entry.text)));
   const shown = marks(root);
   assert.ok(shown.some(text => text.includes("\\u{202e}")), "a mark with a bidi control");
-  assert.ok(shown.some(text => text.includes("\\\\")), "a mark with a backslash");
-  assert.ok(shown.every(text => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)), "no raw control inside a mark");
+  assert.ok(shown.some(text => text.includes("\\")), "a mark with a backslash");
+  assert.ok(!rawHidden(root), "no raw control anywhere");
   assert.equal(root.all("diff-row").flatMap(element => element.all("line-text")).flatMap(cell => cell.childNodes).filter(node => node.localName === "img" || node.localName === "b").length, 0);
 });
 
@@ -120,11 +127,11 @@ test("side by side shows the same text, marks and labels, and hostile text as te
   const root = new Node(1, "main");
   split(joinPage(undefined, page(0, rows.length, rows)), root);
   const expected = [];
-  for (let i = 0; i < rows.length; i += 3) expected.push(`${displayText(rows[i].text)} | ${displayText(rows[i + 1].text)}`, `${displayText(rows[i + 2].text)} | ${displayText(rows[i + 2].text)}`);
+  for (let i = 0; i < rows.length; i += 3) expected.push(`${shownText(rows[i].text)} | ${shownText(rows[i + 1].text)}`, `${shownText(rows[i + 2].text)} | ${shownText(rows[i + 2].text)}`);
   assert.deepEqual(sideRows(root), expected);
   const shown = marks(root);
-  assert.ok(shown.some(text => text.includes("\\u{202e}")) && shown.some(text => text.includes("\\\\")), "marks with escaped text");
-  assert.ok(shown.every(text => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)), "no raw control inside a mark");
+  assert.ok(shown.some(text => text.includes("\\u{202e}")) && shown.some(text => text.includes("\\")), "marks with escaped text");
+  assert.ok(!rawHidden(root), "no raw control anywhere");
 
   const unified = new Node(1, "main");
   const shortened = [{ ...row("deletion", "one two", { before: 3, after: 4 }), ending: "crlf" }, { ...row("addition", "one six"), ending: "none" }];
@@ -174,15 +181,91 @@ test("side by side: loading a page renders only the block that was incomplete ag
 
 test("the view switch marks the active view", () => {
   const root = new Node(1, "main");
-  const detail = joinPage(undefined, page(0, 1, [row("context", "s")]));
   for (const [chosen, pressed] of [[true, ["true", "false"]], [false, ["false", "true"]]]) {
-    render(h(TextDiff, { detail, loading: false, more() {}, split: chosen, choose() {} }), root);
+    render(h(ViewSwitch, { split: chosen, choose() {} }), root);
     const [group] = root.all("view-switch");
+    assert.equal(attribute(group, "role"), "group");
+    assert.equal(attribute(group, "aria-label"), "Diff view");
     assert.deepEqual(group.childNodes.map(button => button.textContent), ["Side by side", "Unified"]);
     assert.deepEqual(group.childNodes.map(button => String(attribute(button, "aria-pressed"))), pressed);
   }
-  render(h(TextDiff, { detail: joinPage(undefined, { kind: "text", total: 0, after: 0, outline: null, rest: 0, hunks: [] }), loading: false, more() {}, split: true, choose() {} }), root);
+  // It is in the bar of the file, not in the diff.
+  show(joinPage(undefined, page(0, 1, [row("context", "s")])), root);
   assert.equal(root.all("view-switch").length, 0);
+});
+
+// US-042: code is shown as it is written.
+test("a backslash and a tab stay, and a hidden character has its own element", () => {
+  const typed = 'say("\\u{202e} C:\\dir \\t")';
+  const rows = [row("context", typed), row("context", "\tif (a) {\t\t}"), row("context", `say("\u202e")`)];
+  for (const view of [show, split]) {
+    const root = new Node(1, "main");
+    view(joinPage(undefined, page(0, rows.length, rows)), root);
+    const cells = root.all("line-text").filter((_, index) => view === show || index % 2 === 0);
+    assert.deepEqual(cells.map(cell => cell.textContent), [typed, "\tif (a) {\t\t}", 'say("\\u{202e}")']);
+    assert.equal(nodesOf(cells[0]).filter(node => node.nodeType === 1).length, 1, "typed text is ordinary");
+    const tabs = cells[1].all("tab");
+    assert.deepEqual(tabs.map(tab => [tab.localName, tab.textContent]), Array(3).fill(["span", "\t"]));
+    const [hidden] = cells[2].all("hidden-char");
+    assert.deepEqual([hidden.localName, hidden.textContent, attribute(hidden, "title")], ["span", "\\u{202e}", "Hidden character U+202E"]);
+    assert.equal(root.all("hidden-char").length, view === show ? 1 : 2);
+  }
+});
+
+test("every kind of hidden character is written out, and never reaches the page", () => {
+  const hidden = ["\u0000", "\u0007", "\r", "\n", "\u001b", "\u007f", "\u0085", "\u00ad", "\u200d", "\u202e", "\u2066", "\ufeff", "\u{e0001}", "\u2028", "\u2029"];
+  const rows = hidden.flatMap(char => [row("context", `a${char}b<img src=x onerror=alert(1)>`)]);
+  for (const view of [show, split]) {
+    const root = new Node(1, "main");
+    view(joinPage(undefined, page(0, rows.length, rows)), root);
+    assert.deepEqual(root.all("hidden-char").slice(0, view === show ? Infinity : 0).map(node => [node.textContent, attribute(node, "title")]),
+      (view === show ? hidden : []).map(char => [`\\u{${char.codePointAt(0).toString(16)}}`, `Hidden character U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`]));
+    assert.deepEqual(texts(root).filter((_, index) => view === show || index % 2 === 0), rows.map(entry => shownText(entry.text)));
+    assert.ok(!rawHidden(root));
+    assert.equal(nodesOf(root).filter(node => node.localName === "img").length, 0);
+  }
+});
+
+test("only tabs and hidden characters get an element in a long line", () => {
+  const root = new Node(1, "main");
+  const long = "a\\ \"b\" 🚀 ".repeat(2000);
+  show(joinPage(undefined, page(0, 1, [row("context", long)])), root);
+  assert.deepEqual(elementsIn(root), []);
+  assert.deepEqual(texts(root), [long]);
+  show(joinPage(undefined, page(0, 1, [row("context", `${long}\t${long}\u202e`)])), root);
+  assert.deepEqual(elementsIn(root), ["tab", "hidden-char"]);
+});
+
+test("marks that begin or end at a tab or a hidden character keep the elements", () => {
+  const rows = [
+    row("deletion", "one\u202e two\tthree \ud83d\ude80 end"), row("addition", "one two    three\t\t \ud83c\udf89 end\u2066"),
+  ];
+  for (const view of [show, split]) {
+    const root = new Node(1, "main");
+    view(joinPage(undefined, page(0, rows.length, rows)), root);
+    assert.deepEqual(texts(root), rows.map(entry => shownText(entry.text)));
+    const shown = marks(root);
+    assert.ok(shown.includes("\\u{202e}") && shown.some(text => text.includes("\t")) && shown.includes("\\u{2066}"), JSON.stringify(shown));
+    assert.ok(root.all("mark").some(mark => mark.all("hidden-char").length === 1) && root.all("mark").some(mark => mark.all("tab").length > 0));
+    assert.ok(!rawHidden(root));
+    assert.ok(nodesOf(root).every(node => node.nodeType !== 3 || String(node.data).isWellFormed()), "no surrogate pair is cut");
+  }
+});
+
+test("a shortened line keeps its parts, and an empty line a break, with every ending", () => {
+  const cut = row("context", "\ta\\b\u202e", { before: 3, after: 4 });
+  const empty = ["lf", "crlf", "none"].map(ending => ({ ...row("context", ""), ending }));
+  for (const view of [show, split]) {
+    const root = new Node(1, "main");
+    view(joinPage(undefined, page(0, 4, [cut, ...empty])), root);
+    const cells = root.all("line-text").filter((_, index) => view === show || index % 2 === 0);
+    assert.equal(cells[0].textContent, "Shortened: 7 of 14 bytes not shown…\ta\\b\\u{202e}…");
+    assert.equal(cells[0].all("tab").length + cells[0].all("hidden-char").length, 2);
+    // The break is last, so that a label before it stays on the line.
+    assert.deepEqual(cells.slice(1).map(cell => cell.childNodes.at(-1).localName), ["br", "br", "br"]);
+    assert.deepEqual(cells.slice(1).map(cell => cell.textContent), ["", " CRLF", " No newline"]);
+    assert.equal(nodesOf(cells[0]).filter(node => node.localName === "br").length, 0);
+  }
 });
 
 // US-041: a change at line 41 and one at line 81 of 700 lines.
@@ -259,8 +342,8 @@ test("hostile text of shown lines is text", () => {
   const root = new Node(1, "main");
   const text = "<img src=x> \u202e \u0007 \\";
   showContext(gapped(), addLines(undefined, 1, "end", [line(40, { text })]), root);
-  assert.equal(texts(root)[0], displayText(text));
-  assert.equal(root.all("line-text")[0].childNodes.every(node => node.nodeType === 3), true);
+  assert.equal(texts(root)[0], shownText(text));
+  assert.deepEqual(elementsIn(root).slice(0, 2), ["hidden-char", "hidden-char"]);
 });
 
 test("a function name moves up to the first shown line of the function, once", () => {

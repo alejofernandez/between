@@ -1,7 +1,7 @@
 // The rows of a text diff, unified or side by side.
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import { byteLength, displayText, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText } from "./contract";
+import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText } from "./contract";
 import { choicesOf, findGaps, type Choice, type Gap, type ShownContext } from "./context";
 import { createMarker, type PageMarks, type Range } from "./marks";
 import { countWords, labelKey, placeLabels, type Labels } from "./outline";
@@ -16,19 +16,32 @@ function CutLabel({ cut, text }: { cut: Cut; text: string }) {
   return <span class="line-cut">Shortened: {count(missing)} of {count(missing + byteLength(text))} bytes not shown</span>;
 }
 
+// Text as it is written. A tab stays a tab. A hidden character is written out in
+// an element with its own look, so that the same characters typed in the code are
+// not taken for it, and the character itself never reaches the page.
+function codeText(text: string) {
+  return linePieces(text).map((piece, index) => {
+    if (index % 2 === 0) return piece || null;
+    if (piece === "\t") return <span class="tab">{piece}</span>;
+    const code = piece.codePointAt(0)!.toString(16);
+    return <span class="hidden-char" title={`Hidden character U+${code.toUpperCase().padStart(4, "0")}`}>{`\\u{${code}}`}</span>;
+  });
+}
+
 // The line in pieces, each shown as text. The marked pieces get an element.
 function MarkedText({ text, marks = [] }: { text: string; marks?: Range[] }) {
   let at = 0;
   return <>{marks.map(([start, end]) => {
     const before = text.slice(at, start);
     at = end;
-    return <>{displayText(before)}<span class="mark">{displayText(text.slice(start, end))}</span></>;
-  })}{displayText(text.slice(at))}</>;
+    return <>{codeText(before)}<span class="mark">{codeText(text.slice(start, end))}</span></>;
+  })}{codeText(text.slice(at))}</>;
 }
 
 // The text of a row, with what says that a part of it or of its ending differs.
+// An empty line has a break, after any label, so that copied text keeps it.
 function LineText({ row, marks }: Cell) {
-  return <>{row.cut && <CutLabel cut={row.cut} text={row.text} />}{row.cut && row.cut.before > 0 && <span class="line-gap">…</span>}<MarkedText text={row.text} marks={marks} />{row.cut && row.cut.after > 0 && <span class="line-gap">…</span>}{row.ending !== "lf" && <span class="line-ending">{row.ending === "crlf" ? " CRLF" : " No newline"}</span>}</>;
+  return <>{row.cut && <CutLabel cut={row.cut} text={row.text} />}{row.cut && row.cut.before > 0 && <span class="line-gap">…</span>}<MarkedText text={row.text} marks={marks} />{row.cut && row.cut.after > 0 && <span class="line-gap">…</span>}{row.ending !== "lf" && <span class="line-ending">{row.ending === "crlf" ? " CRLF" : " No newline"}</span>}{!row.text && !row.cut && <br />}</>;
 }
 
 const rowKey = (row: Row) => `${row.old ?? "-"}:${row.new ?? "-"}`;
@@ -65,7 +78,6 @@ const changes = { context: undefined, addition: "added", deletion: "removed" } a
 const columns = ["Old line number", "Old change", "Old code", "New line number", "New change", "New code"];
 
 // The three cells of one side. A side without a row here is shown as empty.
-// An empty line has a break, so that copied text keeps it.
 function SideCells({ side, cell }: { side: Side; cell?: Cell }) {
   const row = cell?.row;
   const kind = row ? row.kind : "empty";
@@ -73,7 +85,7 @@ function SideCells({ side, cell }: { side: Side; cell?: Cell }) {
   return <>
     <span role="cell" aria-colindex={column} data-side={side} class={`line-number ${side}-number ${kind}`}>{row?.[side] ?? ""}</span>
     <span role="cell" aria-colindex={column + 1} data-side={side} class={`line-mark ${kind}`} aria-label={row && changes[row.kind]}>{row && rowMarks[row.kind]}</span>
-    <code role="cell" aria-colindex={column + 2} data-side={side} class={`line-text ${kind}`}>{cell && <LineText {...cell} />}{row && !row.text && !row.cut && row.ending === "lf" && <br />}</code>
+    <code role="cell" aria-colindex={column + 2} data-side={side} class={`line-text ${kind}`}>{cell && <LineText {...cell} />}</code>
   </>;
 }
 
@@ -186,6 +198,9 @@ const shownRows = ".diff-row, .split-row";
 
 const lineNumbers = (row: Element) => sides.map(side => row.querySelector(`.${side}-number`)?.textContent);
 
+// The top of what can be seen of the file detail. The bar covers the part above.
+const visibleTop = (scroller: Element) => scroller.querySelector(".detail-bar")!.getBoundingClientRect().bottom;
+
 // Makes a change and keeps the first visible line where it is. Only the file
 // detail is scrolled. A row of hidden lines counts as a line: lines shown below
 // it are in the visible part, and lines shown above it are not. With `whole`, a
@@ -193,7 +208,7 @@ const lineNumbers = (row: Element) => sides.map(side => row.querySelector(`.${si
 // different heights.
 export function keepLine(scroller: Element, change: () => void, whole = false) {
   if (scroller.scrollTop === 0) return change();
-  const top = scroller.getBoundingClientRect().top;
+  const top = visibleTop(scroller);
   const line = [...scroller.querySelectorAll(`${shownRows}, .gap-row`)].find(row => row.getBoundingClientRect().bottom > top + 1);
   if (!line) return change();
   const offset = Math.max(whole ? 0 : -Infinity, line.getBoundingClientRect().top - top);
@@ -207,7 +222,7 @@ export function keepLine(scroller: Element, change: () => void, whole = false) {
   if (same) scroller.scrollTop += same.getBoundingClientRect().top - top - offset;
 }
 
-function ViewSwitch({ split, choose }: { split: boolean; choose: (split: boolean) => void }) {
+export function ViewSwitch({ split, choose }: { split: boolean; choose: (split: boolean) => void }) {
   const button = (value: boolean, label: string) => <button type="button" aria-pressed={split === value} onClick={event => {
     const pressed = event.currentTarget;
     // Some browsers do not focus a button that is clicked.
@@ -225,7 +240,7 @@ function showFunction(button: Element, index: number) {
   if (!label) return;
   label.parentElement!.scrollLeft = 0;
   label.focus({ preventScroll: true });
-  scroller.scrollTop += label.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  scroller.scrollTop += label.getBoundingClientRect().top - visibleTop(scroller);
 }
 
 function FunctionList({ outline: { functions, other }, labels }: { outline: Outline; labels: Labels }) {
@@ -275,11 +290,11 @@ function useGapFocus(gaps: (Gap | undefined)[], show: Showing["show"]) {
 }
 
 // `whole` is for an added or deleted file.
-type Props = { detail: JoinedText; context?: ShownContext; loading: boolean; more: () => void; split: boolean; whole: boolean; choose: (split: boolean) => void } & Omit<Showing, "loading">;
+type Props = { detail: JoinedText; context?: ShownContext; loading: boolean; more: () => void; split: boolean; whole: boolean } & Omit<Showing, "loading">;
 
 // The shown unchanged lines are only joined here. Everything that belongs to the
 // diff, such as its marks and counts, comes from the diff alone.
-export function TextDiff({ detail, context, loading, more, split, whole, choose, allowed, wait, show }: Props) {
+export function TextDiff({ detail, context, loading, more, split, whole, allowed, wait, show }: Props) {
   const marker = useMemo(createMarker, []);
   const layout = useMemo(createSplitLayout, []);
   const marks = useMemo(() => marker(detail), [detail]);
@@ -294,7 +309,6 @@ export function TextDiff({ detail, context, loading, more, split, whole, choose,
   const shared = { detail, gaps, labels, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, show: ask } };
   return <>
     {detail.outline && <FunctionList outline={detail.outline} labels={labels} />}
-    <ViewSwitch split={split} choose={choose} />
     <div ref={content}>{units ? <SplitRows units={units} {...shared} /> : <UnifiedRows marks={marks} {...shared} />}</div>
     {detail.received < detail.total && <div class="more-rows">
       <p id="rows-shown">Showing {count(detail.received)} of {count(detail.total)} rows</p>

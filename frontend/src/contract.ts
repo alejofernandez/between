@@ -506,6 +506,14 @@ export function displayBytes(hex: string): string {
   return result;
 }
 
+// Line text in pieces: ordinary text at the even positions, and at each odd
+// position one character that needs an element of its own. That is a tab, or a
+// character that is written out because it must not reach the page.
+export function linePieces(text: string): string[] {
+  return text.split(/([\p{Cc}\p{Cf}\p{Zl}\p{Zp}])/u);
+}
+
+// For names, paths and the title, which are single values without elements.
 // Preserve Unicode text while making controls, formatting marks (including
 // bidi overrides), tabs and literal backslashes visible.
 export function displayText(text: string): string {

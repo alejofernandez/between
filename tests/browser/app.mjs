@@ -20,6 +20,7 @@ const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.ur
 const outlineDirectory = new URL("../../test-results/us-039/", import.meta.url);
 const contextDirectory = new URL("../../test-results/us-041/", import.meta.url);
 const sidesDirectory = new URL("../../test-results/us-038/", import.meta.url);
+const codeDirectory = new URL("../../test-results/us-042/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -690,6 +691,10 @@ async function shortenedComparison({ page, frame, engine }) {
     check(shown, "first difference visible without scrolling sideways");
   }
   if (visual && engine === "chromium") await capture(page, "shortened-lines", shortenedDirectory);
+  // US-042: a copy has the ellipses of the shortened lines, and not their labels.
+  const cells = rows.locator(".line-text");
+  const copied = await dragged(page, frame, cells.first(), cells.last());
+  check(copied === labels.reduce((text, label) => text.replace(label, ""), texts.join("\n")), "copied shortened lines");
 }
 
 // US-038: the side by side view. All code is invented.
@@ -850,7 +855,7 @@ async function sideBySideComparison({ page, frame, engine }) {
   for (const [side, index] of [["old", 0], ["new", 1]]) {
     check((await sideLines(everyRow, side)).join("\n") === numbered(versionOf(index)), `every ${side} line once, with its number`);
   }
-  check(await frame.locator(".line-text *:not(span.mark):not(.line-ending):not(br)").count() === 0, "only mark elements in lines");
+  check(await frame.locator(".line-text *:not(span.mark):not(span.hidden-char):not(span.tab):not(.line-ending):not(br)").count() === 0, "only mark elements in lines");
   check((await frame.locator(".line-text .mark").allTextContents()).includes(" ".repeat(200)), "white space at the end marked");
   const spaceMark = frame.locator(".mark").filter({ hasText: /^ {200}$/ });
   check(await spaceMark.evaluate(node => node.getClientRects().length > 1 && node.getBoundingClientRect().width > 100), "the mark of the spaces is visible on several lines");
@@ -933,18 +938,19 @@ async function sideBySideComparison({ page, frame, engine }) {
   // The choice of view, with the keyboard: the focus stays, the first visible
   // line stays visible, the page header does not move, and nothing is sent.
   const scroller = frame.locator(".file-detail");
-  // The first line below the upper edge of the file detail, by its numbers.
+  // The first line below the bar, by its numbers.
   const firstLine = () => scroller.evaluate(node => {
-    const edge = node.getBoundingClientRect().top;
+    const edge = node.querySelector(".detail-bar").getBoundingClientRect().bottom;
     const line = [...node.querySelectorAll(".diff-row, .split-row")].find(row => row.getBoundingClientRect().bottom > edge + 1);
     return ["old", "new"].map(side => line.querySelector(`.${side}-number`)?.textContent ?? "");
   });
   const visible = ([old, next]) => scroller.evaluate((node, [old, next]) => {
     const box = node.getBoundingClientRect();
+    const edge = node.querySelector(".detail-bar").getBoundingClientRect().bottom;
     return [...node.querySelectorAll(".diff-row, .split-row")].some(row => {
       const found = [["old", old], ["new", next]].some(([side, number]) => number && row.querySelector(`.${side}-number`)?.textContent === number);
       const { top, bottom } = row.getBoundingClientRect();
-      return found && top >= box.top - 1 && bottom <= box.bottom + 1;
+      return found && top >= edge - 1 && bottom <= box.bottom + 1;
     });
   }, [old, next]);
   const toolbar = () => frame.locator(".viewer-toolbar").evaluate(node => node.getBoundingClientRect().top);
@@ -956,7 +962,7 @@ async function sideBySideComparison({ page, frame, engine }) {
       const shown = state === "false true" ? ".split-row" : ".diff-row";
       await scroller.evaluate((node, [shown, number]) => {
         const row = [...node.querySelectorAll(shown)].find(row => row.querySelector(".new-number")?.textContent === String(number) || row.querySelector(".old-number")?.textContent === String(number));
-        node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top + 4;
+        node.scrollTop += row.getBoundingClientRect().top - node.querySelector(".detail-bar").getBoundingClientRect().bottom + 4;
       }, [shown, number]);
       const line = await firstLine();
       await button.evaluate(node => node.focus({ preventScroll: true }));
@@ -968,9 +974,12 @@ async function sideBySideComparison({ page, frame, engine }) {
     }
   }
   check(await page.evaluate(() => scrollY) === 0 && await frame.locator("body").evaluate(() => document.scrollingElement.scrollTop) === 0, "only the file detail scrolls");
-  // With the pointer, with the buttons partly above the edge.
-  await scroller.evaluate(node => { node.scrollTop = 0; node.scrollTop = node.querySelector(".view-switch").getBoundingClientRect().top - node.getBoundingClientRect().top + 8; });
+  // With the pointer, with the first line partly below the bar.
+  await scroller.evaluate(node => { node.scrollTop = node.querySelector(".split-row").offsetHeight * 40 + 8; });
   const near = await firstLine();
+  const scrolled = await scroller.evaluate(node => node.scrollTop);
+  await unifiedButton.evaluate(node => node.focus());
+  check(await scroller.evaluate(node => node.scrollTop) === scrolled, "focus in the bar does not scroll the file");
   await unifiedButton.click();
   check(await pressed() === "false true" && await visible(near) && await focusedText() === "Unified", "view changed with the pointer");
   await shot("unified");
@@ -1116,7 +1125,7 @@ async function outlineComparison({ page, frame, engine }) {
     "button: Changed add() Basket 1 line added, 1 removed line 36",
     "div: Other Outside these functions 2 lines added",
   ], "the list");
-  check(await frame.locator(".function-list").evaluate(node => node.nextElementSibling.matches(".view-switch")), "the list is above the view buttons");
+  check(await frame.locator(".function-list").evaluate(node => Boolean(node.nextElementSibling.querySelector(":scope > .diff-table"))), "the list is above the diff");
   const labels = ["Changed receipt()", "Removed oldDiscount()", "Added withTax()", "Added clear()", "Changed size() Basket static get", "Changed add() Basket"];
   const rows = await visualRows(frame);
   same(rows.filter(row => typeof row === "string"), labels, "labels side by side");
@@ -1131,10 +1140,11 @@ async function outlineComparison({ page, frame, engine }) {
   const jumped = async index => {
     const found = await frame.locator(`[data-function="${index}"]`).evaluate(node => {
       const box = node.closest(".file-detail").getBoundingClientRect();
+      const edge = node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom;
       const { top, bottom } = node.getBoundingClientRect();
       const end = node.closest(".file-detail");
-      return { focused: document.activeElement === node, visible: top >= box.top - 1 && bottom <= box.bottom + 1,
-        first: Math.abs(top - box.top) <= 1 || end.scrollTop + end.clientHeight >= end.scrollHeight - 1 };
+      return { focused: document.activeElement === node, visible: top >= edge - 1 && bottom <= box.bottom + 1,
+        first: Math.abs(top - edge) <= 1 || end.scrollTop + end.clientHeight >= end.scrollHeight - 1 };
     });
     check(found.focused && found.visible && found.first, `the label of function ${index} has the focus and is at the top`);
     check(await frame.locator("body").evaluate(() => document.scrollingElement.scrollTop) === 0, "only the file detail scrolls");
@@ -1196,7 +1206,7 @@ async function outlineComparison({ page, frame, engine }) {
   for (const name of ["notes.txt", "unclear.js"]) {
     await selectFile(frame, name);
     check(await frame.locator(".function-list, .function-row").count() === 0 && await frame.locator(".split-row").count() > 0, "a diff without an outline");
-    check(await frame.locator("#file-content").evaluate(node => node.firstElementChild.matches(".view-switch")), "nothing above the view buttons");
+    check(await frame.locator("#file-content").evaluate(node => Boolean(node.firstElementChild.querySelector(":scope > .diff-table"))), "nothing above the diff");
     await shot(`without-outline-${name.split(".")[0]}`);
   }
 }
@@ -1215,6 +1225,295 @@ async function shortenedSides({ frame }) {
   check(await frame.locator(".line-cut").count() === 4 && await frame.locator(".line-gap").count() === 6, "labels and ellipses on both sides");
   check(await frame.locator(".split-row").nth(2).locator(".mark").count() === 0, "a shortened line is not marked");
   check(await fits(frame), "shortened lines fit");
+}
+
+// US-042: code is shown and copied as it is, and the bar stays. All code is invented.
+const steps = Array.from({ length: 30 }, (_, index) => `// step ${index + 1}`);
+const codeVersion = next => [
+  "function paths() {",
+  `\treturn "C:\\\\temp\\\\${next ? "new" : "old"}";`,
+  "}",
+  "",
+  ...steps,
+  "",
+  "function check(value) {",
+  "\tif (value) {",
+  `\t\treturn value.split("\\n");${next ? "" : " // old"}`,
+  "\t}",
+  "",
+  `\tconst typed = "\\u{202e}", hidden = "${next ? "\u202e" : ""}";`,
+  "\treturn typed;\t// end",
+  "}",
+  ...Array.from({ length: 30 }, (_, index) => `// after ${index + 1}`),
+  "",
+].join("\n");
+const endingFiles = {
+  "blank-end.txt": "x\n\ny\n\n",
+  "crlf.txt": "one\r\n\r\n\ttwo \\ three\r\n\r\nlast\\\r\n\r\n",
+  "open.txt": "a\n\n\tb \\",
+};
+// `\u{202e}` is 8 characters as it is written out.
+// The two changed lines are placed so that every line is in the diff.
+const tabLines = changed => ["\tx", "a\tx", "abc\tx", changed, "    x", "abcd\tx", "        x", `q ${changed.slice(-3)}`, "\t\tx", "\u202e\tx", "            x", ""].join("\n");
+const deepPath = `${Array.from({ length: 8 }, (_, index) => `a_rather_long_folder_name_${index}`).join("/")}/component.js`;
+const widePath = `short/${"wide_".repeat(40)}name.txt`;
+const renamedPath = "renamed/to here.txt";
+const scrolling = word => Array.from({ length: 120 }, (_, index) => `\t${word} ${index + 1}\n`).join("");
+
+function prepareCode({ git, write, remove }) {
+  write("code.js", codeVersion(false));
+  write("tabs.txt", tabLines("ab x old"));
+  write("image.bin", Buffer.from("\0old"));
+  write("from here.txt", scrolling("same"));
+  write(deepPath, scrolling("old"));
+  write(widePath, scrolling("old"));
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "code");
+  write("code.js", codeVersion(true));
+  write("tabs.txt", tabLines("ab\tx new"));
+  write("image.bin", Buffer.from("\0new!"));
+  remove("from here.txt");
+  write(renamedPath, scrolling("same"));
+  write(deepPath, scrolling("new"));
+  write(widePath, scrolling("new"));
+  for (const [name, text] of Object.entries(endingFiles)) write(name, text);
+  git("add", "--all");
+}
+
+// A line as it is shown and copied: a hidden character written out.
+const copiedLine = line => line.replace(/\r$/, "").replaceAll("\u202e", "\\u{202e}");
+// The lines of the hunks of one file, as Git gives them, without their sign.
+function hunkLines(git, path, signs) {
+  return git("diff", "--cached", "--no-color", "--unified=3", "--", path).split("\n")
+    .slice(4).filter(line => signs.includes(line[0])).map(line => copiedLine(line.slice(1)));
+}
+
+const selectedText = frame => frame.locator("body").evaluate(() => getSelection().toString());
+// All rows of the diff, and nothing that is above or below it.
+const selectAll = frame => frame.locator(".diff-rows").evaluate(node => {
+  getSelection().selectAllChildren(node);
+  return getSelection().toString();
+});
+
+// Where the bar and what it shows are.
+const barState = frame => frame.locator(".file-detail").evaluate(detail => {
+  const bar = detail.querySelector(".detail-bar");
+  const box = bar.getBoundingClientRect();
+  const middle = box.top + box.height / 2;
+  const cut = node => node !== null && node.scrollWidth > node.clientWidth;
+  const hit = [0.1, 0.5, 0.9].every(part => bar.contains(document.elementFromPoint(box.left + box.width * part, box.bottom - 3)));
+  return {
+    stays: Math.abs(box.top - detail.getBoundingClientRect().top) < 0.5, height: box.height, on: hit,
+    oneLine: [...bar.children].every(child => { const { top, height } = child.getBoundingClientRect(); return height < box.height && Math.abs(top + height / 2 - middle) < 2; }),
+    fits: bar.scrollWidth <= bar.clientWidth && [...bar.children].every(child => child.getBoundingClientRect().right <= box.right),
+    folderCut: cut(bar.querySelector(".path-folder")), nameCut: cut(bar.querySelector(".path-name")),
+    folderWidth: bar.querySelector(".path-folder")?.getBoundingClientRect().width,
+  };
+});
+const barBottom = frame => frame.locator(".detail-bar").evaluate(node => node.getBoundingClientRect().bottom);
+
+async function codeAsItIs({ page, frame, engine, repository: { git } }) {
+  const shot = name => visual && engine === "chromium" ? capture(page, name, codeDirectory) : undefined;
+  const unifiedButton = frame.getByRole("button", { name: "Unified", exact: true });
+  const sideButton = frame.getByRole("button", { name: "Side by side", exact: true });
+  const scroller = frame.locator(".file-detail");
+  const scrollTop = () => scroller.evaluate(node => node.scrollTop);
+  const equal = (actual, expected, name) => check(actual === expected, `${name}: ${JSON.stringify(actual)} instead of ${JSON.stringify(expected)}`);
+  // Selections of whole files need every line in view.
+  await page.setViewportSize({ width: 1280, height: 1800 });
+
+  // Copying. Across the label of a function and a row of hidden lines.
+  await selectFile(frame, "code.js");
+  await unified(frame);
+  check(await frame.locator(".function-row").count() === 2 && await frame.locator(".gap-row").count() >= 2, "labels and gap rows between the lines");
+  const cells = frame.locator(".diff-row code.line-text");
+  const unifiedLines = hunkLines(git, "code.js", " +-");
+  check(unifiedLines.some(line => line === "") && unifiedLines.some(line => line.includes("\t\t")) && unifiedLines.some(line => line.includes("C:\\\\temp")), "empty lines, tabs and backslashes in the fixture");
+  equal(await dragged(page, frame, cells.first(), cells.last()), unifiedLines.join("\n"), "copied unified lines");
+  await shot("unified-selected");
+  await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
+  await shot("unified-code");
+
+  // Each tab and each hidden character, as it is in the page.
+  const hidden = frame.locator(".hidden-char");
+  equal((await hidden.allTextContents()).join(), "\\u{202e}", "one hidden character");
+  equal(await hidden.getAttribute("title"), "Hidden character U+202E", "its title");
+  check(!await frame.locator("body").evaluate(body => body.innerHTML.includes("\u202e")), "the raw character is not in the page");
+  const look = await hidden.evaluate(node => [getComputedStyle(node).outlineStyle, getComputedStyle(node.closest(".line-text")).outlineStyle].join());
+  equal(look, "dashed,none", "a look of its own that is not only a color");
+  await page.emulateMedia({ forcedColors: "active" });
+  equal(await hidden.evaluate(node => getComputedStyle(node).outlineStyle), "dashed", "the look with forced colors");
+  await page.emulateMedia({ forcedColors: "none" });
+  const codeStart = () => frame.locator("code.line-text").first().evaluate(node => getComputedStyle(node).paddingLeft + " " + getComputedStyle(node).tabSize);
+  const unifiedStart = await codeStart();
+  const arrows = await frame.locator(".tab").evaluateAll(nodes => nodes.map(node => getComputedStyle(node, "::before").content));
+  check(arrows.length >= 6 && arrows.every(content => content.startsWith('"→"')), "every tab has an arrow");
+  await sideButton.click();
+  equal(await codeStart(), unifiedStart, "the code column begins alike in both views");
+  for (const [side, signs] of [["old", " -"], ["new", " +"]]) {
+    const side_ = frame.locator(`.split-row code.line-text[data-side=${side}]:not(.empty)`);
+    equal(await dragged(page, frame, side_.first(), side_.last()), hunkLines(git, "code.js", signs).join("\n"), `copied ${side} side`);
+    await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
+  }
+  await shot("side-by-side-code");
+
+  // A tab goes to the next multiple of 4 columns from the start of the code, also
+  // after other elements. Each group ends in the same column as its spaces.
+  await selectFile(frame, "tabs.txt");
+  for (const view of [unifiedButton, sideButton]) {
+    await view.click();
+    const places = await frame.locator("code.line-text:not(.empty)").evaluateAll(cells => cells.map(cell => {
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const at = text.data.indexOf("x");
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + 1);
+        return [cell.textContent.replaceAll("\t", ">"), range.getBoundingClientRect().left - cell.getBoundingClientRect().left];
+      }
+    }).filter(Boolean));
+    for (const [spaces, others] of [["    x", [">x", "a>x", "abc>x", "ab>x new"]], ["        x", ["abcd>x", ">>x"]], ["            x", ["\\u{202e}>x"]]]) {
+      const column = places.find(([text]) => text === spaces)[1];
+      for (const text of others) {
+        const found = places.find(place => place[0] === text);
+        check(found && Math.abs(found[1] - column) < 1.5, `the column after the tab in ${text}: ${JSON.stringify(places)}`);
+      }
+    }
+    check(await frame.locator(".mark > .tab").count() > 0, "a changed tab is in a mark");
+  }
+  await shot("tabs-side-by-side");
+
+  // Every kind of ending, and empty lines, also the last one.
+  for (const [name, text] of Object.entries(endingFiles)) {
+    const lines = text.split("\n").map(copiedLine);
+    if (text.endsWith("\n")) lines.pop();
+    for (const view of [unifiedButton, sideButton]) {
+      await selectFile(frame, name);
+      await view.click();
+      const rows = frame.locator("code.line-text:not(.empty)");
+      check(await rows.count() === lines.length, `every line of ${name}`);
+      // Selecting the whole table can add one break after it, as Firefox does.
+      const all = await selectAll(frame);
+      check(all === lines.join("\n") || all === `${lines.join("\n")}\n`, `all of ${name}: ${JSON.stringify(all)}`);
+      await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
+      equal(await dragged(page, frame, rows.first(), rows.last()), lines.join("\n"), `dragged over ${name}`);
+      await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
+    }
+  }
+
+  // The bar. At the top, in the middle and at the end, in a wide and a narrow window.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    for (const [path, expected] of [[deepPath, { folderCut: true, nameCut: false }], [widePath, { nameCut: true }], [renamedPath, undefined], ["code.js", { nameCut: false }], ["image.bin", { nameCut: false }]]) {
+      await selectFile(frame, path);
+      const diff = path !== "image.bin" && path !== renamedPath;
+      check(await frame.locator(".detail-bar .view-switch").count() === Number(diff) && await frame.locator(".view-switch").count() === Number(diff), `view buttons only in the bar of a text diff: ${path}`);
+      for (const part of [0, 0.5, 1]) {
+        await scroller.evaluate((node, part) => { node.scrollTop = (node.scrollHeight - node.clientHeight) * part; }, part);
+        const state = await barState(frame);
+        check(state.stays && state.on && state.height === 48 && state.oneLine && state.fits, `the bar of ${path} at ${width}, ${part}: ${JSON.stringify(state)}`);
+        for (const [key, value] of Object.entries(expected ?? {})) check(state[key] === value, `${key} of ${path} at ${width}`);
+        if (path === widePath) check(state.folderWidth < 12, "the folder gives way first");
+      }
+      const heading = frame.locator("h2#selected-path");
+      equal(await heading.textContent(), path, "the heading");
+      equal(await heading.getAttribute("title"), path, "the complete path in the title");
+      check(await frame.getByRole("heading", { level: 2, name: path, exact: true }).count() === 1, "the name of the heading");
+      check((await frame.locator(".metadata").textContent()).includes(path === renamedPath ? "from here.txt" : path), "the paths below");
+      if (path === deepPath) {
+        await scroller.evaluate(node => { node.scrollTop = 600; });
+        check(await frame.locator(".metadata").evaluate(node => node.getBoundingClientRect().bottom <= node.closest(".file-detail").getBoundingClientRect().top + 48), "the paths scroll away");
+        await shot(`bar-scrolled-${width}`);
+        await scroller.evaluate(node => { node.scrollTop = 0; });
+        await shot(`long-path-${width}`);
+      }
+      if (path === widePath) await shot(`long-name-${width}`);
+      if (path === renamedPath) await shot(`rename-${width}`);
+    }
+    await selectFile(frame, "code.js");
+    await unifiedButton.click();
+    await shot(`code-${width}`);
+    await sideButton.click();
+    check(await fits(frame), `no sideways scrolling side by side at ${width}`);
+    await shot(`code-side-by-side-${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 400 });
+
+  // Heading, view, outline, diff.
+  check(await frame.locator(".file-detail").evaluate(detail => {
+    const parts = ["h2", ".view-switch", ".function-list", ".diff-rows"].map(selector => detail.querySelector(selector));
+    return parts.every((part, index) => index === 0 || parts[index - 1].compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }), "the order of the parts");
+
+  // Focus is never behind the bar, also for what is only partly behind it. The
+  // labels and rows of the diff take focus only without scrolling.
+  await unifiedButton.click();
+  const under = async (selector, above) => {
+    const target = frame.locator(selector).first();
+    await frame.locator("body").evaluate(() => document.activeElement?.blur());
+    await target.evaluate((node, above) => {
+      const detail = node.closest(".file-detail");
+      detail.scrollTop += node.getBoundingClientRect().top - detail.querySelector(".detail-bar").getBoundingClientRect().bottom + above;
+    }, above);
+    const hiddenBefore = await target.evaluate(node => node.getBoundingClientRect().top) < await barBottom(frame);
+    await target.evaluate(node => node.focus());
+    const clear = await target.evaluate(node => document.activeElement === node && node.getBoundingClientRect().top >= node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom - 1.5);
+    check(!hiddenBefore || clear, `focus behind the bar: ${selector}, ${above}`);
+    check(hiddenBefore, `it was behind the bar before: ${selector}, ${above}`);
+  };
+  for (const above of [8, 40]) {
+    await under(".gap-button", above);
+    await under("button.function-entry", above);
+  }
+  // Backwards with the keyboard from the end. WebKit needs Option to reach buttons.
+  await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await frame.locator(".gap-button").last().evaluate(node => node.focus({ preventScroll: true }));
+  let visited = 0;
+  for (let step = 0; step < 20; step++) {
+    await page.keyboard.press(engine === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab");
+    const found = await frame.locator("body").evaluate(() => {
+      const node = document.activeElement;
+      const detail = node?.closest(".detail-content");
+      return detail && node !== detail ? node.getBoundingClientRect().top - node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom : null;
+    });
+    if (found === null) break;
+    check(found >= -1.5, `focus behind the bar with the keyboard, ${found}`);
+    visited++;
+  }
+  check(visited >= 4, "buttons reached with the keyboard");
+  // The buttons of the bar do not move the file.
+  await scroller.evaluate(node => { node.scrollTop = 120; });
+  for (const button of [unifiedButton, sideButton]) {
+    await button.evaluate(node => node.focus());
+    check(await scrollTop() === 120, "focus in the bar does not scroll the file");
+  }
+
+  // The reading place is the first line below the bar, not one behind it. A row of
+  // hidden lines is behind the bar, and lines appear between it and what is read.
+  await unifiedButton.click();
+  const gapRow = frame.locator(".gap-row").first();
+  await gapRow.evaluate(node => {
+    const detail = node.closest(".file-detail");
+    detail.scrollTop += node.getBoundingClientRect().bottom - detail.querySelector(".detail-bar").getBoundingClientRect().bottom;
+  });
+  const read = frame.locator(".diff-row").filter({ hasText: "function check" });
+  const top = () => read.evaluate(node => node.getBoundingClientRect().top);
+  const before = await top();
+  await gapRow.getByRole("button", { name: /^Show all/ }).evaluate(node => node.click());
+  await frame.locator("#status").filter({ hasText: "Showing" }).waitFor();
+  check(Math.abs(await top() - before) < 1, `shown lines keep the reading place: ${await top()} and ${before}`);
+  // The same for a change of view, with a line wholly behind the bar.
+  await selectFile(frame, deepPath);
+  await unifiedButton.click();
+  const row = number => frame.locator(".diff-row, .split-row").filter({ hasText: new RegExp(`new ${number}$`) }).first();
+  await row(50).evaluate(node => {
+    const detail = node.closest(".file-detail");
+    detail.scrollTop += node.getBoundingClientRect().top - detail.querySelector(".detail-bar").getBoundingClientRect().bottom;
+  });
+  await sideButton.click();
+  check(Math.abs(await row(50).evaluate(node => node.getBoundingClientRect().top) - await barBottom(frame)) < 1, "a change of view keeps the first line below the bar");
 }
 
 // The first view depends on the width when the viewer loads, not later.
@@ -1242,7 +1541,7 @@ const marked = [
   // [old line, new line, marked old parts, marked new parts]
   ['const fruit = "apple";', 'const fruit = "pear";', ["apple"], ["pear"]],
   ["send(first, last);", "send(first, middle, last);", [], ["middle, "]],
-  ["\treturn fruit;", "    return fruit;", ["\\t"], ["    "]],
+  ["\treturn fruit;", "    return fruit;", ["\t"], ["    "]],
   ["let basket = 1;   // for now   ", "let basket = 1;", ["   // for now   "], []],
   ['status("🚀 ready");', 'status("🎉 ready");', ["🚀"], ["🎉"]],
   ['thumb("👍🏽", "❤️");', 'thumb("👍🏿", "💙");', ["👍🏽", "❤️"], ["👍🏿", "💙"]],
@@ -1252,7 +1551,7 @@ const marked = [
   ["office = fi ffl waffle;", "office = fi ffl muffin;", ["waffle"], ["muffin"]],
   ["throw the whole thing away", "nothing(here, is, shared);", [], []],
 ];
-const shownLine = line => line.replaceAll("\t", "\\t").replaceAll("\u202e", "\\u{202e}").replaceAll("\u2066", "\\u{2066}");
+const shownLine = line => line.replaceAll("\u202e", "\\u{202e}").replaceAll("\u2066", "\\u{2066}");
 // A block of this file lies across the first two pages: rows 2,048 and 2,049.
 const pagedLine = (number, word) => `item_${number} = "${number >= 4 && (number - 4) % 3 === 0 ? word : "same"}";`;
 function prepareMarks({ git, write }) {
@@ -1322,7 +1621,7 @@ async function marksComparison({ page, frame, engine }) {
   for (const [, text] of expected.slice(0, 4)) {
     check(await frame.getByRole("cell", { name: text.trim(), exact: true }).count() === 1, "a cell is named by its complete line");
   }
-  check(await frame.locator(".line-text *:not(span.mark):not(.line-ending)").count() === 0, "only mark elements in lines");
+  check(await frame.locator(".line-text *:not(span.mark):not(span.hidden-char):not(span.tab):not(.line-ending):not(br)").count() === 0, "only mark elements in lines");
   const marks = frame.locator(".mark");
   check(await contrast(marks) >= 4.5, "contrast of text on a mark");
   if (visual && engine === "chromium") await capture(page, "marks", marksDirectory);
@@ -1345,7 +1644,7 @@ async function marksComparison({ page, frame, engine }) {
   await rows.evaluateAll(nodes => {
     for (const node of nodes) {
       const cell = node.querySelector(".line-text");
-      for (const mark of cell.querySelectorAll(".mark")) mark.replaceWith(mark.textContent);
+      for (const mark of cell.querySelectorAll(".mark")) mark.replaceWith(...mark.childNodes);
       cell.normalize();
     }
   });
@@ -1432,7 +1731,7 @@ const gapsOf = frame => frame.locator(".gap-row").evaluateAll(nodes => nodes.map
 const focusedOn = frame => frame.locator("body").evaluate(() => { const node = document.activeElement; return node.getAttribute("aria-label") ?? (node.matches(".gap-row") ? "gap" : node.querySelector(".new-number")?.textContent ?? node.id); });
 const scrollTo = (frame, selector, number, below) => frame.locator(".file-detail").evaluate((node, [selector, number, below]) => {
   const row = [...node.querySelectorAll(selector)].find(row => number === null || row.querySelector(".new-number")?.textContent === String(number));
-  node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top - below;
+  node.scrollTop += row.getBoundingClientRect().top - node.querySelector(".detail-bar").getBoundingClientRect().bottom - below;
 }, [selector, number, below]);
 const rowTop = (frame, number) => frame.locator(".diff-row, .split-row").evaluateAll((nodes, number) => nodes.find(node => node.querySelector(".new-number")?.textContent === String(number))?.getBoundingClientRect().top, number);
 
@@ -1549,7 +1848,7 @@ async function contextComparison({ page, frame, engine }) {
     }
     same(await frame.locator(".function-row").evaluateAll(nodes => nodes.map(node => [node.textContent, node.nextElementSibling.querySelector(".new-number").textContent])), [["Changed wide()", "42"]], "the label above the first line");
     await frame.locator("button.function-entry").press("Enter");
-    check(await frame.locator("[data-function='0']").evaluate(node => document.activeElement === node && Math.abs(node.getBoundingClientRect().top - node.closest(".file-detail").getBoundingClientRect().top) <= 1), "the jump leads to the label");
+    check(await frame.locator("[data-function='0']").evaluate(node => document.activeElement === node && Math.abs(node.getBoundingClientRect().top - node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom) <= 1), "the jump leads to the label");
   }
 
   // The next page keeps shown lines. There is no gap after the last loaded row.
@@ -1830,6 +2129,7 @@ async function main() {
         ["unchanged lines on request", ["HEAD", "INDEX"], "HEAD → staged changes", contextComparison, prepareContext],
         ["the wait after many unchanged lines", ["HEAD", "INDEX"], "HEAD → staged changes", contextWait, prepareContext],
         ["shortened lines side by side", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedSides, prepareShortened],
+        ["code as it is, and the bar", ["HEAD", "INDEX"], "HEAD → staged changes", codeAsItIs, prepareCode],
       ]) {
         stage = title;
         await repositoryComparison(browser, name, args, text, scenario, prepare);

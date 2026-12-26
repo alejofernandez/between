@@ -4,7 +4,7 @@ import { render } from "preact";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { byteLength, displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Content, type ShownDetail, type ContextReply, type RefreshFailure, type RefreshOutcome } from "./contract";
 import { createViewerChannel } from "./channel";
-import { count, keepLine, TextDiff, unchangedLines, type Showing } from "./text-diff";
+import { count, keepLine, TextDiff, unchangedLines, ViewSwitch, type Showing } from "./text-diff";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
 const modeLabels = { "100644": "Regular file", "100755": "Executable file", "120000": "Symbolic link", "160000": "Submodule" } as const;
@@ -55,6 +55,12 @@ function pathLabel(hex: string | null) { return hex === null ? "—" : displayBy
 function filePath(file: FileChange) { return pathLabel(file.newPath ?? file.oldPath); }
 function modeLabel(mode: FileChange["oldMode"]) { return mode === null ? "—" : `${modeLabels[mode]} (${mode})`; }
 
+// The folder is shortened before the last part of a path.
+function PathHeading({ path }: { path: string }) {
+  const at = path.lastIndexOf("/") + 1;
+  return <h2 id="selected-path" title={path} aria-label={path}>{at > 0 && <span class="path-folder">{path.slice(0, at)}</span>}<span class="path-name">{path.slice(at)}</span></h2>;
+}
+
 function Contents({ old, next }: { old: Content | null; next: Content | null }) {
   const value = (content: Content | null) => content === null ? <dd>—</dd> :
     <dd>{count(content.size)} bytes<br />{content.oid}</dd>;
@@ -89,18 +95,19 @@ function FileDetail({ file, shown, loading, load, more, split, chooseView, ...sh
     asked.current = false;
   }, [detail]);
   return <article class="file-detail" aria-label="Selected file detail">
-    <div class="detail-heading">
+    <div class="detail-bar">
       <span class={`change-label ${file.change}`}>{labels[file.change]}</span>
-      <h2 id="selected-path">{filePath(file)}</h2>
-      <dl class="metadata">
-        <div><dt>Old path</dt><dd>{pathLabel(file.oldPath)}</dd></div>
-        <div><dt>New path</dt><dd>{pathLabel(file.newPath)}</dd></div>
-        <div><dt>Old mode</dt><dd>{modeLabel(file.oldMode)}</dd></div>
-        <div><dt>New mode</dt><dd>{modeLabel(file.newMode)}</dd></div>
-      </dl>
+      <PathHeading path={filePath(file)} />
+      {detail?.kind === "text" && detail.hunks.length > 0 && <ViewSwitch split={split} choose={chooseView} />}
     </div>
+    <dl class="metadata">
+      <div><dt>Old path</dt><dd>{pathLabel(file.oldPath)}</dd></div>
+      <div><dt>New path</dt><dd>{pathLabel(file.newPath)}</dd></div>
+      <div><dt>Old mode</dt><dd>{modeLabel(file.oldMode)}</dd></div>
+      <div><dt>New mode</dt><dd>{modeLabel(file.newMode)}</dd></div>
+    </dl>
     <div class="detail-content" id="file-content" ref={content} tabIndex={-1}>
-      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} context={shown?.context} {...showing} loading={loading} more={moreHere} split={split} whole={file.change === "added" || file.change === "deleted"} choose={chooseView} /> :
+      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} context={shown?.context} {...showing} loading={loading} more={moreHere} split={split} whole={file.change === "added" || file.change === "deleted"} /> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><dd>{detail.old === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.old) : detail.old}</dd><dt>New</dt><dd>{detail.new === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.new) : detail.new}</dd></dl>

@@ -22,3 +22,11 @@ See [US-016](../stories/US-016.md) for the reviewed check results. The actual co
 Generated assets measure 7,981 bytes for the host, 25,737 for the viewer and 5,875 for CSS. The implementer measured gzip sizes of 3,239, 10,404 and 1,664 bytes. The integrated build produced identical raw assets and measured 3,258, 10,478 and 1,669 gzip bytes using the local Node version. The build contains no imports at runtime. The static demo uses only synthetic content and has no Cargo dependency additions.
 
 The browser can allocate while decoding JSON and cloning messages before validation. Large real diffs, full text representation fidelity, accessibility and long-session performance require additional evidence. The real-data API must provide authorized generation-scoped manifest and file-detail reads, with backend cancellation and limits. M0 navigation and transferable-port risks and the other [M1 acceptance conditions](../../tests/M1_ACCEPTANCE.md) remain open before real repository data can be displayed.
+
+## Change of the rule for line text (US-042)
+
+The rule above, to render text lines with escaped tabs and literal backslashes, is replaced. A backslash in line text is shown once, and a tab is a real tab, with an arrow that the style sheet draws. Controls, bidi formatting marks and line and paragraph separators are still written as `\u{…}` and never reach the page. Because a doubled backslash no longer tells them apart from the same characters typed in the code, each written-out character now has an element of its own, with a dashed outline and a title that names it. Copying such a line gives the written-out form. A copied tab or backslash is the one of the file.
+
+Paths, link targets, names of functions and the title keep the earlier rules. The elements are created by the viewer from fixed names. Repository text is still only rendered through text expressions.
+
+Open limits: the outline and color do not change what a screen reader says for a written-out character compared with the same characters typed. Copying was checked by reading the selection in Chromium, Firefox and WebKit, not through the system clipboard.
