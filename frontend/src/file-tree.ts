@@ -27,7 +27,11 @@ export function namedFiles(files: readonly FileChange[]): Named[] {
 
 // The text in one form for the filter: composed, and without case. The small
 // sigma has a form of its own at the end of a word, which is the same letter.
-const folded = (text: string) => text.normalize("NFC").toLowerCase().replaceAll("ς", "σ");
+// A Korean syllable is then taken apart into its letters, so that one that is
+// still being typed, without its final consonant, finds the complete one.
+const folded = (text: string) => text.normalize("NFC")
+  .replace(/[\uac00-\ud7a3]/g, syllable => syllable.normalize("NFD"))
+  .toLowerCase().replaceAll("ς", "σ");
 
 export function matching(files: Named[], filter: string) {
   const text = folded(filter);

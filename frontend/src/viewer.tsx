@@ -66,10 +66,25 @@ function Facts({ file }: { file: FileChange }) {
   return found.length === 0 ? null : <div class="facts">{found.map(({ label, path }) => <p key={label}>{label}{path !== undefined && <> <span class="fact-path"><PathText path={path} /></span></>}</p>)}</div>;
 }
 
+// A copy of the whole heading is the shown path, with its written-out
+// characters. The folder and the name are separate boxes, so a browser would add
+// a line break, or leave out a folder that has no room. Every other copy is left
+// to the browser.
+function copyPath(event: ClipboardEvent, path: string) {
+  const heading = event.currentTarget as HTMLElement;
+  const selection = getSelection();
+  if (!event.clipboardData || selection?.rangeCount !== 1) return;
+  const range = selection.getRangeAt(0);
+  // The text of a range is that of the page, also where nothing is drawn.
+  if (!heading.contains(range.startContainer) || !heading.contains(range.endContainer) || range.toString() !== path) return;
+  event.clipboardData.setData("text/plain", path);
+  event.preventDefault();
+}
+
 // The folder is shortened before the last part of a path.
 function PathHeading({ path }: { path: string }) {
   const at = path.lastIndexOf("/") + 1;
-  return <h2 id="selected-path" title={path} aria-label={path}>{at > 0 && <span class="path-folder"><PathText path={path.slice(0, at)} /></span>}<span class="path-name"><PathText path={path.slice(at)} /></span></h2>;
+  return <h2 id="selected-path" title={path} aria-label={path} onCopy={event => copyPath(event, path)}>{at > 0 && <span class="path-folder"><PathText path={path.slice(0, at)} /></span>}<span class="path-name"><PathText path={path.slice(at)} /></span></h2>;
 }
 
 // A side of a symbolic link, as a path, or the object name of a submodule.

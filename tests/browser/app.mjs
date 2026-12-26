@@ -2774,6 +2774,98 @@ async function inOrder(locator, path, what, shortened = false) {
   }
 }
 
+// What a copy of a selection gives, without the clipboard of the computer: the
+// data that the viewer writes, or else the selected text, which the browser would
+// copy. The event is sent where a browser sends it, at the start of the selection.
+const copyOf = (frame, how) => frame.locator("#selected-path").evaluate((heading, how) => {
+  const texts = [], walker = document.createTreeWalker(heading, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  const range = document.createRange(), last = texts.at(-1);
+  range.selectNodeContents(heading);
+  if (how === "texts" || how === "short") {
+    range.setStart(texts[0], 0);
+    range.setEnd(last, last.length - (how === "short" ? 1 : 0));
+  }
+  if (how === "name") range.selectNodeContents(heading.querySelector(".path-name"));
+  if (how === "beyond") range.setEndAfter(heading);
+  if (how === "code") range.selectNodeContents(document.querySelector(".line-text"));
+  getSelection().removeAllRanges();
+  getSelection().addRange(range);
+  const written = [], event = new Event("copy", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { setData: (type, data) => written.push([type, data]) } });
+  const start = range.startContainer;
+  (start.nodeType === Node.TEXT_NODE ? start.parentElement : start).dispatchEvent(event);
+  const selected = getSelection().toString();
+  getSelection().removeAllRanges();
+  const plain = written.length === 1 && written[0][0] === "text/plain";
+  return { prevented: event.defaultPrevented, written, result: event.defaultPrevented && plain ? written[0][1] : selected };
+}, how);
+
+// US-045: spaces are part of a name. The width of the text is measured, so that
+// repeated spaces and spaces at an end take their room.
+const spacedPaths = ["sp/a b.txt", "sp/a  b.txt", "sp/lead.txt", "sp/ lead.txt", "sp/trail", "sp/trail  ", "  in  /x.txt"];
+const spacedOld = "sp/old  name ", spacedNew = "sp/renamed.txt", spacedTarget = " to  a  target ";
+function prepareSpaces({ git, blob, stage }) {
+  const file = (name, content) => ["100644", blob(content), name];
+  const kept = "kept words\n".repeat(4);
+  stage([...spacedPaths.map(name => file(name, "earlier\n")), file(spacedOld, kept), ["120000", blob("to a target"), "link"]]);
+  git("commit", "--quiet", "-m", "spaces");
+  stage([["0", "0".repeat(40), spacedOld], ...spacedPaths.map(name => file(name, "later\n")), file(spacedNew, kept), ["120000", blob(spacedTarget), "link"]]);
+}
+
+// The width of the text of an element, and of one character of its font.
+const textWidth = locator => locator.evaluate(node => {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const rects = [...range.getClientRects()].filter(box => box.width > 0);
+  const probe = document.createElement("span");
+  probe.textContent = "0".repeat(20);
+  probe.style.whiteSpace = "nowrap";
+  node.append(probe);
+  const one = probe.getBoundingClientRect().width / 20;
+  probe.remove();
+  return { width: Math.max(...rects.map(box => box.right)) - Math.min(...rects.map(box => box.left)), one };
+});
+async function asWide(locator, text, what) {
+  check(await locator.textContent() === text, `the text of ${what}: ${JSON.stringify(await locator.textContent())}`);
+  const { width, one } = await textWidth(locator);
+  check(Math.abs(width - text.length * one) < 1, `every space of ${what} ${JSON.stringify(text)} has its width: ${width} for ${text.length} of ${one}`);
+}
+
+async function spacedNames({ page, frame, engine }) {
+  const all = [...spacedPaths, spacedNew, "link"];
+  const titles = await frame.locator(".file-button").evaluateAll(buttons => buttons.map(button => button.getAttribute("title")));
+  same([...titles].sort(), [...all].sort(), "every name with its spaces");
+  const choose = async path => {
+    await frame.locator(`.file-button[title="${path}"]`).click();
+    await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+    await frame.locator(`.file-button[title="${path}"][aria-pressed=true]`).waitFor();
+  };
+  for (const path of spacedPaths) {
+    await choose(path);
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    await asWide(frame.locator(`.file-button[title="${path}"] .file-name`), name, "a row");
+    await asWide(frame.locator("#selected-path"), path, "the heading");
+    for (const how of ["all", "texts"]) {
+      const copied = await copyOf(frame, how);
+      check(copied.result === path, `the copied heading of ${JSON.stringify(path)}: ${JSON.stringify(copied)}`);
+    }
+  }
+  await asWide(frame.locator(".folder-name").filter({ hasText: "in" }), "  in  ", "a folder row");
+  // Only a selection of the whole heading, and of nothing else, is replaced.
+  for (const how of ["short", "name", "beyond", "code"]) {
+    const copied = await copyOf(frame, how);
+    check(!copied.prevented && copied.written.length === 0, `a copy that is left alone, ${how}: ${JSON.stringify(copied)}`);
+  }
+  await choose(spacedNew);
+  await asWide(frame.locator(".fact-path"), spacedOld, "the facts");
+  await choose("link");
+  await asWide(frame.locator(".reference-values dd").nth(1), spacedTarget, "a link target");
+  await namesShot(page, engine, "spaces-link");
+  await choose("sp/a  b.txt");
+  await namesShot(page, engine, "spaces");
+}
+
 // Heading, title, accessible name and row of a selected file.
 async function shownAs(frame, path, change) {
   const button = fileButton(frame, path);
@@ -2782,11 +2874,8 @@ async function shownAs(frame, path, change) {
   check(await heading.textContent() === path && await heading.getAttribute("title") === path && await heading.getAttribute("aria-label") === path, `the heading of ${JSON.stringify(path)}`);
   check(await button.getAttribute("aria-label") === `${path}, ${change}`, `the accessible name of ${JSON.stringify(path)}`);
   check(await button.locator(".file-name").textContent() === path.slice(path.lastIndexOf("/") + 1), `the row of ${JSON.stringify(path)}`);
-  const copied = await heading.evaluate(node => { getSelection().selectAllChildren(node); const text = getSelection().toString(); getSelection().removeAllRanges(); return text; });
-  // The folder and the name are two flex items, as before this story, so a copy of
-  // both has a line break between them.
-  // A folder that a long name leaves no room for is also not copied, as before.
-  check(path.length > 60 || copied.replaceAll("\n", "") === path, `the copied heading of ${JSON.stringify(path)}: ${JSON.stringify(copied)}`);
+  const copied = await copyOf(frame, "all");
+  check(copied.result === path, `the copied heading of ${JSON.stringify(path)}: ${JSON.stringify(copied)}`);
 }
 
 async function namesShot(page, engine, name) {
@@ -2909,6 +2998,12 @@ async function hostileInternationalNames({ page, frame, engine }) {
     same((await listState(frame)).heights, [28], `one line for each row at ${width}`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
+  // A copy of a heading has the written-out characters, never the hidden ones.
+  for (const [, path] of hostilePaths) {
+    await selectFile(frame, path);
+    const copied = await copyOf(frame, "all");
+    check(copied.prevented && copied.result === path && !/[\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\u00a0\u2800]/u.test(copied.result), `the copy of a hidden character ${JSON.stringify(path)}: ${JSON.stringify(copied)}`);
+  }
   await selectFile(frame, hostilePaths[7][1]);
   await namesShot(page, engine, "hostile-marks");
   await selectFile(frame, hostilePaths[5][1]);
@@ -3071,6 +3166,7 @@ async function main() {
         ["the changed files as a tree", ["HEAD", "INDEX"], "HEAD → staged changes", treeComparison, prepareTree],
         ["hiding the list of files", ["HEAD", "INDEX"], "HEAD → staged changes", hidingList, prepareTree],
         ["international names", ["HEAD", "INDEX"], "HEAD → staged changes", internationalNames, prepareNames],
+        ["names with spaces", ["HEAD", "INDEX"], "HEAD → staged changes", spacedNames, prepareSpaces],
         ["hostile names", ["HEAD", "INDEX"], "HEAD → staged changes", hostileInternationalNames, prepareHostileNames],
         ["hostile and deep names in the tree", ["HEAD", "INDEX"], "HEAD → staged changes", hostileTree, prepareHostileTree],
       ]) {

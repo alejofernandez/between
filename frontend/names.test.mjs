@@ -162,6 +162,22 @@ for (const form of ["NFC", "NFD"]) test(`the filter finds names that are stored 
   assert.deepEqual(found("nino"), []);
 });
 
+test("an unfinished Korean syllable finds the name, and no other letter is taken apart", () => {
+  for (const form of ["NFC", "NFD"]) {
+    const list = ["\ud55c\uae00.md", "\uac01.md", "ni\u00f1o.txt", "\u00e9.txt"].map(name => file(null, name.normalize(form)));
+    const found = text => matching(namedFiles(list), text).map(entry => entry.path.normalize("NFC"));
+    for (const typed of ["NFC", "NFD"]) {
+      assert.deepEqual(found("\ud558".normalize(typed)), ["\ud55c\uae00.md"], `${form} ${typed}`);
+      assert.deepEqual(found("\ud55c\uadf8".normalize(typed)), ["\ud55c\uae00.md"], `${form} ${typed}`);
+      assert.deepEqual(found("\uac00".normalize(typed)), ["\uac01.md"], `${form} ${typed}`);
+    }
+    assert.deepEqual(found("nin"), []);
+    assert.deepEqual(found("e.t"), []);
+    // A consonant alone is another character than the one in a syllable.
+    assert.deepEqual(found("\u314e"), []);
+  }
+});
+
 const same = "The names look the same, but their characters are different.";
 const mixed = "This path mixes Latin letters with Cyrillic or Greek ones, which can look the same.";
 const labels = (oldPath, newPath) => facts(file(oldPath, newPath)).map(fact => fact.label);

@@ -66,6 +66,9 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .file-name { flex: 1; }
 /* Tall scripts and stacked marks are cut at the edge of the row, never painted over another one. */
 .file-name, .folder-name { line-height: 28px; }
+/* Spaces are part of a name: repeated ones and ones at an end keep their room. */
+.file-name, .folder-name, .path-folder, .path-name { white-space: pre; }
+.fact-path, .reference-values dd { white-space: break-spaces; }
 /* Each part of a path keeps its own direction, so the order of the parts stays. */
 .path-part { unicode-bidi: isolate; direction: ltr; }
 .folder-name { flex: 0 1 auto; color: #57606a; }

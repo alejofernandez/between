@@ -54,6 +54,10 @@ The classes come from the Unicode tables of the browser. An older engine writes 
 
 `src/path-text.tsx` puts each part of a shown path in an element with `unicode-bidi: isolate` and `direction: ltr`, in the heading, the tree, the facts and the link targets. Right-to-left names then keep the order of the parts and have their extension at the right. `title` and `aria-label` are single strings, so their order is that of the browser. A shortened right-to-left name loses the beginning of its reading order together with its extension.
 
+Spaces keep their room wherever a name is shown: `white-space: pre` in the single lines of the tree and the heading, `break-spaces` in the facts and link targets, which wrap.
+
+A copy of the whole heading gives the shown path, with written-out characters. A `copy` handler on the heading writes it as plain text, only when the selection is inside the heading and covers all of its text. Without it, the two boxes of folder and name would add a line break, or leave out a folder that has no room. Every other copy, also of a part of the heading, is the browser's own.
+
 `src/facts.ts` adds two sentences: for a rename whose shown names are equal as NFC, and for a path where one run of letters and marks has Latin letters and also Cyrillic or Greek ones. This is not a complete detection of look-alikes.
 
 **Copying.** Line numbers, signs, gap rows, function rows, ` CRLF`, ` No newline` and the label of a shortened line have `user-select: none`. The ellipses of a shortened line are selected, so that missing text is not hidden. A hidden character is copied as the visible `\u{…}`, on purpose.
@@ -84,7 +88,7 @@ The host accepts a request only for a gap of the detail that was read last, and 
 
 - The list groups the files by folder. Each row is 28 pixels high, and a name that does not fit is shortened with an ellipsis. A file shows its name, the label `Lockfile`, `Large file` or `Not loaded`, and the letter of its kind of change. Its `title` has the complete path, and its accessible name has the path, the kind of change and the label.
 - A folder is a button with `aria-expanded`. All folders are open at first. A closed folder with the selected file has a dot, and its accessible name says so.
-- `Filter files` keeps the files whose shown path contains the text, ignoring case and whether letters are composed or decomposed (both sides are compared as NFC), and the count says `N of M`. Folders are open during a filter and cannot be closed. `Escape` clears the field. The text is not sent anywhere, and the browser is asked not to complete or spell check it.
+- `Filter files` keeps the files whose shown path contains the text, ignoring case and whether letters are composed or decomposed (both sides are compared as NFC, with Korean syllables then taken apart into their letters, so that an unfinished syllable finds the complete one), and the count says `N of M`. Folders are open during a filter and cannot be closed. `Escape` clears the field. The text is not sent anywhere, and the browser is asked not to complete or spell check it.
 - The button `File list` at the start of the header hides and shows the list, and only is there when there is a list with files. The first visible line of the diff stays below the bar, also up to 640 pixels, where the list is above the code.
 - The list has 22% of the width, at least 220 and at most 320 pixels. Up to 640 pixels it is above the code, and the count and the filter share one row of 40 pixels. The selected file, or its closed folder, is brought into view when the list appears: at the start, after a refresh and when it is shown again.
 - It shows `Reading changed files… N of M` and displays the list only when complete. For an unlisted comparison it shows the total and the limits, and `Read again` stays available.
