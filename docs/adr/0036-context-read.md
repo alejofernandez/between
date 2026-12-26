@@ -16,11 +16,19 @@ More content in the viewer means that more could leak if the browser protections
 
 **The captured content.** Lines come from the snapshot of the generation, never from the current disk, so they always fit the diff.
 
-**A rate limit.** One allowance per session, counted in lines: 2,000 at the start and at most, and 20 more each second. A request asks for 1 to 500 lines, and costs that number but at least 20. It is charged after authorization and before any work, also when the work fails. A request above the allowance gets an ordinary answer with the seconds to wait, and the session continues.
+**A rate limit.** One allowance per session, counted in lines: 2,000 at the start and at most, and 5 more each second. That is far more than a person reads, and limits a complete session of two hours to about 38,000 lines. A request asks for 1 to 500 lines, and costs that number but at least 20. It is charged after authorization and before any work, also when the work fails. A request above the allowance gets an ordinary answer with the seconds to wait, and the session continues.
+
+**Longer waits when the limit is reached repeatedly.** Reaching the limit often can mean that a script is collecting content, as the maintainer pointed out.
+
+- The first refusal asks for the time that the allowance needs, but at least 5 seconds. Every later refusal doubles that minimum, up to 5 minutes. The minimum halves for each 5 minutes without a refusal.
+- During a wait, every `context:read` is refused, even if the allowance would suffice.
+- The viewer does not send requests during a wait. A request that arrives anyway is early. It counts as another refusal, and the fifth early request in one session ends the session. A few are tolerated, because the clocks of the browser and the backend can differ, for example after sleep.
+
+Reading the diff itself is not affected by a wait.
 
 ## What this does not do
 
-The rate limit bounds work and the speed of reading in bulk. It does not prevent a compromised viewer from slowly reading all changed files that it can request, and it is no protection against a leak through the browser. The boundary is the scope and the comparison.
+The rate limit and the longer waits bound work, the speed of reading in bulk, and the lines of one session. A script that stays below the refill rate never reaches the limit. It does not prevent a compromised viewer from slowly reading all changed files that it can request, and it is no protection against a leak through the browser. The boundary is the scope and the comparison.
 
 `open` is chosen by the viewer, so it guards against accidental cost and not against a compromised viewer.
 
