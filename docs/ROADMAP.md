@@ -73,7 +73,7 @@ Make the local viewer practical for daily inspection.
 
 The maintainer wants the diff itself to be as clear as possible, after the important gaps are closed (2026-12-26). Candidates, in the proposed order:
 
-1. highlight what changed inside a line;
+1. highlight what changed inside a line (landed in [US-037](stories/US-037.md));
 2. recognize a file that was renamed and edited, not only identical content;
 3. mark moved lines; and
 4. dim changes that are only whitespace.

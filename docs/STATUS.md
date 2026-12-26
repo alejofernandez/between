@@ -83,10 +83,10 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 
 ## Next steps
 
-1. The maintainer wants the important gaps closed before the [clarity of the diff](ROADMAP.md#clarity-of-the-diff). Very long lines are shown in part since [US-036](stories/US-036.md).
+1. Improve the [clarity of the diff](ROADMAP.md#clarity-of-the-diff). The maintainer started this on 2026-12-26. Edited lines show what changed inside them since [US-037](stories/US-037.md). Next are files that were renamed and edited.
 2. The filesystem review for the [first real comparisons](ROADMAP.md#first-real-comparisons) is recorded in [ADR 0027](adr/0027-filesystem-containment-evidence.md). The browser protections and isolation tests of [US-030](stories/US-030.md) landed. The remaining risk in [ADR 0031](adr/0031-browser-isolation-review.md) is accepted for the maintainer's own committed, staged and working copy changes on macOS. [US-031](stories/US-031.md) landed and opens them in the viewer. See [ADR 0032](adr/0032-open-repository.md). [US-033](stories/US-033.md) added refresh and [US-034](stories/US-034.md) the working copy. Other platforms remain open.
-3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). Browser isolation and the system opener remain open for review.
-4. Close the remaining differences from Git listed in [US-034](stories/US-034.md#outcome), first the submodule that moved to another commit, because nothing shows that it is missing. [US-035](stories/US-035.md) closed the one for `git add -N`.
+3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). Browser isolation remains open for review. The system opener was tested once with Chrome ([ADR 0032](adr/0032-open-repository.md)).
+4. [Before sharing with others](ROADMAP.md#before-sharing-with-others) lists what a wider use needs: the browser risk, submodules that moved to another commit, and the other differences from Git. None of the maintainer's three repositories checked has these cases. After the first clarity work, test the two ways to block outside connections.
 5. If the application suite fails again in the refresh scenario, use the reported line to find the cause.
 
 ## Open technical decisions
