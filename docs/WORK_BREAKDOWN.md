@@ -103,7 +103,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-035](stories/US-035.md) | Accept files marked with `git add -N` | US-034 | `landed` | Implementer (Claude Sonnet), Lead review |
 | [US-036](stories/US-036.md) | Show a part of very long lines | US-029, US-035 | `landed` | Implementer (Claude Opus), Lead review |
 | [US-037](stories/US-037.md) | Highlight what changed inside a line | US-036 | `landed` | Implementer (Claude Sonnet), Lead review |
-| [US-038](stories/US-038.md) | Show edits side by side | US-037 | `assigned` | Implementer (Claude Sonnet), Lead review |
+| [US-038](stories/US-038.md) | Show edits side by side | US-037 | `landed` | Implementer (Claude Sonnet), Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -153,7 +153,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 - **US-037:** Implementer, Claude Sonnet sub-agent. The brief fixes the rules, and only the viewer changes. Branch `feat/m2-us-037-inline-changes`, dedicated worktree `between-us-037/Code diff tool`, base `c07525a`. Returned once, because similarity counted tokens instead of their length. Reviewed and fast-forwarded `c8b1fd5`. All suites passed on integrated `main`.
 
-- **US-038:** Implementer, Claude Sonnet sub-agent. The brief fixes the layout, and only the viewer changes. Branch `feat/m2-us-038-side-by-side`, dedicated worktree `between-us-038/Code diff tool`.
+- **US-038:** Implementer, Claude Sonnet sub-agent. The brief fixes the layout, and only the viewer changes. Branch `feat/m2-us-038-side-by-side`, dedicated worktree `between-us-038/Code diff tool`, base `efde96a`. Reviewed and fast-forwarded `731e91a`. All suites passed on integrated `main`.
 
 ## Later milestones
 
