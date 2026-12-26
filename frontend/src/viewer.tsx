@@ -2,11 +2,11 @@
 import "./webrtc";
 import { render } from "preact";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { byteLength, displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Row, type Cut, type JoinedHunk, type JoinedText, type Content, type ShownDetail, type RefreshFailure, type RefreshOutcome } from "./contract";
+import { byteLength, displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Content, type ShownDetail, type RefreshFailure, type RefreshOutcome } from "./contract";
 import { createViewerChannel } from "./channel";
+import { count, TextDiff } from "./text-diff";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
-const rowMarks = { context: " ", addition: "+", deletion: "−" } as const;
 const modeLabels = { "100644": "Regular file", "100755": "Executable file", "120000": "Symbolic link", "160000": "Submodule" } as const;
 
 const closedLabels = { lockfile: "Lockfile", large: "Large file", deferred: "Not loaded" } as const;
@@ -31,7 +31,6 @@ const refreshFailures: Record<RefreshFailure, string> = {
 type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; problem?: boolean; session?: Session; comparison?: Comparison; selected?: string; detail?: ShownDetail };
 type Detail = ShownDetail["detail"];
 
-function count(value: number) { return value.toLocaleString("en-US"); }
 function readyMessage({ listed }: Comparison, outcome?: RefreshOutcome) {
   if (outcome && outcome !== "refreshed") return refreshFailures[outcome];
   if (outcome) return listed ? "Comparison refreshed" : "Comparison refreshed. Changed files not listed";
@@ -46,43 +45,6 @@ function loadingMessage(comparison?: Comparison, progress?: Progress, detail?: S
 function pathLabel(hex: string | null) { return hex === null ? "—" : displayBytes(hex); }
 function filePath(file: FileChange) { return pathLabel(file.newPath ?? file.oldPath); }
 function modeLabel(mode: FileChange["oldMode"]) { return mode === null ? "—" : `${modeLabels[mode]} (${mode})`; }
-
-function CutLabel({ cut, text }: { cut: Cut; text: string }) {
-  const missing = cut.before + cut.after;
-  return <span class="line-cut">Shortened: {count(missing)} of {count(missing + byteLength(text))} bytes not shown</span>;
-}
-
-// The rows of one page. A loaded page never changes, so it is rendered once.
-function Rows({ rows }: { rows: Row[] }) {
-  return useMemo(() => <>{rows.map(row => <div key={`${row.old ?? "-"}:${row.new ?? "-"}`} role="row" class={`diff-row ${row.kind}`}>
-    <span role="cell" class="line-number old-number">{row.old ?? ""}</span>
-    <span role="cell" class="line-number new-number">{row.new ?? ""}</span>
-    <span role="cell" class="line-mark" aria-label={row.kind}>{rowMarks[row.kind]}</span>
-    <code role="cell" class="line-text">{row.cut && <CutLabel cut={row.cut} text={row.text} />}{row.cut && row.cut.before > 0 && <span class="line-gap">…</span>}{displayText(row.text)}{row.cut && row.cut.after > 0 && <span class="line-gap">…</span>}{row.ending !== "lf" && <span class="line-ending">{row.ending === "crlf" ? " CRLF" : " No newline"}</span>}</code>
-  </div>)}</>, [rows]);
-}
-
-function TextHunk({ hunk }: { hunk: JoinedHunk }) {
-  return <section class="hunk" aria-label="Diff hunk">
-    <h3 class="hunk-header">@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@</h3>
-    <div class="hunk-rows" role="table" aria-label="Unified diff lines">
-      {hunk.pieces.map((rows, index) => <Rows key={index} rows={rows} />)}
-    </div>
-  </section>;
-}
-
-// Hunks are only added at the end, so their position identifies them. The start
-// of a hunk can change when its next rows arrive.
-function TextDiff({ detail, loading, more }: { detail: JoinedText; loading: boolean; more: () => void }) {
-  if (detail.hunks.length === 0) return <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div>;
-  return <>
-    {detail.hunks.map((hunk, index) => <TextHunk key={index} hunk={hunk} />)}
-    {detail.received < detail.total && <div class="more-rows">
-      <p id="rows-shown">Showing {count(detail.received)} of {count(detail.total)} rows</p>
-      <button id="more" class="read-button" type="button" aria-describedby="rows-shown" aria-disabled={loading} onClick={more}>Show more</button>
-    </div>}
-  </>;
-}
 
 function Contents({ old, next }: { old: Content | null; next: Content | null }) {
   const value = (content: Content | null) => content === null ? <dd>—</dd> :

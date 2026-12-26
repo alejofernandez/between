@@ -15,6 +15,7 @@ const longDirectory = new URL("../../test-results/us-029/", import.meta.url);
 const refreshDirectory = new URL("../../test-results/us-033/", import.meta.url);
 const workingDirectory = new URL("../../test-results/us-034/", import.meta.url);
 const shortenedDirectory = new URL("../../test-results/us-036/", import.meta.url);
+const marksDirectory = new URL("../../test-results/us-037/", import.meta.url);
 const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
@@ -670,6 +671,145 @@ async function shortenedComparison({ page, frame, engine }) {
 
 // Generated RPC responses for lists the synthetic demo does not contain. The
 // actual host and viewer validate them; the backend paging has its own HTTP test.
+// US-037: one edit of each kind, each between unchanged lines. All text is invented.
+const marked = [
+  // [old line, new line, marked old parts, marked new parts]
+  ['const fruit = "apple";', 'const fruit = "pear";', ["apple"], ["pear"]],
+  ["send(first, last);", "send(first, middle, last);", [], ["middle, "]],
+  ["\treturn fruit;", "    return fruit;", ["\\t"], ["    "]],
+  ["let basket = 1;   // for now   ", "let basket = 1;", ["   // for now   "], []],
+  ['status("🚀 ready");', 'status("🎉 ready");', ["🚀"], ["🎉"]],
+  ['thumb("👍🏽", "❤️");', 'thumb("👍🏿", "💙");', ["👍🏽", "❤️"], ["👍🏿", "💙"]],
+  ['place = "café cafe\u0301";', 'place = "cafè cafe\u0300";', ["café cafe\u0301"], ["cafè cafe\u0300"]],
+  ['title = "<b>old</b> \u202e end";', 'title = "<i>new</i> \u2066 end";', ["b", "old", "b", "\\u{202e}"], ["i", "new", "i", "\\u{2066}"]],
+  ["from 🇪🇸 to here", "from 🇪🇪 to here", ["🇪🇸"], ["🇪🇪"]],
+  ["office = fi ffl waffle;", "office = fi ffl muffin;", ["waffle"], ["muffin"]],
+  ["throw the whole thing away", "nothing(here, is, shared);", [], []],
+];
+const shownLine = line => line.replaceAll("\t", "\\t").replaceAll("\u202e", "\\u{202e}").replaceAll("\u2066", "\\u{2066}");
+// A block of this file lies across the first two pages: rows 2,048 and 2,049.
+const pagedLine = (number, word) => `item_${number} = "${number >= 4 && (number - 4) % 3 === 0 ? word : "same"}";`;
+function prepareMarks({ git, write }) {
+  const paged = word => Array.from({ length: 2400 }, (_, index) => `${pagedLine(index + 1, word)}\n`).join("");
+  const notes = side => [...marked.flatMap((entry, index) => [entry[side], `// part ${index}`]),
+    ...side === 0 ? ["total = price * count;"] : ["// rounding happens later", "total = price * quantity;"], "// end", ""].join("\n");
+  write("notes.js", notes(0));
+  write("paged.txt", paged("old"));
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "notes");
+  write("notes.js", notes(1));
+  write("paged.txt", paged("new"));
+  git("add", "--all");
+}
+
+// Where every character, line and table is, in the order they are shown.
+function geometry(rows) {
+  return rows.evaluateAll(nodes => nodes.map(node => {
+    const box = element => { const { x, y, width, height } = element.getBoundingClientRect(); return [x, y, width, height]; };
+    const cell = node.querySelector(".line-text");
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    const characters = [];
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      let at = 0;
+      for (const character of text.data) {
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at += character.length);
+        const { x, y, width } = range.getBoundingClientRect();
+        characters.push([character, x, y, width]);
+      }
+    }
+    return { row: box(node), cell: box(cell), table: node.closest(".hunk-rows").scrollWidth, characters };
+  }));
+}
+
+// The lowest contrast of the text of a mark with its own background.
+function contrast(marks) {
+  return marks.evaluateAll(nodes => Math.min(...nodes.map(node => {
+    const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(value => value / 255)
+      .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+    const style = getComputedStyle(node);
+    // A transparent background would make this measure the wrong color.
+    if (!/^rgb\(/.test(style.backgroundColor) || style.backgroundColor === getComputedStyle(node.closest(".diff-row")).backgroundColor) return 0;
+    const [low, high] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => a - b);
+    return (high + 0.05) / (low + 0.05);
+  })));
+}
+
+async function marksComparison({ page, frame, engine }) {
+  await listed(frame, ["notes.js|Modified", "paged.txt|Modified"]);
+  await selectFile(frame, "notes.js");
+  const rows = frame.locator(".diff-row");
+  const shown = () => rows.evaluateAll(nodes => nodes.filter(node => !node.classList.contains("context")).map(node => [
+    node.classList.contains("deletion") ? "-" : "+",
+    node.querySelector(".line-text").textContent,
+    [...node.querySelectorAll(".line-text .mark")].map(mark => mark.textContent),
+  ]));
+  const expected = [
+    ...marked.flatMap(([old, next, oldMarks, newMarks]) => [["-", shownLine(old), oldMarks], ["+", shownLine(next), newMarks]]),
+    ["-", "total = price * count;", ["count"]], ["+", "// rounding happens later", []], ["+", "total = price * quantity;", ["quantity"]],
+  ];
+  check(JSON.stringify(await shown()) === JSON.stringify(expected), "marked text, and complete lines");
+  for (const [, text] of expected.slice(0, 4)) {
+    check(await frame.getByRole("cell", { name: text.trim(), exact: true }).count() === 1, "a cell is named by its complete line");
+  }
+  check(await frame.locator(".line-text *:not(span.mark):not(.line-ending)").count() === 0, "only mark elements in lines");
+  const marks = frame.locator(".mark");
+  check(await contrast(marks) >= 4.5, "contrast of text on a mark");
+  if (visual && engine === "chromium") await capture(page, "marks", marksDirectory);
+  if (visual && engine === "chromium") {
+    await rows.last().evaluate(node => node.scrollIntoView({ block: "end" }));
+    await capture(page, "marks-lower", marksDirectory);
+    await rows.first().evaluate(node => node.closest(".file-detail").scrollTo(0, 0));
+  }
+  await page.emulateMedia({ forcedColors: "active" });
+  const child = page.frames().find(candidate => candidate !== page.mainFrame());
+  // Not every engine can emulate forced colors.
+  if (await child.evaluate(() => matchMedia("(forced-colors: active)").matches)) {
+    check(await marks.evaluateAll(nodes => nodes.every(node => getComputedStyle(node).textDecorationLine === "underline")), "underlined in forced colors");
+    if (visual && engine === "chromium") await capture(page, "marks-forced-colors", marksDirectory);
+  }
+  await page.emulateMedia({ forcedColors: "none" });
+
+  // The same lines without the mark elements are the layout without marks.
+  const withMarks = await geometry(rows);
+  await rows.evaluateAll(nodes => {
+    for (const node of nodes) {
+      const cell = node.querySelector(".line-text");
+      for (const mark of cell.querySelectorAll(".mark")) mark.replaceWith(mark.textContent);
+      cell.normalize();
+    }
+  });
+  check(await marks.count() === 0, "marks removed for the comparison");
+  const without = await geometry(rows);
+  check(withMarks.length === without.length, "same lines");
+  for (const [index, row] of withMarks.entries()) {
+    const other = without[index];
+    check(JSON.stringify([row.row, row.cell, row.table]) === JSON.stringify([other.row, other.cell, other.table]), "same line positions and width");
+    // Text in several elements is rounded to subpixels in another way.
+    check(row.characters.length === other.characters.length && row.characters.every(([character, x, y], at) =>
+      character === other.characters[at][0] && Math.abs(x - other.characters[at][1]) < 1 && Math.abs(y - other.characters[at][2]) < 1), "no character moves");
+  }
+
+  await selectFile(frame, "paged.txt");
+  check(await rows.count() === 2048, "first page");
+  const last = rows.nth(2047);
+  check(await last.locator(".line-text").textContent() === pagedLine(1537, "old"), "a deletion ends the first page");
+  check(await last.locator(".mark").count() === 0, "no marks while the block can continue");
+  check((await rows.nth(2043).locator(".mark").textContent()) === "old", "complete blocks of the first page are marked");
+  const before = await rows.nth(2043).evaluate(node => { node.scrollIntoView({ block: "center" }); return node.getBoundingClientRect().top; });
+  await frame.locator("#more").click();
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  await rows.nth(2048).waitFor();
+  check((await last.locator(".mark").textContent()) === "old" && (await rows.nth(2048).locator(".mark").textContent()) === "new", "marked once the block is complete");
+  check(await rows.nth(2043).evaluate(node => node.getBoundingClientRect().top) === before, "rows stay in place");
+  if (visual && engine === "chromium") {
+    await last.evaluate(node => node.scrollIntoView({ block: "center" }));
+    await capture(page, "marks-across-pages", marksDirectory);
+  }
+}
+
 const pageFiles = 700;
 function generatedFile(number) {
   const path = Buffer.from(`src/module-${String(Math.ceil(number / 100)).padStart(2, "0")}/file-${String(number).padStart(4, "0")}.ts`).toString("hex");
@@ -885,6 +1025,7 @@ async function main() {
         ["working copy comparison of a repository", ["HEAD", "WORK"], "HEAD → working copy", workingComparison, prepareWorking],
         ["missing final newline across pages", ["HEAD", "INDEX"], "HEAD → staged changes", unfinishedComparison, prepareUnfinished],
         ["shortened lines of a repository", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedComparison, prepareShortened],
+        ["marks inside edited lines", ["HEAD", "INDEX"], "HEAD → staged changes", marksComparison, prepareMarks],
       ]) {
         stage = title;
         await repositoryComparison(browser, name, args, text, scenario, prepare);
