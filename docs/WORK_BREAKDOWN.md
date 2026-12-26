@@ -111,6 +111,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-043](stories/US-043.md) | Give the space of the headers to the code | US-042 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-044](stories/US-044.md) | Show the changed files as a slim tree | US-043 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-045](stories/US-045.md) | Show international names as written | US-044 | `landed` | Claude Sonnet sub-agent, Lead review |
+| [US-046](stories/US-046.md) | Compare by short commit ID and HEAD~1 | US-045 | `assigned` | Claude Opus sub-agent, Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -175,6 +176,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-044:** Claude Sonnet sub-agent. Branch `feat/m2-us-044-file-tree`, base `5a9d97c`. The Lead read the complete diff of the viewer, looked at the captures, compared the tree with Git on real files, and asked for one missing test and a lower head in narrow windows. Then fast-forwarded. All suites passed on integrated `main`.
 
 - **US-045:** Claude Sonnet sub-agent. Branch `feat/m2-us-045-international-names`, base `e21a7c3`. The Lead read the complete diff of the viewer, looked at the captures, compared generated names with a decoder of its own, and asked for three changes: unfinished Korean syllables, spaces, and copying the path. Then fast-forwarded. All suites passed on integrated `main`.
+
+- **US-046:** Claude Opus sub-agent, because a subtle mistake would show a different commit than the one asked for. Branch `feat/m2-us-046-commit-names`, dedicated worktree `between-us-046/Code diff tool`.
 
 ## Later milestones
 
