@@ -22,7 +22,7 @@ The `check` script independently rebuilds assets in memory and compares exact by
 
 ## Contract and implementation notes
 
-[docs/API.md](../docs/API.md) is the reference for the routes, RPC version 7, the limits and the message channel. These notes cover only how the backend and viewer implement it.
+[docs/API.md](../docs/API.md) is the reference for the routes, RPC version 8, the limits and the message channel. These notes cover only how the backend and viewer implement it.
 
 **Demo data.** `--demo` builds fixed captured entries before it issues a ticket, without reading a repository or any file. Demo A has 14 changed files, including an empty file, a shortened line and three closed files: a lockfile, a large table, whose diff has two pages, and a table above 4 MiB. Demo B is an empty comparison. Object IDs are synthetic. `frontend/test-fixture.json` is used only by the frontend unit tests.
 

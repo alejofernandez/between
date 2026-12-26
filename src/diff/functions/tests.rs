@@ -115,11 +115,26 @@ fn r#match() {}
         &[
             "|top 3 5 11",
             "|first 13 13 13",
-            "mod outer > impl < T : Clone , const N : usize > fmt :: Display for Wrapper < T , { N } > where T : fmt :: Display ,|show 20 20 20",
+            "mod outer > impl<T: Clone, const N: usize> fmt::Display for Wrapper<T, { N }> where T: fmt::Display,|show 20 20 20",
             "mod outer > trait Shape|twice 23 23 23",
             "|match 26 26 26",
         ],
     );
+}
+
+#[test]
+fn rust_headers_have_the_usual_spaces_in_any_layout() {
+    for header in [
+        "impl<'a, T: Fn(u8) -> u8 + ?Sized> From<&'a mut [T; 2]> for (Outer<Inner<T>>, *const T)",
+        "impl !Send for Shelf",
+        "impl<T> Show for T where for<'a> &'a T: Into<Vec<T>>, T: Iterator<Item = u8>",
+    ] {
+        let tight = found(Rust, &format!("{header} {{ fn a() {{}} }}")).expect("clear");
+        assert_eq!(tight, [format!("{header}|a 1 1 1")]);
+    }
+    let one = found(Rust, "impl From<A> for B { fn a() {} }").expect("clear");
+    let other = found(Rust, "impl From < A >\tfor  B { fn a() {} }").expect("clear");
+    assert_eq!(one, other);
 }
 
 #[test]
@@ -261,6 +276,18 @@ function end(this: Window, a = '}') : void {}
                 "Box|go 17 17 17",
                 "|end 22 22 22",
             ],
+        );
+    }
+}
+
+/// The function is a value here, and its name is not declared.
+#[test]
+fn a_function_after_an_operator_is_no_declaration() {
+    for language in SCRIPTS {
+        finds(
+            language,
+            "List.prototype.each =\n  function each_item(a) {\n    a();\n  };\nfunction last() {}\n",
+            &["|last 5 5 5"],
         );
     }
 }

@@ -5,6 +5,28 @@ const MODIFIERS: [&str; 7] = [
     "pub", "const", "async", "unsafe", "extern", "default", "safe",
 ];
 
+/// The tokens of a header with the usual spaces, so that its layout in the file
+/// does not matter.
+fn header_text<'a>(tokens: impl Iterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    let mut last = "";
+    for token in tokens {
+        let open =
+            matches!(token, "(" | "[") && !matches!(last, "for" | "impl" | "where" | "dyn" | "mut");
+        let joined = matches!(
+            last,
+            "" | "<" | "(" | "[" | "&" | "::" | "." | "#" | "!" | "?" | "*"
+        ) || matches!(token, "<" | ">" | ")" | "]" | "," | ";" | ":" | "::" | ".")
+            || (open && last.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if !joined {
+            text.push(' ');
+        }
+        text.push_str(token);
+        last = token;
+    }
+    text
+}
+
 impl Finder<'_, '_, '_, '_> {
     /// The items between two positions. This recurses once for each container.
     pub(super) fn rust_items(
@@ -36,8 +58,8 @@ impl Finder<'_, '_, '_, '_> {
                     if depth == MAX_DEPTH {
                         return Err(Stop::Doubt);
                     }
-                    let header: Vec<_> = (at..end).map(|token| tokens.source(token)).collect();
-                    let inner = self.containers.add(container, " > ", header.join(" "));
+                    let header = header_text((at..end).map(|token| tokens.source(token)));
+                    let inner = self.containers.add(container, " > ", header);
                     self.rust_items(end + 1, close, Some(inner), depth + 1)?;
                 }
                 at = tokens.after(end);

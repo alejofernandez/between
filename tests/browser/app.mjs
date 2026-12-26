@@ -1186,7 +1186,7 @@ async function outlineComparison({ page, frame, engine }) {
 
   // Names and containers are text.
   await selectFile(frame, "hostile.rs");
-  const container = `impl Show < { name ( "${escaped(hostile.line)}" ) } > for Shelf`;
+  const container = `impl Show<{ name("${escaped(hostile.line)}") }> for Shelf`;
   const names = (await frame.locator(".function-row").allTextContents());
   same(names, [`Removed one() ${container}`, `Added two() ${container}`, `Changed __proto__() ${container}`], "hostile names");
   check(await frame.locator(".function-list img, .function-row img").count() === 0, "no markup from a name");
