@@ -40,3 +40,4 @@ Individual decision records will be added as the design and technical investigat
 - [0032 — Open a repository from the command line](0032-open-repository.md)
 - [0033 — Read the personal Git ignore file](0033-personal-ignore-file.md)
 - [0034 — Show a part of very long lines](0034-shortened-lines.md)
+- [0035 — Recognize functions with a small scanner](0035-recognize-functions.md)
