@@ -90,6 +90,9 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
     }
   }
 
+  // The scope that each other operation needs.
+  const scopes = { "diff:manifest": "diff:read", "diff:detail": "diff:read", "context:read": "context:read", "diff:refresh": "diff:refresh" };
+
   // Rules that span replies. Each reply was already validated alone.
   function follows(request, result) {
     if (request.op === "diff:refresh") {
@@ -100,6 +103,8 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       detail = undefined;
       return true;
     }
+    // Unchanged lines keep the position in the detail.
+    if (request.op === "context:read") return true;
     if (request.op === "diff:manifest") return list.add(result);
     if (request.op === "diff:detail" && result.detail.kind === "text") return detail.pages.add(result.detail);
     // No other kind has a next page.
@@ -115,9 +120,8 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       return;
     }
     const request = event.data;
-    const scope = request.op === "diff:refresh" ? "diff:refresh" : "diff:read";
     if (request.op !== "session:read" &&
-        (!session || session.comparison !== request.resource || session.generation !== request.generation || !session.scopes.includes(scope))) {
+        (!session || session.comparison !== request.resource || session.generation !== request.generation || !session.scopes.includes(scopes[request.op]))) {
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
     }
@@ -138,8 +142,13 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
     }
     // A later page must be the exact next one of the detail read just before.
     // Every other request discards that detail, but a refresh only when it
-    // succeeds.
+    // succeeds, and unchanged lines never do. They must all be in one gap of it.
     const { op, fileId, open, after } = request;
+    const gap = op === "context:read" && detail?.fileId === fileId && detail.open === open ? detail.pages.gap(request.start, request.count) : undefined;
+    if (op === "context:read" && !gap) {
+      revoke("Viewer request denied. Start a new Between invocation.");
+      return;
+    }
     if (op === "session:read" || op === "diff:manifest") detail = undefined;
     else if (op === "diff:detail") {
       if (after === 0) detail = { fileId, open, pages: createDetailAssembly() };
@@ -153,7 +162,7 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       if (state !== "connected" || port !== channel) return;
       if (reply === null) {
         revoke("Request denied or session expired. Start a new Between invocation.");
-      } else if (validReply(reply, request, file || undefined) && follows(request, reply.result)) {
+      } else if (validReply(reply, request, file || undefined, gap) && follows(request, reply.result)) {
         if (request.op === "session:read") session = reply.result;
         channel.postMessage(reply);
       } else {

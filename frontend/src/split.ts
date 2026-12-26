@@ -34,6 +34,14 @@ export type Line = { full: Cell } | { full?: undefined; old?: Cell; new?: Cell }
 // Lines that are rendered together. `first` is the first of their rows.
 export type Unit = { first: Row; lines: Line[] };
 
+const unitsOfLines = new WeakMap<readonly Row[], Unit>();
+/** Unchanged lines that were shown on request. They always give the same unit. */
+export function contextUnit(rows: readonly Row[]): Unit {
+  let unit = unitsOfLines.get(rows);
+  if (!unit) unitsOfLines.set(rows, unit = { first: rows[0], lines: rows.map(row => ({ old: { row }, new: { row } })) });
+  return unit;
+}
+
 // Keeps the layout of one diff while its pages arrive. A unit that no later page
 // can change is made once: the context rows of a page, the rows of a page of an
 // added or deleted file, and a complete block.

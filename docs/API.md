@@ -1,10 +1,10 @@
 # Browser and CLI API
 
-This is the contract between the `between` process and the page it serves. It covers RPC version 8. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
+This is the contract between the `between` process and the page it serves. It covers RPC version 9. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
 
 The API is internal. The only supported client is the viewer embedded in the same binary, so a version is replaced, not kept alongside older ones.
 
-**This page is tested.** Each `request` below is sent to the demo backend, and the answer must equal the `reply` that follows it. The demo has no `unavailable` detail, so that example is compared with another synthetic file. The demo cannot refresh, so the `refresh_request` examples are sent to the backend of a synthetic repository, and the demo must deny them. The browser validator must accept every example. The limits block must equal the constants in the browser code, and those that the backend shares. See [Changing the API](#changing-the-api).
+**This page is tested.** Each `request` below is sent to the demo backend, and the answer must equal the `reply` that follows it. The demo has no `unavailable` detail, so that example is compared with another synthetic file. The demo cannot refresh or show unchanged lines, so the `refresh_request` and `context_request` examples are sent to the backend of a synthetic repository, and the demo must deny them. The browser validator must accept every example. The limits block must equal the constants in the browser code, and those that the backend shares. See [Changing the API](#changing-the-api).
 
 ## Overview
 
@@ -74,7 +74,7 @@ The host treats any error as final. It ends the session in the page and asks for
 
 If the comparison cannot be captured, `between` prints one line on standard error and exits with a failure code, without a URL. An interruption during the capture does the same.
 
-An `unavailable` detail, a failed refresh or a rejected request does not count as activity. A running request does not extend a lifetime either: when one ends during a refresh, the refresh stops and gets no reply.
+An `unavailable` detail, unchanged lines that were not sent, a failed refresh or a rejected request does not count as activity. A running request does not extend a lifetime either: when one ends during a refresh, the refresh stops and gets no reply.
 
 ## RPC
 
@@ -85,11 +85,12 @@ A request has the protocol version `v`, an `id` chosen by the caller (a positive
 | [`session:read`](#sessionread) | `session:read` | `null` | None |
 | [`diff:manifest`](#diffmanifest) | `diff:read` | Comparison ID | `generation`, `after` |
 | [`diff:detail`](#diffdetail) | `diff:read` | Comparison ID | `generation`, `fileId`, `open`, `after` |
+| [`context:read`](#contextread) | `context:read` | Comparison ID | `generation`, `fileId`, `open`, `start`, `count`, `edge` |
 | [`diff:refresh`](#diffrefresh) | `diff:refresh` | Comparison ID | `generation` |
 
-Only a comparison with staged or working copy changes has the scope `diff:refresh`. Two commits cannot change, and neither can the demo, so their sessions do not get it.
+Each scope allows only its own operations. Every comparison of a repository has the scope `context:read`, and the demo does not. Only a comparison with staged or working copy changes has the scope `diff:refresh`. Two commits cannot change, and neither can the demo, so their sessions do not get `diff:refresh`.
 
-The backend works on one request at a time, and the viewer waits for each reply before sending the next request. The usual order is `session:read`, then `diff:manifest` until the list is complete, then `diff:detail` for each file the user selects, with more pages of a long diff when the user asks for them.
+The backend works on one request at a time, and the viewer waits for each reply before sending the next request. The usual order is `session:read`, then `diff:manifest` until the list is complete, then `diff:detail` for each file the user selects, with more pages of a long diff or unchanged lines when the user asks for them.
 
 Shared values:
 
@@ -102,12 +103,12 @@ Shared values:
 Returns what this session may read.
 
 ```json request
-{"v": 8, "id": 1, "op": "session:read", "resource": null}
+{"v": 9, "id": 1, "op": "session:read", "resource": null}
 ```
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 1,
   "result": {"comparison": "demo-a", "generation": 1, "scopes": ["session:read", "diff:read"]}
 }
@@ -118,12 +119,12 @@ Returns what this session may read.
 Returns the changed files, one page at a time. `after` is the number of files already received, so the first request uses 0. A page holds as many files as fit in one reply.
 
 ```json request
-{"v": 8, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
+{"v": 9, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
 ```
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 2,
   "result": {
     "id": "demo-a",
@@ -184,7 +185,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 15,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -197,7 +198,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 15,
   "result": {
     "id": "demo-a",
@@ -208,6 +209,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
       "total": 1,
       "after": 0,
       "outline": null,
+      "rest": 0,
       "hunks": [
         {
           "oldStart": 1,
@@ -245,6 +247,7 @@ A page holds the next consecutive rows of the diff: as many as fit in one reply,
 | `total` | Rows in the whole diff, on all pages |
 | `after` | The position from the request |
 | `outline` | The [functions that changed](#changed-functions), or `null` |
+| `rest` | Unchanged lines after the last hunk of the complete diff, the same on every page. The line numbers say how many lines are hidden elsewhere |
 | `hunks` | The hunks of this page |
 
 The diff is complete when `after` plus the number of rows on the page equals `total`. Until then, request the next page with `after` set to the number of rows received so far. An `after` at or above `total` is denied, except 0 for an empty diff. A page has at least one row unless `total` is 0, which is the case for an added or deleted empty file.
@@ -255,7 +258,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 18,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -268,7 +271,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 18,
   "result": {
     "id": "demo-a",
@@ -279,6 +282,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
       "total": 2060,
       "after": 2048,
       "outline": null,
+      "rest": 2,
       "hunks": [
         {
           "oldStart": 5002,
@@ -326,7 +330,7 @@ The diff is always complete and correct, but not always the shortest. Above 2,00
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 21,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -339,7 +343,7 @@ The diff is always complete and correct, but not always the shortest. Above 2,00
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 21,
   "result": {
     "id": "demo-a",
@@ -355,6 +359,7 @@ The diff is always complete and correct, but not always the shortest. Above 2,00
         ],
         "other": {"deletions": 1, "additions": 1}
       },
+      "rest": 0,
       "hunks": [
         {
           "oldStart": 1,
@@ -422,7 +427,7 @@ Only the first difference is shown. The rest of the line can contain more.
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 9,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -435,7 +440,7 @@ Only the first difference is shown. The rest of the line can contain more.
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 9,
   "result": {
     "id": "demo-a",
@@ -446,6 +451,7 @@ Only the first difference is shown. The rest of the line can contain more.
       "total": 1,
       "after": 0,
       "outline": null,
+      "rest": 0,
       "hunks": [
         {
           "oldStart": 0,
@@ -469,7 +475,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 10,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -482,7 +488,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 10,
   "result": {
     "id": "demo-a",
@@ -503,7 +509,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 17,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -516,7 +522,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 17,
   "result": {
     "id": "demo-a",
@@ -527,6 +533,7 @@ Loading it on request:
       "total": 8,
       "after": 0,
       "outline": null,
+      "rest": 0,
       "hunks": [
         {
           "oldStart": 3,
@@ -555,7 +562,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 3,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -568,7 +575,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 3,
   "result": {
     "id": "demo-a",
@@ -589,7 +596,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 5,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -602,7 +609,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 5,
   "result": {
     "id": "demo-a",
@@ -619,7 +626,7 @@ The recorded commit of a submodule.
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 16,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -632,7 +639,7 @@ The recorded commit of a submodule.
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 16,
   "result": {
     "id": "demo-a",
@@ -653,7 +660,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json request
 {
-  "v": 8,
+  "v": 9,
   "id": 8,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -666,7 +673,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json reply
 {
-  "v": 8,
+  "v": 9,
   "id": 8,
   "result": {"id": "demo-a", "generation": 1, "fileId": "f6", "detail": {"kind": "metadata"}}
 }
@@ -686,16 +693,103 @@ The detail cannot be shown. The rest of the comparison stays usable. No file of 
 | `changed` | Only with `open`: the working file no longer matches the comparison, or cannot be opened safely |
 | `unreadable` | Only with `open`: the Git object is missing or damaged |
 
+### context:read
+
+Returns unchanged lines that the detail of a text file leaves out, for example between two hunks. The request names a range of lines on the new side: `start` is the first one, and `count` is 1 to 500. `fileId` and `open` are those of the detail.
+
+```json context_request
+{
+  "v": 9,
+  "id": 21,
+  "op": "context:read",
+  "resource": "65656565656565656565656565656565",
+  "generation": 1,
+  "fileId": "f1",
+  "open": false,
+  "start": 101,
+  "count": 2,
+  "edge": "start"
+}
+```
+
+```json context_reply
+{
+  "v": 9,
+  "id": 21,
+  "result": {
+    "id": "65656565656565656565656565656565",
+    "generation": 1,
+    "fileId": "f1",
+    "start": 101,
+    "context": {
+      "kind": "lines",
+      "rows": [
+        {"kind": "context", "old": 101, "new": 101, "text": "line 101", "ending": "lf", "cut": null},
+        {"kind": "context", "old": 102, "new": 102, "text": "line 102", "ending": "lf", "cut": null}
+      ]
+    }
+  }
+}
+```
+
+The complete range must be hidden, and inside one gap: before the first hunk, between two hunks, or after the last one. Any other range is denied. It is never answered with a part of it. The same holds for a file without unchanged text, such as an added, deleted or binary one, and for a closed file without `open`. The lines come from the captured comparison, never from the current files.
+
+The rows have the shape of the rows in a [text](#text) detail, and are the complete range. If they do not fit in one reply, they are fewer whole rows, at least one, from one end of the range. `edge` says which: `start` or `end`, the end that touches rows already shown. `start` in the reply repeats the request.
+
+`context` can also be:
+
+| `kind` | Meaning |
+| --- | --- |
+| `wait` | Too many lines were read. `seconds`, from 1 to 300, says when the next request can be sent |
+| `unavailable` | The lines cannot be shown, for the same [reasons](#unavailable) as a detail |
+
+```json context_request
+{
+  "v": 9,
+  "id": 22,
+  "op": "context:read",
+  "resource": "65656565656565656565656565656565",
+  "generation": 1,
+  "fileId": "f1",
+  "open": false,
+  "start": 101,
+  "count": 500,
+  "edge": "end"
+}
+```
+
+```json context_reply
+{
+  "v": 9,
+  "id": 22,
+  "result": {
+    "id": "65656565656565656565656565656565",
+    "generation": 1,
+    "fileId": "f1",
+    "start": 101,
+    "context": {"kind": "wait", "seconds": 5}
+  }
+}
+```
+
+A session can read 2,000 lines at once, and earns 5 more each second, up to 2,000. A request costs its `count`, but at least 20. It is charged once it is authorized, before any work, also if the range is then denied or unavailable. A refused request costs nothing.
+
+- The first refusal asks to wait until the allowance suffices, but at least 5 seconds. Each later refusal doubles this minimum, up to 300 seconds. The minimum halves for each 300 seconds without a refusal.
+- During a wait, every `context:read` is refused, in every file and generation. A refresh changes nothing about it. The other operations are not affected.
+- A request during a wait is early. It is refused again and never shortens the wait. The fifth early request in one session gets status 403 and ends the session.
+
+The limit bounds work and reading in bulk. It does not protect lines that a viewer may read: see the [threat model](THREAT_MODEL.md).
+
 ### diff:refresh
 
 Reads the staged changes, the working copy, or both again, for the same comparison. Everything chosen at the start stays: the folder, and the commit on the other side even if its branch has moved. The request says only which `generation` is shown now, and has no other parameter. Nothing refreshes a comparison unless this request is sent.
 
 ```json refresh_request
-{"v": 8, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
+{"v": 9, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
 ```
 
 ```json refresh_reply
-{"v": 8, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
+{"v": 9, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
 ```
 
 After `refreshed`, the generation is exactly the next one. The earlier list, its file IDs and its details are no longer valid, so start again with `diff:manifest`.
@@ -703,11 +797,11 @@ After `refreshed`, the generation is exactly the next one. The earlier list, its
 A refresh that fails for an ordinary reason is a normal reply with the same generation. The earlier comparison stays complete, and reading it can continue, also in the middle of a long diff:
 
 ```json refresh_request
-{"v": 8, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
+{"v": 9, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
 ```
 
 ```json refresh_reply
-{"v": 8, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
+{"v": 9, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
 ```
 
 | `outcome` | Meaning |
@@ -739,6 +833,8 @@ These are the values the browser checks, in the names used by `frontend/src/cont
   "outlineBytes": 65536,
   "textBytes": 262144,
   "responseBytes": 262144,
+  "contextLines": 500,
+  "contextWait": 300,
   "line": 131072,
   "field": 4096,
   "cutText": 512,
@@ -752,6 +848,7 @@ These are the values the browser checks, in the names used by `frontend/src/cont
 - `files`, `pathBytes`: changed files, and hexadecimal path bytes, in a listed comparison. `total` bounds the count of an unlisted one.
 - `hunks`, `rows`, `textBytes`: one page of a detail. `detailRows` is the most rows in all pages together, and `after` is always below it.
 - `functions`, `functionName`, `outlineBytes`: the [functions that changed](#changed-functions) in one detail, the bytes of one name or container, and the encoded bytes of all together.
+- `contextLines`, `contextWait`: unchanged lines in one request, and the most seconds to wait.
 - `line`: the highest line number, and so the most lines on one side.
 - `field`, `path`: bytes in one complete line or hexadecimal field, and in one hexadecimal path.
 - `cutText`: bytes shown of a [shortened line](#shortened-lines). The complete line is above `field` and at most `openBytes`.
@@ -783,6 +880,7 @@ In addition to checking each message, both sides check the sequence:
 - the pages of a detail must follow each other, with the same `total`. Line numbers must continue, `continues` must be correct, nothing can follow a line without a line ending on the same side, and every complete hunk must have a change;
 - the functions of a detail must be in the order of its rows, and no two on one side can overlap. The changed rows received so far must fit the counts of each function and of `other`, and equal them when the detail is complete;
 - a `closed` reply must match the reason in the list;
+- unchanged lines need their scope, and can be requested only for the file and the `open` value of the detail read last, and only for a complete range inside one gap of the pages received so far. The lines after the last hunk need the last page. The reply must have exactly the requested lines with the right numbers on both sides, or fewer from the `edge`. The position in the detail stays. During a wait, the viewer sends no such request;
 - a refresh needs its scope and the current generation. Only a `refreshed` reply with exactly the next generation replaces it, and discards the list and the detail. After any other outcome, the generation must be the same, and the list and the detail stay as they were.
 
 ## Changing the API

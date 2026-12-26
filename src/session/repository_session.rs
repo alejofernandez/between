@@ -1,5 +1,8 @@
 //! Repository-backed operations on one already authorized comparison.
-use super::{diff_wire as wire, *};
+use super::{
+    allowance::{Allowance, Refusal},
+    diff_wire as wire, *,
+};
 use crate::diff::DiffManifest;
 use crate::repository::{
     CapturedContent, CapturedEntryKind, LoadError, SnapshotComparison, SnapshotEndpoint,
@@ -49,6 +52,19 @@ pub enum RepositoryRequest<'a> {
         comparison_id: &'a str,
         generation: u64,
     },
+    /// Read unchanged lines that the detail of one selected file leaves out.
+    Context {
+        comparison_id: &'a str,
+        generation: u64,
+        request_id: u64,
+        file_id: &'a str,
+        open: bool,
+        /// The first line, on the new side.
+        start: u32,
+        count: u32,
+        /// The end of the range that touches rows already shown.
+        edge: Edge,
+    },
 }
 
 #[derive(PartialEq, Eq)]
@@ -81,6 +97,12 @@ pub enum RepositoryResponse {
     Detail {
         generation: u64,
         unavailable: bool,
+        bytes: Vec<u8>,
+    },
+    /// Fully encoded envelope. Only lines that were read are activity.
+    Context {
+        generation: u64,
+        read: bool,
         bytes: Vec<u8>,
     },
     Refreshed {
@@ -142,6 +164,16 @@ impl fmt::Debug for RepositoryResponse {
                 .debug_struct("Detail")
                 .field("generation", generation)
                 .field("unavailable", unavailable)
+                .field("byte_count", &bytes.len())
+                .finish_non_exhaustive(),
+            Self::Context {
+                generation,
+                read,
+                bytes,
+            } => f
+                .debug_struct("Context")
+                .field("generation", generation)
+                .field("read", read)
                 .field("byte_count", &bytes.len())
                 .finish_non_exhaustive(),
             Self::Refreshed { generation } => f
@@ -228,6 +260,8 @@ pub struct RepositorySessionManager {
     text: String,
     scopes: Vec<Scope>,
     owner: Mutex<SnapshotOwner>,
+    /// For unchanged lines. Nothing resets it during the session.
+    allowance: Mutex<Allowance>,
 }
 
 impl RepositorySessionManager {
@@ -261,10 +295,15 @@ impl RepositorySessionManager {
         let mutable = [comparison.effective_base, comparison.target]
             .iter()
             .any(|endpoint| matches!(endpoint, SnapshotEndpoint::Index | SnapshotEndpoint::Work));
-        let scopes = [Scope::SessionRead, Scope::DiffRead, Scope::DiffRefresh]
-            .into_iter()
-            .filter(|scope| scopes.contains(scope) && (*scope != Scope::DiffRefresh || mutable))
-            .collect();
+        let scopes = [
+            Scope::SessionRead,
+            Scope::DiffRead,
+            Scope::ContextRead,
+            Scope::DiffRefresh,
+        ]
+        .into_iter()
+        .filter(|scope| scopes.contains(scope) && (*scope != Scope::DiffRefresh || mutable))
+        .collect();
         let (lifecycle, ticket) = Lifecycle::create_with(limits, clock, random)?;
         Ok((
             Self {
@@ -273,6 +312,7 @@ impl RepositorySessionManager {
                 text,
                 scopes,
                 owner: Mutex::new(owner),
+                allowance: Mutex::default(),
             },
             ticket,
         ))
@@ -315,6 +355,9 @@ impl RepositorySessionManager {
             RepositoryRequest::Refresh { comparison_id, .. } => {
                 (Scope::DiffRefresh, Some(comparison_id))
             }
+            RepositoryRequest::Context { comparison_id, .. } => {
+                (Scope::ContextRead, Some(comparison_id))
+            }
         };
         if !self.scopes.contains(&scope) || resource.is_some_and(|id| id != self.comparison_id) {
             return Err(Error::Denied);
@@ -344,6 +387,19 @@ impl RepositorySessionManager {
                     && wire::valid_row(after)
             }
             RepositoryRequest::Refresh { generation, .. } => wire::valid_refresh(generation),
+            RepositoryRequest::Context {
+                generation,
+                request_id,
+                file_id,
+                start,
+                count,
+                ..
+            } => {
+                wire::valid_generation(generation)
+                    && wire::valid_request_id(request_id)
+                    && wire::selection(file_id).is_some()
+                    && wire::valid_range(start, count)
+            }
             RepositoryRequest::Session | RepositoryRequest::Comparison { .. } => true,
         };
         if !valid {
@@ -400,7 +456,8 @@ impl RepositorySessionManager {
             Ok(RepositoryResponse::Detail {
                 unavailable: true,
                 ..
-            } | RepositoryResponse::NotRefreshed { .. })
+            } | RepositoryResponse::Context { read: false, .. }
+                | RepositoryResponse::NotRefreshed { .. })
         );
         let outcome = outcome.and_then(project);
         // A terminal transition can cancel work and does not wait for this lock.
@@ -414,6 +471,13 @@ impl RepositorySessionManager {
         } else {
             self.lifecycle.complete(&mut state, presented, outcome)
         }
+    }
+
+    /// Take unchanged lines from the allowance of the session.
+    fn charge(&self, lines: u32) -> Result<Result<(), Refusal>, Error> {
+        let now = (self.lifecycle.clock)();
+        let mut allowance = self.allowance.lock().map_err(|_| Error::Unavailable)?;
+        Ok(allowance.take(lines, now))
     }
 
     fn execute(
@@ -524,11 +588,68 @@ impl RepositorySessionManager {
                 let generation = owner.refresh(generation, &self.lifecycle.cancelled)?;
                 Ok(RepositoryResponse::Refreshed { generation })
             }
+            RepositoryRequest::Context {
+                generation,
+                request_id,
+                file_id,
+                open,
+                start,
+                count,
+                edge,
+                ..
+            } => {
+                let snapshot = owner.snapshot(generation)?;
+                let cancelled = &self.lifecycle.cancelled;
+                let budget = wire::Budget::new(cancelled);
+                let range = wire::ContextRange {
+                    file_id,
+                    open,
+                    start,
+                    count,
+                    edge,
+                };
+                // Authorized, and nothing was computed yet: charge it here, once.
+                match self.charge(count)? {
+                    Ok(()) => (),
+                    Err(Refusal::End) => {
+                        // Like `complete`, this takes the lifecycle lock while
+                        // the owner is held, and never the other way around.
+                        self.lifecycle.revoke()?;
+                        return Err(Error::Denied.into());
+                    }
+                    Err(Refusal::Wait(seconds)) => {
+                        let id = &self.comparison_id;
+                        let bytes = wire::context_wait_reply(
+                            request_id, id, generation, range, seconds, &budget,
+                        )?;
+                        return Ok(RepositoryResponse::Context {
+                            generation,
+                            read: false,
+                            bytes,
+                        });
+                    }
+                }
+                let manifest =
+                    DiffManifest::new(snapshot, cancelled).map_err(wire::ConversionError::from)?;
+                let reply = wire::context_reply(
+                    request_id,
+                    &self.comparison_id,
+                    &manifest,
+                    range,
+                    |change| Ok(owner.load(change, cancelled)?),
+                    &budget,
+                )?;
+                Ok(RepositoryResponse::Context {
+                    generation,
+                    read: !reply.unavailable,
+                    bytes: reply.bytes,
+                })
+            }
         }
     }
 }
 
 mod rpc;
-pub use super::diff_wire::RefreshOutcome;
+pub use super::diff_wire::{Edge, RefreshOutcome};
 #[cfg(test)]
 mod tests;

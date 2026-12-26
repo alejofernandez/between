@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 
-const built = await build({ stdin: { contents: 'export * from "./src/text-diff.tsx"; export * from "./src/contract.ts"; export { h, render, options } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
-const { TextDiff, joinPage, displayText, h, render, options } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const built = await build({ stdin: { contents: 'export * from "./src/text-diff.tsx"; export * from "./src/contract.ts"; export * from "./src/context.ts"; export { h, render, options } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
+const { TextDiff, joinPage, displayText, addLines, failLines, h, render, options } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 
 class Node {
   constructor(type, name, data) { this.nodeType = type; this.localName = name; this.data = data; this.childNodes = []; this.parentNode = null; this.attributes = []; this.namespaceURI = "http://www.w3.org/1999/xhtml"; }
@@ -48,7 +48,7 @@ options.vnode = vnode => {
 
 let number = 0;
 const row = (kind, text, cut = null) => { number++; return { kind, old: kind === "addition" ? null : number, new: kind === "deletion" ? null : number, text, ending: "lf", cut }; };
-const page = (after, total, rows, continues = false) => ({ kind: "text", total, after, outline: null, hunks: [{ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }] });
+const page = (after, total, rows, continues = false) => ({ kind: "text", total, after, outline: null, rest: 0, hunks: [{ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }] });
 const show = (detail, root) => render(h(TextDiff, { detail, loading: false, more() {}, split: false, choose() {} }), root);
 const texts = root => root.all("line-text").map(cell => cell.textContent);
 const marks = root => root.all("mark").map(span => { assert.equal(span.localName, "span"); return span.textContent; });
@@ -181,6 +181,102 @@ test("the view switch marks the active view", () => {
     assert.deepEqual(group.childNodes.map(button => button.textContent), ["Side by side", "Unified"]);
     assert.deepEqual(group.childNodes.map(button => String(attribute(button, "aria-pressed"))), pressed);
   }
-  render(h(TextDiff, { detail: joinPage(undefined, { kind: "text", total: 0, after: 0, outline: null, hunks: [] }), loading: false, more() {}, split: true, choose() {} }), root);
+  render(h(TextDiff, { detail: joinPage(undefined, { kind: "text", total: 0, after: 0, outline: null, rest: 0, hunks: [] }), loading: false, more() {}, split: true, choose() {} }), root);
   assert.equal(root.all("view-switch").length, 0);
+});
+
+// US-041: a change at line 41 and one at line 81 of 700 lines.
+const line = (number, extra = {}) => ({ kind: "context", old: number, new: number, text: `line ${number}`, ending: "lf", cut: null, ...extra });
+const lines = (from, count, extra) => Array.from({ length: count }, (_, index) => line(from + index, extra));
+const changeAt = number => ({ oldStart: number, oldCount: 1, newStart: number, newCount: 1, continues: false, rows: [line(number, { kind: "deletion", new: null, text: "old" }), line(number, { kind: "addition", old: null, text: "new" })] });
+const gapped = (extra = {}) => joinPage(undefined, { kind: "text", total: 4, after: 0, outline: null, rest: 619, hunks: [changeAt(41), changeAt(81)], ...extra });
+const calls = [];
+const showContext = (detail, context, root, extra = {}) => render(h(TextDiff, { detail, context, loading: false, more() {}, split: false, choose() {}, allowed: true, show: (...call) => calls.push(call), ...extra }), root);
+const buttonsOf = root => root.all("gap-button").map(button => [button.textContent, attribute(button, "aria-label")]);
+// The numbers of the shown lines, and the text of the rows between them.
+const order = root => root.all("diff-rows")[0].childNodes.filter(node => node.localName === "div").flatMap(node => {
+  const name = node.class ?? node.getAttribute("class");
+  if (name === "gap-row") return [node.all("gap-count")[0].textContent];
+  if (name === "function-row") return [node.all("function-name")[0].textContent];
+  return /^(diff|split)-row/.test(name) ? [Number(node.all("new-number")[0].textContent || node.all("old-number")[0].textContent)] : [];
+});
+
+test("each gap says how many lines are hidden, and its buttons have full names", () => {
+  for (const split of [false, true]) {
+    const root = new Node(1, "main");
+    showContext(gapped(), undefined, root, { split });
+    assert.deepEqual(order(root), ["40 unchanged lines", ...split ? [41] : [41, 41], "39 unchanged lines", ...split ? [81] : [81, 81], "619 unchanged lines"]);
+    assert.deepEqual(buttonsOf(root), [
+      ["Show all", "Show all 40 unchanged lines, 1 to 40"], ["↑ Show 20 more", "Show 20 more unchanged lines above line 41"],
+      ["↓ Show 20 more", "Show 20 more unchanged lines below line 41"], ["Show all", "Show all 39 unchanged lines, 42 to 80"], ["↑ Show 20 more", "Show 20 more unchanged lines above line 81"],
+      ["↓ Show 100 more", "Show 100 more unchanged lines below line 81"],
+    ]);
+    showContext(gapped({ total: 9 }), undefined, root, { split });
+    assert.equal(root.all("gap-row").length, 2, "nothing after the last loaded hunk");
+    showContext(gapped(), undefined, root, { split, allowed: false });
+    assert.equal(root.all("gap-row").length, 3);
+    assert.equal(root.all("gap-button").length, 0);
+    showContext(gapped({ rest: 1 }), undefined, root, { split });
+    assert.equal(root.all("gap-count")[2].textContent, "1 unchanged line");
+    assert.deepEqual(buttonsOf(root).at(-1), ["Show it", "Show unchanged line 82"]);
+  }
+});
+
+test("a wait disables every button, and a failure removes those of its gap", () => {
+  const root = new Node(1, "main");
+  showContext(gapped(), undefined, root, { wait: 40 });
+  const disabled = () => root.all("gap-button").map(button => String(attribute(button, "aria-disabled")));
+  assert.deepEqual(new Set(disabled()), new Set(["true"]));
+  assert.ok(root.all("gap-note").length === 3 && root.all("gap-note").every(note => /Wait up to 40 seconds/.test(note.textContent)));
+  showContext(gapped(), undefined, root);
+  assert.deepEqual(new Set(disabled()), new Set(["false"]));
+  assert.equal(root.all("gap-note").length, 0);
+  showContext(gapped(), failLines(undefined, 42, "limit"), root);
+  assert.equal(root.all("gap-row")[1].all("gap-button").length, 0);
+  assert.match(root.all("gap-note")[0].textContent, /cannot be shown/);
+  assert.equal(root.all("gap-button").length, 3);
+});
+
+test("shown lines stand in their place, and a closed gap has no row", () => {
+  const detail = gapped({ rest: 0 });
+  for (const split of [false, true]) {
+    const root = new Node(1, "main");
+    const changed = at => split ? [at] : [at, at];
+    let context = addLines(undefined, 1, "end", lines(38, 3));
+    context = addLines(context, 42, "start", lines(42, 2));
+    showContext(detail, context, root, { split });
+    assert.deepEqual(order(root), ["37 unchanged lines", 38, 39, 40, ...changed(41), 42, 43, "37 unchanged lines", ...changed(81)]);
+    context = addLines(context, 42, "end", lines(60, 21));
+    context = addLines(context, 42, "start", lines(44, 16));
+    created = [];
+    showContext(detail, context, root, { split });
+    assert.deepEqual(order(root), ["37 unchanged lines", 38, 39, 40, ...changed(41), ...lines(42, 39).map(row => row.new), ...changed(81)]);
+    if (!split) assert.equal(created.length, 37, "only the new lines are rendered");
+  }
+});
+
+test("hostile text of shown lines is text", () => {
+  const root = new Node(1, "main");
+  const text = "<img src=x> \u202e \u0007 \\";
+  showContext(gapped(), addLines(undefined, 1, "end", [line(40, { text })]), root);
+  assert.equal(texts(root)[0], displayText(text));
+  assert.equal(root.all("line-text")[0].childNodes.every(node => node.nodeType === 3), true);
+});
+
+test("a function name moves up to the first shown line of the function, once", () => {
+  const span = { start: 30, end: 60 };
+  const outline = { functions: [{ change: "changed", name: "work", container: "", old: span, new: span, deletions: 1, additions: 1 }], other: { deletions: 1, additions: 1 } };
+  const detail = gapped({ outline });
+  for (const split of [false, true]) {
+    const root = new Node(1, "main");
+    showContext(detail, undefined, root, { split });
+    assert.equal(order(root)[1], "work()");
+    showContext(detail, addLines(undefined, 1, "end", lines(36, 5)), root, { split });
+    assert.deepEqual(order(root).slice(0, 3), ["35 unchanged lines", "work()", 36]);
+    showContext(detail, addLines(undefined, 1, "end", lines(21, 20)), root, { split });
+    const shown = order(root);
+    assert.equal(shown[shown.indexOf("work()") + 1], 30);
+    assert.equal(shown.filter(value => value === "work()").length, 1);
+    assert.deepEqual(root.all("function-counts").map(node => node.textContent), ["1 line added, 1 removed", "1 line added, 1 removed"]);
+  }
 });

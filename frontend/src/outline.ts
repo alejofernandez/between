@@ -1,6 +1,6 @@
 // US-039: where the label of each changed function stands in the diff, and its
 // words. No rendering happens here.
-import type { ChangedFunction, Counts, JoinedText, Row } from "./contract";
+import type { ChangedFunction, Counts, JoinedHunk, JoinedText, Row } from "./contract";
 
 /** The functions, by their position in the outline, to name before a row. */
 export type Labels = Map<Row, number[]>;
@@ -12,7 +12,7 @@ const covers = (value: ChangedFunction, row: Row) =>
 // A label comes before the first loaded row of its function. In a block with
 // deleted and added rows it comes before the block, because the pairs in it can
 // belong to different functions.
-export function placeLabels({ hunks, outline }: JoinedText): Labels {
+export function placeLabels({ hunks, outline }: Pick<JoinedText, "outline"> & { hunks: Pick<JoinedHunk, "pieces">[] }): Labels {
   const labels: Labels = new Map();
   if (!outline) return labels;
   const { functions } = outline;

@@ -1,9 +1,11 @@
 // The rows of a text diff, unified or side by side.
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { byteLength, displayText, type ChangedFunction, type Outline, type Row, type Cut, type JoinedHunk, type JoinedText } from "./contract";
+import type { ComponentChildren } from "preact";
+import { byteLength, displayText, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText } from "./contract";
+import { choicesOf, findGaps, type Choice, type Gap, type ShownContext } from "./context";
 import { createMarker, type PageMarks, type Range } from "./marks";
 import { countWords, labelKey, placeLabels, type Labels } from "./outline";
-import { createSplitLayout, type Cell, type Line, type Unit } from "./split";
+import { contextUnit, createSplitLayout, type Cell, type Line, type Unit } from "./split";
 
 const rowMarks = { context: " ", addition: "+", deletion: "−" } as const;
 
@@ -92,23 +94,64 @@ function SplitUnit({ unit, labels, functions }: { unit: Unit } & Named) {
   </>, [unit, key, functions]);
 }
 
-function HunkHeader({ hunk }: { hunk: JoinedHunk }) {
-  return <h3 class="hunk-header">@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@</h3>;
+const failures: Record<Reason, string> = {
+  limit: "the file exceeds the limits for reading or displaying one file",
+  changed: "the working file no longer matches this comparison, or it cannot be read safely",
+  unreadable: "a Git object of this file is missing, damaged or does not match its ID",
+};
+
+// How to show hidden lines. Without the scope there is only their number.
+export type Showing = { allowed: boolean; loading: boolean; wait?: number; show: (gap: number, edge: Edge, count: number) => void };
+
+export function unchangedLines(value: number) { return `${count(value)} unchanged ${value === 1 ? "line" : "lines"}`; }
+
+function choiceName({ start, hidden }: Gap, { edge, count: lines, all }: Choice) {
+  if (all) return hidden === 1 ? `Show unchanged line ${count(start)}` : `Show all ${unchangedLines(hidden)}, ${count(start)} to ${count(start + hidden - 1)}`;
+  return `Show ${lines} more unchanged lines ${edge === "start" ? `below line ${count(start - 1)}` : `above line ${count(start + hidden)}`}`;
 }
 
-function TextHunk({ hunk, marks, ...named }: { hunk: JoinedHunk; marks: (PageMarks | undefined)[] } & Named) {
-  return <section class="hunk" aria-label="Diff hunk">
-    <HunkHeader hunk={hunk} />
-    <div class="hunk-rows" role="table" aria-label="Unified diff lines">
-      {hunk.pieces.map((rows, index) => <Rows key={index} rows={rows} marks={marks[index]} {...named} />)}
-    </div>
-  </section>;
+// Stands for the lines that are hidden between the rows around it.
+function GapRow({ gap, allowed, loading, wait, show }: { gap: Gap } & Showing) {
+  const { id, start, hidden, failed } = gap;
+  const disabled = loading || wait !== undefined;
+  return <div role="row" class="gap-row" data-gap={id} data-first={start} tabIndex={-1}>
+    <span role="cell" aria-colspan={columns.length} class="gap-content">
+      <span class="gap-count">{unchangedLines(hidden)}</span>
+      {allowed && !failed && choicesOf(gap).map(choice => <button key={choice.all ? "all" : choice.edge} type="button" class="gap-button" aria-label={choiceName(gap, choice)} aria-disabled={disabled} onClick={event => {
+        // Some browsers do not focus a button that is clicked.
+        event.currentTarget.focus({ preventScroll: true });
+        if (!disabled) show(id, choice.edge, choice.count);
+      }}>{choice.all ? hidden === 1 ? "Show it" : "Show all" : <><span aria-hidden="true">{choice.edge === "start" ? "↓" : "↑"}</span> Show {choice.count} more</>}</button>)}
+      {failed ? <span class="gap-note">These lines cannot be shown: {failures[failed]}.</span> :
+        allowed && wait !== undefined && <span class="gap-note">Many lines were shown. Wait up to {count(wait)} {wait === 1 ? "second" : "seconds"} to show more.</span>}
+    </span>
+  </div>;
+}
+
+// The rows of the diff with the gaps around its hunks. Every part has a key that
+// stays the same when lines or pages are added, so only new parts are rendered.
+function withGaps(gaps: (Gap | undefined)[], hunks: ComponentChildren[], lines: (rows: Row[]) => ComponentChildren, showing: Showing) {
+  return gaps.map((gap, index) => <>
+    {gap && <>
+      {gap.above.map(lines)}
+      {gap.hidden > 0 && <GapRow key={`gap-${gap.id}`} gap={gap} {...showing} />}
+      {gap.below.map(lines)}
+    </>}
+    {hunks[index]}
+  </>);
+}
+
+function UnifiedRows({ detail, gaps, marks, showing, ...named }: { detail: JoinedText; gaps: (Gap | undefined)[]; marks: (PageMarks | undefined)[][]; showing: Showing } & Named) {
+  const part = (rows: Row[], marks?: PageMarks) => <Rows key={rowKey(rows[0])} rows={rows} marks={marks} {...named} />;
+  return <div class="diff-table"><div class="diff-rows" role="table" aria-label="Unified diff lines">
+    {withGaps(gaps, detail.hunks.map(({ pieces }, h) => pieces.map((rows, p) => part(rows, marks[h][p]))), rows => part(rows), showing)}
+  </div></div>;
 }
 
 // A selection that starts on one side stays on it: while the attribute is set,
 // the style keeps the other side out of selections. It is set before the browser
 // begins the selection.
-function SplitHunks({ hunks, units, ...named }: { hunks: JoinedHunk[]; units: Unit[][] } & Named) {
+function SplitRows({ detail: { hunks, rest }, gaps, units, showing, ...named }: { detail: JoinedText; gaps: (Gap | undefined)[]; units: Unit[][]; showing: Showing } & Named) {
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const start = (event: PointerEvent) => {
@@ -127,33 +170,40 @@ function SplitHunks({ hunks, units, ...named }: { hunks: JoinedHunk[]; units: Un
     return () => document.removeEventListener("pointerdown", start, true);
   }, []);
   // Numbers from 10,000 need wider columns.
-  const wide = hunks.some(hunk => hunk.oldStart + hunk.oldCount > 10000 || hunk.newStart + hunk.newCount > 10000);
-  return <div class={wide ? "split wide-numbers" : "split"} ref={content}>
-    {hunks.map((hunk, index) => <section key={index} class="hunk" aria-label="Diff hunk">
-      <HunkHeader hunk={hunk} />
-      <div class="hunk-rows" role="table" aria-label="Side by side diff lines" aria-colcount={columns.length}>
-        <div role="row" class="column-names">{columns.map(name => <span key={name} role="columnheader">{name}</span>)}</div>
-        {units[index].map(unit => <SplitUnit key={rowKey(unit.first)} unit={unit} {...named} />)}
-      </div>
-    </section>)}
+  const last = hunks[hunks.length - 1];
+  const wide = Math.max(last.oldStart + last.oldCount, last.newStart + last.newCount) + rest > 10000;
+  const part = (unit: Unit) => <SplitUnit key={rowKey(unit.first)} unit={unit} {...named} />;
+  return <div class={wide ? "diff-table split wide-numbers" : "diff-table split"} ref={content}>
+    <div class="diff-rows" role="table" aria-label="Side by side diff lines" aria-colcount={columns.length}>
+      <div role="row" class="column-names">{columns.map(name => <span key={name} role="columnheader">{name}</span>)}</div>
+      {withGaps(gaps, units.map(units => units.map(part)), rows => part(contextUnit(rows)), showing)}
+    </div>
   </div>;
 }
 
 // The row elements of both views, in the order of reading.
 const shownRows = ".diff-row, .split-row";
 
-// Changes the view and keeps the first visible line where it is, or at the top
-// if it was partly above it. Only the file detail is scrolled.
-function keepLine(scroller: Element, change: () => void) {
+const lineNumbers = (row: Element) => sides.map(side => row.querySelector(`.${side}-number`)?.textContent);
+
+// Makes a change and keeps the first visible line where it is. Only the file
+// detail is scrolled. A row of hidden lines counts as a line: lines shown below
+// it are in the visible part, and lines shown above it are not. With `whole`, a
+// line that was partly above the edge moves to it, because the views have rows of
+// different heights.
+export function keepLine(scroller: Element, change: () => void, whole = false) {
   if (scroller.scrollTop === 0) return change();
   const top = scroller.getBoundingClientRect().top;
-  const line = [...scroller.querySelectorAll(shownRows)].find(row => row.getBoundingClientRect().bottom > top + 1);
+  const line = [...scroller.querySelectorAll(`${shownRows}, .gap-row`)].find(row => row.getBoundingClientRect().bottom > top + 1);
   if (!line) return change();
-  const offset = Math.max(0, line.getBoundingClientRect().top - top);
-  const numbers = sides.map(side => line.querySelector(`.${side}-number`)?.textContent);
+  const offset = Math.max(whole ? 0 : -Infinity, line.getBoundingClientRect().top - top);
+  const gap = line.getAttribute("data-gap");
+  // When the gap is closed, its first hidden line takes its place.
+  const numbers = gap ? [undefined, line.getAttribute("data-first")] : lineNumbers(line);
   change();
   // Lines of both sides can be apart in the other view. The first one is used.
-  const same = [...scroller.querySelectorAll(shownRows)].find(row => sides.some((side, index) => numbers[index] && row.querySelector(`.${side}-number`)?.textContent === numbers[index]));
+  const same = (gap && scroller.querySelector(`[data-gap="${gap}"]`)) ||
+    [...scroller.querySelectorAll(shownRows)].find(row => lineNumbers(row).some((number, side) => number && number === numbers[side]));
   if (same) scroller.scrollTop += same.getBoundingClientRect().top - top - offset;
 }
 
@@ -162,13 +212,13 @@ function ViewSwitch({ split, choose }: { split: boolean; choose: (split: boolean
     const pressed = event.currentTarget;
     // Some browsers do not focus a button that is clicked.
     pressed.focus({ preventScroll: true });
-    if (split !== value) keepLine(pressed.closest(".file-detail")!, () => choose(value));
+    if (split !== value) keepLine(pressed.closest(".file-detail")!, () => choose(value), true);
   }}>{label}</button>;
   return <div class="view-switch" role="group" aria-label="Diff view">{button(true, "Side by side")}{button(false, "Unified")}</div>;
 }
 
 // Moves to the label of a function. Only the file detail is scrolled, and the
-// code of the hunk back to its beginning.
+// code back to its beginning.
 function showFunction(button: Element, index: number) {
   const scroller = button.closest(".file-detail")!;
   const label = scroller.querySelector<HTMLElement>(`[data-function="${index}"]`);
@@ -200,23 +250,52 @@ function FunctionList({ outline: { functions, other }, labels }: { outline: Outl
 
 const noFunctions: ChangedFunction[] = [];
 
-// `whole` is for an added or deleted file.
-type Props = { detail: JoinedText; loading: boolean; more: () => void; split: boolean; whole: boolean; choose: (split: boolean) => void };
+// After lines were shown, the button that was used can be gone. The focus then
+// goes to another one of its gap, or to the first new line. It stays where a
+// person moved it meanwhile.
+function useGapFocus(gaps: (Gap | undefined)[], show: Showing["show"]) {
+  const content = useRef<HTMLDivElement>(null);
+  const asked = useRef<{ id: number; gaps: typeof gaps; first: number } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const before = asked.current;
+    if (!before || before.gaps === gaps) return;
+    asked.current = undefined;
+    if (document.activeElement !== document.body) return;
+    const row = content.current!.querySelector<HTMLElement>(`[data-gap="${before.id}"]`);
+    const line = row ?? [...content.current!.querySelectorAll<HTMLElement>(shownRows)].find(line => lineNumbers(line)[1] === String(before.first));
+    if (line) line.tabIndex = -1;
+    (row?.querySelector("button") ?? line)?.focus({ preventScroll: true });
+  }, [gaps]);
+  const ask: Showing["show"] = (id, edge, count) => {
+    const gap = gaps.find(gap => gap?.id === id)!;
+    asked.current = { id, gaps, first: edge === "start" ? gap.start : gap.start + gap.hidden - Math.min(count, gap.hidden) };
+    show(id, edge, count);
+  };
+  return { content, ask };
+}
 
-// Hunks are only added at the end, so their position identifies them. The start
-// of a hunk can change when its next rows arrive.
-export function TextDiff({ detail, loading, more, split, whole, choose }: Props) {
+// `whole` is for an added or deleted file.
+type Props = { detail: JoinedText; context?: ShownContext; loading: boolean; more: () => void; split: boolean; whole: boolean; choose: (split: boolean) => void } & Omit<Showing, "loading">;
+
+// The shown unchanged lines are only joined here. Everything that belongs to the
+// diff, such as its marks and counts, comes from the diff alone.
+export function TextDiff({ detail, context, loading, more, split, whole, choose, allowed, wait, show }: Props) {
   const marker = useMemo(createMarker, []);
   const layout = useMemo(createSplitLayout, []);
   const marks = useMemo(() => marker(detail), [detail]);
   const units = useMemo(() => split ? layout(detail, marks, marker.pairs, whole) : undefined, [marks, split, whole]);
-  const labels = useMemo(() => placeLabels(detail), [detail]);
-  const named = { labels, functions: detail.outline?.functions ?? noFunctions };
+  const gaps = useMemo(() => findGaps(detail, context), [detail, context]);
+  const labels = useMemo(() => placeLabels({
+    outline: detail.outline,
+    hunks: gaps.flatMap((gap, index) => [{ pieces: gap ? [...gap.above, ...gap.below] : [] }, ...detail.hunks.slice(index, index + 1)]),
+  }), [detail, gaps]);
+  const { content, ask } = useGapFocus(gaps, show);
   if (detail.hunks.length === 0) return <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div>;
+  const shared = { detail, gaps, labels, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, show: ask } };
   return <>
     {detail.outline && <FunctionList outline={detail.outline} labels={labels} />}
     <ViewSwitch split={split} choose={choose} />
-    {units ? <SplitHunks hunks={detail.hunks} units={units} {...named} /> : detail.hunks.map((hunk, index) => <TextHunk key={index} hunk={hunk} marks={marks[index]} {...named} />)}
+    <div ref={content}>{units ? <SplitRows units={units} {...shared} /> : <UnifiedRows marks={marks} {...shared} />}</div>
     {detail.received < detail.total && <div class="more-rows">
       <p id="rows-shown">Showing {count(detail.received)} of {count(detail.total)} rows</p>
       <button id="more" class="read-button" type="button" aria-describedby="rows-shown" aria-disabled={loading} onClick={more}>Show more</button>

@@ -3,22 +3,22 @@ use super::*;
 use crate::diff::DiffLine;
 use serde_json::{Value, json};
 
-const CMP: &str = "fixture";
+pub(super) const CMP: &str = "fixture";
 
-fn entry(path: &[u8], id: u8, kind: CapturedEntryKind, bytes: &[u8]) -> CapturedEntry {
+pub(super) fn entry(path: &[u8], id: u8, kind: CapturedEntryKind, bytes: &[u8]) -> CapturedEntry {
     let id = gix_hash::ObjectId::from_bytes_or_panic(&[id; 20]);
     CapturedEntry::synthetic(path, id, kind, Some(bytes))
 }
 
 /// One file, absent on a side without content.
-pub(super) struct Fixture([Vec<CapturedEntry>; 2]);
+pub(super) struct Fixture(pub(super) [Vec<CapturedEntry>; 2]);
 
 impl Fixture {
     pub(super) fn new(old: Option<&[u8]>, new: Option<&[u8]>) -> Self {
         Self::named(b"file", old, new)
     }
 
-    fn named(path: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Self {
+    pub(super) fn named(path: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Self {
         let side = |id, bytes: Option<&[u8]>| {
             bytes
                 .map(|bytes| entry(path, id, CapturedEntryKind::Regular, bytes))
@@ -28,7 +28,7 @@ impl Fixture {
         Self([side(1, old), side(2, new)])
     }
 
-    fn with<T>(&self, check: impl FnOnce(&DiffManifest<'_>) -> T) -> T {
+    pub(super) fn with<T>(&self, check: impl FnOnce(&DiffManifest<'_>) -> T) -> T {
         let cancelled = AtomicBool::new(false);
         check(&DiffManifest::from_entries(1, &self.0[0], &self.0[1], &cancelled).unwrap())
     }
@@ -48,7 +48,7 @@ impl Fixture {
     }
 
     /// A page of the content, which a large file needs to be opened for.
-    fn page(&self, after: usize) -> Result<Value, ConversionError> {
+    pub(super) fn page(&self, after: usize) -> Result<Value, ConversionError> {
         self.reply(MAX_REQUEST_ID, self.closed(), after as u64)
             .map(|bytes| {
                 assert!(bytes.len() <= MAX_RESPONSE);
@@ -269,7 +269,7 @@ fn positions_outside_the_diff_are_denied() {
         assert!(denied(&two, false, after), "after {after}");
     }
     let empty = Fixture::new(None, Some(b""));
-    let nothing = json!({"kind":"text","total":0,"after":0,"outline":null,"hunks":[]});
+    let nothing = json!({"kind":"text","total":0,"after":0,"outline":null,"rest":0,"hunks":[]});
     assert_eq!(empty.page(0).unwrap(), nothing);
     assert!(denied(&empty, false, 1));
 

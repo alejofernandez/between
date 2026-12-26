@@ -198,7 +198,7 @@ function referencePairs(old, next) {
 function loaded(mark, detail) {
   return mark(detail).flatMap((hunk, h) => hunk.flatMap((marks, p) => detail.hunks[h].pieces[p].map((entry, i) => (marks?.[i] ?? []).map(([start, end]) => entry.text.slice(start, end)))));
 }
-const page = (after, total, hunks) => ({ kind: "text", total, after, outline: null, hunks: hunks.map(([continues, rows]) => ({ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 })) });
+const page = (after, total, hunks) => ({ kind: "text", total, after, outline: null, rest: 0, hunks: hunks.map(([continues, rows]) => ({ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 })) });
 const first = [same("top"), del("one two three"), del("red green blue"), add("one two four"), add("red green gray"), same("middle"), del("a b c"), add("a b d")];
 const second = [add("cat dog cow"), del("cat dog pig")];
 const all = [...first, ...second];

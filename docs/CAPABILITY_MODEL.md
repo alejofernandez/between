@@ -21,7 +21,7 @@ Selecting a comparison grants the standard read capabilities supported by the vi
 | `session:read` | Read a safe summary of the current session's permissions and state. | M0 |
 | `diff:read` | Read the authorized comparison, including its changed files and hunks. | M0 synthetic, M1–M2 real |
 | `diff:refresh` | Re-capture an authorized mutable comparison within its existing resource constraints. | M1 backend, M3 viewer |
-| `context:read` | Read additional context for a file and revision within the authorized comparison. | M3 |
+| `context:read` | Read hidden unchanged lines of a changed text file of the authorized comparison, within a rate limit. | M2 |
 
 The agreed default grant policy covers these standard viewer operations as each becomes available. Their requests must remain within the selected comparison and current session.
 
@@ -55,6 +55,8 @@ The synthetic demo backend authorizes only the selected synthetic comparison. US
 For `INDEX` and `WORK` endpoints, the authorization policy fixes the endpoint type and repository or worktree scope. `WORK` includes tracked and non-ignored untracked files within that scope. Ignored untracked files are excluded. The initial comparison is captured as a stable snapshot. A manual viewer refresh requests a new snapshot within the same policy. Eligible files that have changed or appeared within the authorized `WORK` scope may be included after normal validation. A refresh cannot widen permissions or re-resolve pinned Git revisions. Selecting a working tree as a comparison target does not authorize sibling worktrees or other metadata locations.
 
 US-013 implements the internal snapshot owner and generation checks. US-014 binds one such owner to a repository session and implements the typed internal `session:read`, `diff:read` and `diff:refresh` operations. The dispatcher checks the token, scope and exact comparison ID before accessing the owner. Comparison reads use the requested generation, and entry reads require the selected changed logical path and side. Committed-only sessions omit refresh permission. US-018 adds computed manifest and selected-detail operations under `diff:read`. The file selection is a deterministic manifest position within the requested current generation. Generation values identify captured bytes within an owner and are insufficient for authorization. The [US-019 HTTP fixture](adr/0020-repository-http-fixtures.md) exposes only session summary, manifest and selected detail with the existing read scopes. Real repository transport and context presentation remain future work. See [ADR 0019](adr/0019-repository-session-diff-dispatch.md). See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md) and [ADR 0014](adr/0014-repository-session-authorization.md).
+
+`context:read` is separate from `diff:read`, and neither includes the other. Every command that opens a repository grants it, and the demo does not. A request names a file of the list and a range of new line numbers. The backend computes the diff of that captured file again, and requires the complete range to be hidden between two hunks, before the first or after the last. It denies every other request, including one for a file that did not change. See [ADR 0036](adr/0036-context-read.md).
 
 ## M0 authorization examples
 

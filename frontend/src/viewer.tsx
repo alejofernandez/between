@@ -2,9 +2,9 @@
 import "./webrtc";
 import { render } from "preact";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { byteLength, displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Content, type ShownDetail, type RefreshFailure, type RefreshOutcome } from "./contract";
+import { byteLength, displayBytes, displayText, limits, type Progress, type FileChange, type Comparison, type Session, type Content, type ShownDetail, type ContextReply, type RefreshFailure, type RefreshOutcome } from "./contract";
 import { createViewerChannel } from "./channel";
-import { count, TextDiff } from "./text-diff";
+import { count, keepLine, TextDiff, unchangedLines, type Showing } from "./text-diff";
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
 const modeLabels = { "100644": "Regular file", "100755": "Executable file", "120000": "Symbolic link", "160000": "Submodule" } as const;
@@ -31,14 +31,23 @@ const refreshFailures: Record<RefreshFailure, string> = {
 type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; problem?: boolean; session?: Session; comparison?: Comparison; selected?: string; detail?: ShownDetail };
 type Detail = ShownDetail["detail"];
 
-function readyMessage({ listed }: Comparison, outcome?: RefreshOutcome) {
+function waitMessage(seconds: number) { return `Many unchanged lines were shown. Wait ${count(seconds)} ${seconds === 1 ? "second" : "seconds"} to show more`; }
+function contextMessage({ context }: ContextReply) {
+  if (context.kind === "wait") return waitMessage(context.seconds);
+  if (context.kind === "unavailable") return "The unchanged lines cannot be shown";
+  const [first, last] = [context.rows[0], context.rows[context.rows.length - 1]].map(row => count(row.new!));
+  return `Showing ${unchangedLines(context.rows.length)}, ${first === last ? first : `${first} to ${last}`}`;
+}
+function readyMessage({ listed }: Comparison, outcome?: RefreshOutcome, context?: ContextReply) {
+  if (context) return contextMessage(context);
   if (outcome && outcome !== "refreshed") return refreshFailures[outcome];
   if (outcome) return listed ? "Comparison refreshed" : "Comparison refreshed. Changed files not listed";
   return listed ? "Comparison ready" : "Changed files not listed";
 }
-function loadingMessage(comparison?: Comparison, progress?: Progress, detail?: ShownDetail, refreshing?: boolean) {
+function loadingMessage(comparison?: Comparison, progress?: Progress, detail?: ShownDetail, refreshing?: boolean, context?: boolean) {
   if (refreshing) return "Refreshing comparison…";
   if (progress) return `Reading changed files… ${count(progress.received)} of ${count(progress.total)}`;
+  if (context) return "Reading unchanged lines…";
   if (detail) return "Reading more rows…";
   return comparison ? "Reading file detail…" : "Reading comparison…";
 }
@@ -63,11 +72,12 @@ function ClosedFile({ detail, loading, load }: { detail: Extract<Detail, { kind:
   </div>;
 }
 
-type Actions = { choose: (fileId: string) => void; load: () => void; more: () => void };
+type Actions = { choose: (fileId: string) => void; load: () => void; more: () => void } & Pick<Showing, "show" | "wait">;
 // The view of text diffs. It lasts as long as the page, for every file.
 type Layout = { split: boolean; chooseView: (split: boolean) => void };
 
-function FileDetail({ file, detail, loading, load, more, split, chooseView }: { file: FileChange; detail?: Detail; loading: boolean } & Pick<Actions, "load" | "more"> & Layout) {
+function FileDetail({ file, shown, loading, load, more, split, chooseView, ...showing }: { file: FileChange; shown?: ShownDetail; loading: boolean } & Omit<Actions, "choose"> & Pick<Showing, "allowed"> & Layout) {
+  const detail = shown?.detail;
   const content = useRef<HTMLDivElement>(null);
   // The button disappears while the diff is read, so keep the focus in its place.
   const loadHere = () => { if (loading) return; content.current?.focus(); load(); };
@@ -90,7 +100,7 @@ function FileDetail({ file, detail, loading, load, more, split, chooseView }: { 
       </dl>
     </div>
     <div class="detail-content" id="file-content" ref={content} tabIndex={-1}>
-      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} loading={loading} more={moreHere} split={split} whole={file.change === "added" || file.change === "deleted"} choose={chooseView} /> :
+      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} context={shown?.context} {...showing} loading={loading} more={moreHere} split={split} whole={file.change === "added" || file.change === "deleted"} choose={chooseView} /> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><dd>{detail.old === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.old) : detail.old}</dd><dt>New</dt><dd>{detail.new === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.new) : detail.new}</dd></dl>
@@ -102,7 +112,7 @@ function FileDetail({ file, detail, loading, load, more, split, chooseView }: { 
   </article>;
 }
 
-function Workspace({ view, choose, load, more, ...layout }: { view: View & { comparison: Comparison } } & Actions & Layout) {
+function Workspace({ view, choose, ...actions }: { view: View & { comparison: Comparison } } & Actions & Layout) {
   const { comparison, detail, selected } = view;
   const loading = view.status !== "ready";
   const active = comparison.files.find(file => file.id === selected);
@@ -117,7 +127,7 @@ function Workspace({ view, choose, load, more, ...layout }: { view: View & { com
       </li>)}</ul>
       {comparison.files.length === 0 && <p class="empty-list">No changed files.</p>}
     </nav>
-    {active ? <FileDetail key={active.id} file={active} detail={detail?.fileId === active.id ? detail.detail : undefined} loading={loading} load={load} more={more} {...layout} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
+    {active ? <FileDetail key={active.id} file={active} shown={detail?.fileId === active.id ? detail : undefined} loading={loading} allowed={view.session?.scopes.includes("context:read") ?? false} {...actions} /> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
   </div>;
 }
 
@@ -151,10 +161,25 @@ let view: View = { status: "connecting", message: "Connecting to Between…" };
 // Side by side needs room for two columns. A later resize does not change it.
 let split = window.innerWidth >= 1100;
 function chooseView(chosen: boolean) { split = chosen; update(); }
+// The seconds of the last wait, while it lasts. It holds for every file.
+let wait: number | undefined;
 const channel = createViewerChannel({
-  loading(session, comparison, selected, progress, detail, refreshing) { view = { status: "loading", message: loadingMessage(comparison, progress, detail, refreshing), session, comparison, selected, detail }; update(); },
-  ready(session, comparison, selected, detail, outcome) { view = { status: "ready", message: readyMessage(comparison, outcome), problem: outcome !== undefined && outcome !== "refreshed", session, comparison, selected, detail }; update(); },
-  closed(message) { view = { status: "closed", message }; update(); },
+  loading(session, comparison, selected, progress, detail, refreshing, context) { show({ status: "loading", message: loadingMessage(comparison, progress, detail, refreshing, context), session, comparison, selected, detail }); },
+  ready(session, comparison, selected, detail, outcome, context) { show({ status: "ready", message: readyMessage(comparison, outcome, context), problem: outcome !== undefined && outcome !== "refreshed", session, comparison, selected, detail }); },
+  waiting(seconds) {
+    const ended = seconds === undefined && wait !== undefined && view.status === "ready" && view.message === waitMessage(wait);
+    wait = seconds;
+    show(ended ? { ...view, message: "More unchanged lines can be shown again" } : view);
+  },
+  closed(message) { wait = undefined; show({ status: "closed", message }); },
 });
-function update() { render(<Viewer view={view} read={channel.readComparison} refresh={channel.refresh} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} split={split} chooseView={chooseView} />, root); }
+// The lines of a diff that stays do not move when others are added to it.
+function show(next: View) {
+  const same = view.detail && view.detail.fileId === next.detail?.fileId && view.detail.generation === next.detail.generation;
+  view = next;
+  const scroller = same && document.querySelector(".file-detail");
+  if (scroller) keepLine(scroller, update);
+  else update();
+}
+function update() { render(<Viewer view={view} read={channel.readComparison} refresh={channel.refresh} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} show={channel.showLines} wait={wait} split={split} chooseView={chooseView} />, root); }
 update();

@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod context;
 mod functions;
 mod lines;
 mod outline;

@@ -12,6 +12,7 @@
       "total": 10,
       "after": 0,
       "outline": null,
+      "rest": 0,
       "hunks": [
         {
           "oldStart": 1,
@@ -127,6 +128,7 @@
       "total": 2,
       "after": 0,
       "outline": null,
+      "rest": 0,
       "hunks": [
         {
           "oldStart": 0,
@@ -169,6 +171,7 @@
       "total": 1,
       "after": 0,
       "outline": null,
+      "rest": 0,
       "hunks": [
         {
           "oldStart": 1,

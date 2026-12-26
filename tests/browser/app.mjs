@@ -18,6 +18,7 @@ const shortenedDirectory = new URL("../../test-results/us-036/", import.meta.url
 const marksDirectory = new URL("../../test-results/us-037/", import.meta.url);
 const repositoryDirectory = new URL("../../test-results/us-031/", import.meta.url);
 const outlineDirectory = new URL("../../test-results/us-039/", import.meta.url);
+const contextDirectory = new URL("../../test-results/us-041/", import.meta.url);
 const sidesDirectory = new URL("../../test-results/us-038/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
@@ -118,7 +119,7 @@ async function ready(page, launch, comparison = demoComparison) {
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   check(comparison.id.test(await frame.locator("#comparison").textContent()), "comparison id");
   const refreshes = comparison.refreshes === true;
-  check(await frame.locator("#scopes").textContent() === `session:read, diff:read${refreshes ? ", diff:refresh" : ""}`, "scopes");
+  check(await frame.locator("#scopes").textContent() === `session:read, diff:read${comparison.repository ? ", context:read" : ""}${refreshes ? ", diff:refresh" : ""}`, "scopes");
   check(await frame.locator("#refresh").count() === Number(refreshes) && await frame.locator("#read").count() === Number(!refreshes), "refresh only with its scope");
   check(await frame.locator("#diff").textContent() === comparison.text, "comparison text");
   const child = page.frames().find(candidate => candidate !== page.mainFrame());
@@ -157,7 +158,7 @@ async function inspectDetails(frame, captureText, captureLink) {
   check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first sorted file selected");
   selections.push(await selectFile(frame,"src/greeting.ts"));
   await unified(frame);
-  check(await frame.locator(".hunk").count() === 2, "multiple computed hunks visible");
+  check(await frame.locator(".gap-row").count() === 1 && await frame.locator(".gap-button").count() === 0, "the hidden lines are counted, and the demo cannot show them");
   const blocks = (await rowKinds(frame.locator(".diff-row"))).split(" ").filter(Boolean);
   check(blocks.length === 2 && blocks.every(block => /^-+\++$/.test(block)), "deletions above their replacement");
   check(await frame.locator(".diff-row.deletion .old-number").first().textContent() === "3", "old line number");
@@ -221,7 +222,7 @@ async function closedFiles(page, launch, engine) {
   check(await frame.locator(".diff-row").count() === 0, "no content before a load");
   await shot("closed-lockfile");
   await load.press("Enter");
-  await frame.locator(".hunk").waitFor();
+  await frame.locator(".diff-table").waitFor();
   check(await frame.locator("body").evaluate(() => document.activeElement?.id) === "file-content", "focus moves to the loaded diff");
   await unified(frame);
   check((await frame.locator(".diff-row.addition").textContent()).includes("1.0.1"), "loaded lockfile diff");
@@ -235,7 +236,7 @@ async function closedFiles(page, launch, engine) {
   await selectFile(frame, "data/records.csv");
   await shot("closed-large");
   await load.click();
-  await frame.locator(".hunk").waitFor();
+  await frame.locator(".diff-table").waitFor();
   check(await frame.locator(".diff-row.addition").count() === 2045, "loaded large diff");
   await selectFile(frame, "data/archive.csv");
   check((await frame.locator("#closed-file").textContent()).includes("above the 4 MiB limit") && await load.count() === 0, "too large to load");
@@ -262,23 +263,23 @@ async function longDiff(page, launch, engine) {
   const focused = () => frame.locator("body").evaluate(() => document.activeElement?.id);
   // The scroll position, and where the last row of the first page is on screen.
   const position = () => scroller.evaluate(node => [node.scrollTop, node.querySelectorAll(".diff-row")[2047].getBoundingClientRect().top].join());
-  const header = index => frame.locator(".hunk-header").nth(index).textContent();
+  const hidden = async () => (await frame.locator(".gap-row").allTextContents()).join();
   const firstPage = async () => {
     await frame.locator("#load").click();
     await more.waitFor();
     await unified(frame);
-    check(await rows.count() === 2048 && await frame.locator(".hunk").count() === 1, "first page shown at once");
+    check(await rows.count() === 2048, "first page shown at once");
     check(await frame.locator("#rows-shown").textContent() === "Showing 2,048 of 2,060 rows", "missing rows stated");
-    check(await header(0) === "@@ -4999,3 +4999,2048 @@", "header for the rows loaded so far");
+    check(await hidden() === "4,998 unchanged lines", "no hidden lines stated after the last loaded row");
     await more.scrollIntoViewIfNeeded();
   };
   const complete = async () => {
     await rows.nth(2059).waitFor();
-    check(await rows.count() === 2060 && await frame.locator(".hunk").count() === 2, "pieces appear as one hunk");
-    check(await header(0) === "@@ -4999,6 +4999,2052 @@" && await header(1) === "@@ -13947,7 +15993,7 @@", "complete headers");
+    check(await rows.count() === 2060, "pieces appear as one hunk");
+    check(await hidden() === "4,998 unchanged lines,8,942 unchanged lines,2 unchanged lines", `every hidden line stated: ${await hidden()}`);
     check(await more.count() === 0 && await frame.locator("#rows-shown").count() === 0, "nothing more to show");
-    const numbers = await frame.locator(".hunk").first().locator(".new-number").allTextContents();
-    check(numbers.every((number, index) => Number(number) === 4999 + index), "every line once and in order");
+    const numbers = await frame.locator(".new-number").allTextContents();
+    check(numbers.slice(0, 2052).every((number, index) => Number(number) === 4999 + index), "every line once and in order");
   };
 
   await selectFile(frame, "data/records.csv");
@@ -315,7 +316,7 @@ async function longDiff(page, launch, engine) {
 
   // The working file changed between two pages.
   const answer = (route, call, detail) => route.fulfill({ status: 200, contentType: "application/json",
-    body: JSON.stringify({ v: 8, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
+    body: JSON.stringify({ v: 9, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
   backend = async (route, call) => answer(route, call, { kind: "unavailable", reason: "changed" });
   await frame.locator("#read").click();
   await firstPage();
@@ -326,7 +327,7 @@ async function longDiff(page, launch, engine) {
   await shot("long-unavailable");
 
   // A page that does not follow ends the session in the host.
-  backend = async (route, call) => answer(route, call, { kind: "text", total: 2060, after: 2048, outline: null, hunks: [{ oldStart: 5001, oldCount: 0, newStart: 7048, newCount: 1, continues: true,
+  backend = async (route, call) => answer(route, call, { kind: "text", total: 2060, after: 2048, outline: null, rest: 0, hunks: [{ oldStart: 5001, oldCount: 0, newStart: 7048, newCount: 1, continues: true,
     rows: [{ kind: "addition", old: null, new: 7048, text: "skipped a line", ending: "lf", cut: null }] }] });
   await frame.locator("#read").click();
   await firstPage();
@@ -357,7 +358,7 @@ async function repositoryComparison(browser, engine, args, title, scenario, prep
       page.on("pageerror", () => problems.push("pageerror"));
       page.on("dialog", dialog => { problems.push("dialog"); void dialog.dismiss(); });
       page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) problems.push("CSP"); });
-      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, refreshes: args.includes("INDEX") || args.includes("WORK") });
+      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, repository: true, refreshes: args.includes("INDEX") || args.includes("WORK") });
       await scenario({ page, frame, repository, engine });
       check(await frame.locator("img, script[src='x'], #diff *, .file-path *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
       check(problems.length === 0, "no script, page error or policy report");
@@ -396,14 +397,14 @@ async function committedComparison({ page, frame, engine }) {
   await selectFile(frame, "Cargo.lock");
   check(await rows.count() === 0, "closed file not loaded");
   await frame.locator("#load").click();
-  await frame.locator(".hunk").waitFor();
+  await frame.locator(".diff-table").waitFor();
   check((await frame.locator(".diff-row.addition").textContent()).includes("version = 2"), "closed file loaded");
   await selectFile(frame, "long.txt");
   for (const count of [4096, 5000]) {
     await frame.locator("#more").click();
     await rows.nth(count - 1).waitFor();
   }
-  check(await rows.count() === 5000 && await frame.locator(".hunk").count() === 1 && await frame.locator("#more").count() === 0, "every page of a long diff");
+  check(await rows.count() === 5000 && await frame.locator(".gap-row").count() === 0 && await frame.locator("#more").count() === 0, "every page of a long diff");
   check(await rows.last().locator(".line-text").textContent() === "line 5000", "last row");
 }
 
@@ -530,7 +531,7 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   check(await pressed() === "edited.txt", "first file that is not closed");
   await selectFile(frame, "Cargo.lock");
   await frame.locator("#load").click();
-  await frame.locator(".hunk").waitFor();
+  await frame.locator(".diff-table").waitFor();
   await refresh("Comparison refreshed");
   await frame.locator("#closed-file").waitFor();
   check(await pressed() === "Cargo.lock" && await rows.count() === 0, "loaded file closed again");
@@ -599,7 +600,7 @@ async function workingComparison({ page, frame, engine, repository: { write, rem
   await listed(frame, second);
   await selectFile(frame, "Cargo.lock");
   await frame.locator("#load").click();
-  await frame.locator(".hunk").waitFor();
+  await frame.locator(".diff-table").waitFor();
   check(await added() === "version = 5", "closed file loads after a refresh");
   await selectFile(frame, "edited.txt");
   check(await added() === "edited later", "edit shown after a refresh");
@@ -636,7 +637,7 @@ async function unfinishedComparison({ page, frame }) {
   await frame.locator("#more").click();
   await rows.nth(2049).waitFor();
   check(await rowKinds(rows) === "-".repeat(2048) + "++", "additions after every deletion");
-  check(await frame.locator(".hunk").count() === 1 && await frame.locator("#more").count() === 0, "one complete hunk");
+  check(await frame.locator(".gap-row").count() === 0 && await frame.locator("#more").count() === 0, "one complete hunk");
   check(await page.locator("#status").textContent() === "Session connected", "pages accepted");
 }
 
@@ -673,7 +674,7 @@ async function shortenedComparison({ page, frame, engine }) {
   check((await frame.locator(".line-gap").allTextContents()).join("") === "…".repeat(5), "marks where bytes are missing");
   for (const text of labels) check(await frame.getByRole("cell", { name: text }).count() === 1, "label is part of the cell");
   const visible = await cuts.evaluateAll(nodes => nodes.every(node => {
-    const box = node.getBoundingClientRect(), table = node.closest(".hunk-rows"), shown = table.getBoundingClientRect();
+    const box = node.getBoundingClientRect(), table = node.closest(".diff-rows"), shown = table.getBoundingClientRect();
     return table.scrollLeft === 0 && box.width > 0 && box.left >= shown.left && box.right <= Math.min(shown.right, innerWidth);
   }));
   check(visible, "labels visible without scrolling sideways");
@@ -683,7 +684,7 @@ async function shortenedComparison({ page, frame, engine }) {
       const range = document.createRange();
       range.setStart(text, text.data.indexOf(word));
       range.setEnd(text, text.data.indexOf(word) + word.length);
-      const box = range.getBoundingClientRect(), table = cell.closest(".hunk-rows"), visible = table.getBoundingClientRect();
+      const box = range.getBoundingClientRect(), table = cell.closest(".diff-rows"), visible = table.getBoundingClientRect();
       return table.scrollLeft === 0 && box.width > 0 && box.left >= visible.left && box.right <= Math.min(visible.right, innerWidth);
     }, word);
     check(shown, "first difference visible without scrolling sideways");
@@ -779,7 +780,7 @@ function sideLines(rows, side) {
 // Every cell is as high as its row, and nothing is wider than its place.
 function fits(frame) {
   return frame.locator(".file-detail").evaluate(detail => {
-    const wide = [detail, ...detail.querySelectorAll(".hunk-rows, .line-text:not(.empty)")].filter(node => node.scrollWidth > node.clientWidth);
+    const wide = [detail, ...detail.querySelectorAll(".diff-rows, .line-text:not(.empty)")].filter(node => node.scrollWidth > node.clientWidth);
     const uneven = [...detail.querySelectorAll(".split-row")].filter(row => {
       const { top, height } = row.getBoundingClientRect();
       return [...row.children].some(cell => { const box = cell.getBoundingClientRect(); return Math.abs(box.top - top) > 0.5 || Math.abs(box.height - height) > 0.5; });
@@ -1284,7 +1285,7 @@ function geometry(rows) {
         characters.push([character, x, y, width]);
       }
     }
-    return { row: box(node), cell: box(cell), table: node.closest(".hunk-rows").scrollWidth, characters };
+    return { row: box(node), cell: box(cell), table: node.closest(".diff-rows").scrollWidth, characters };
   }));
 }
 
@@ -1396,14 +1397,244 @@ async function generatedBackend(page, total, listed) {
       result = { id: "demo-a", text: "Generated comparison", generation: 1, listed, total, after: call.after,
         files: Array.from({ length: count }, (_, index) => generatedFile(call.after + index + 1)) };
     } else {
-      result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", total: 1, after: 0, outline: null, hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, continues: false,
+      result = { id: "demo-a", generation: 1, fileId: call.fileId, detail: { kind: "text", total: 1, after: 0, outline: null, rest: 0, hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, continues: false,
         rows: [{ kind: "addition", old: null, new: 1, text: `generated line for ${call.fileId}`, ending: "lf", cut: null }] }] } };
     }
     await backend.hold?.(call);
     backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 8, id: call.id, result }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 9, id: call.id, result }) });
   });
   return backend;
+}
+
+// US-041: unchanged lines. `story.txt` has gaps of 37, 45, 566 and 12 lines. One
+// line is replaced by two, so the numbers of the sides differ below it.
+const storyLine = number => number === 60 ? hostile.line : `story ${number}`;
+const storyFile = changes => Array.from({ length: 713 }, (_, index) => changes[index + 1] ?? storyLine(index + 1)).join("\n") + "\n";
+const storyVersions = [storyFile({}), storyFile({ 41: "first change\nand one more", 93: "second change", 666: "third change", 698: "fourth change" })];
+function prepareContext({ git, write }) {
+  const functions = value => `const top = 1;\n${"far();\n".repeat(40)}function wide() {\n${Array.from({ length: 30 }, (_, index) => `  step(${index});\n`).join("")}  return ${value};\n}\n${"end();\n".repeat(30)}`;
+  const long = extra => [...Array.from({ length: 200 }, (_, index) => `row ${index + 1}${index === 40 ? extra : ""}`), ...extra ? Array.from({ length: 2100 }, (_, index) => `more ${index + 1}`) : [], ...Array.from({ length: 30 }, (_, index) => `last ${index + 1}`)].join("\n") + "\n";
+  // Four gaps of 500 lines use the whole allowance. The next one has 60.
+  const changes = [504, 1011, 1518, 2025];
+  const many = word => Array.from({ length: 2088 }, (_, index) => changes.includes(index + 1) ? word : `many ${index + 1}`).join("\n") + "\n";
+  for (const version of [0, 1]) {
+    write("story.txt", storyVersions[version]);
+    write("shop.js", functions(version));
+    write("long.txt", long(version ? " changed" : ""));
+    write("many.txt", many(version ? "new" : "old"));
+    git("add", "--all");
+    if (version === 0) git("commit", "--quiet", "-m", "context");
+  }
+}
+const contextFiles = ["long.txt|Modified", "many.txt|Modified", "shop.js|Modified", "story.txt|Modified"];
+const gapsOf = frame => frame.locator(".gap-row").evaluateAll(nodes => nodes.map(node => [node.querySelector(".gap-count").textContent, ...[...node.querySelectorAll("button")].map(button => button.textContent)].join("|")));
+const focusedOn = frame => frame.locator("body").evaluate(() => { const node = document.activeElement; return node.getAttribute("aria-label") ?? (node.matches(".gap-row") ? "gap" : node.querySelector(".new-number")?.textContent ?? node.id); });
+const scrollTo = (frame, selector, number, below) => frame.locator(".file-detail").evaluate((node, [selector, number, below]) => {
+  const row = [...node.querySelectorAll(selector)].find(row => number === null || row.querySelector(".new-number")?.textContent === String(number));
+  node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top - below;
+}, [selector, number, below]);
+const rowTop = (frame, number) => frame.locator(".diff-row, .split-row").evaluateAll((nodes, number) => nodes.find(node => node.querySelector(".new-number")?.textContent === String(number))?.getBoundingClientRect().top, number);
+
+async function contextComparison({ page, frame, engine }) {
+  const calls = [];
+  page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/api/rpc")) calls.push(request.postDataJSON()); });
+  const shot = name => visual && engine === "chromium" ? capture(page, name, contextDirectory) : undefined;
+  const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), name);
+  const status = text => frame.locator("#status").filter({ hasText: text }).waitFor();
+  const rows = frame.locator(".diff-row, .split-row");
+  const button = name => frame.getByRole("button", { name, exact: true });
+  await listed(frame, contextFiles);
+
+  for (const split of [true, false]) {
+    const view = split ? "side-by-side" : "unified";
+    await selectFile(frame, "story.txt");
+    await button(split ? "Side by side" : "Unified").click();
+    const whole = ["37 unchanged lines|Show all|↑ Show 20 more", "45 unchanged lines|↓ Show 20 more|Show all|↑ Show 20 more", "566 unchanged lines|↓ Show 100 more|↑ Show 100 more", "25 unchanged lines|↓ Show 20 more|Show all|↑ Show 20 more", "12 unchanged lines|Show all"];
+    same(await gapsOf(frame), whole, "the gaps and their buttons");
+    if (split) check(await fits(frame), "gap rows fit");
+    await shot(`${view}-gap`);
+
+    // Above the first change, with the keyboard. The row of the gap is the first
+    // thing in view, so it stays and the new lines appear below it.
+    await scrollTo(frame, ".diff-row, .split-row", 38, 34);
+    const gapTop = () => frame.locator(".gap-row").first().evaluate(node => node.getBoundingClientRect().top);
+    let top = await gapTop();
+    await button("Show 20 more unchanged lines above line 38").evaluate(node => node.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
+    await status("Showing 20 unchanged lines, 18 to 37");
+    same({ ...calls.at(-1), id: 0, resource: "" }, { v: 9, id: 0, op: "context:read", resource: "", generation: 1, fileId: calls.at(-1).fileId, open: false, start: 18, count: 20, edge: "end" }, "one exact request");
+    same((await gapsOf(frame))[0], "17 unchanged lines|Show all", "a shorter gap");
+    check(await focusedOn(frame) === "Show all 17 unchanged lines, 1 to 17", "focus on another button of the gap");
+    check(await scrollerTop(frame) > 0 && Math.abs(await gapTop() - top) < 1, "the row of the gap stays");
+
+    // The last lines above the change: lines before the visible part.
+    await scrollTo(frame, ".diff-row, .split-row", 25, 0);
+    top = await rowTop(frame, 25);
+    await button("Show all 17 unchanged lines, 1 to 17").evaluate(node => node.click());
+    await status("Showing 17 unchanged lines, 1 to 17");
+    check(Math.abs(await rowTop(frame, 25) - top) < 1, "lines above the visible part do not move it");
+    check(await focusedOn(frame) === "1", "focus on the first new line of a closed gap");
+    same((await gapsOf(frame)).length, 4, "a closed gap has no row");
+
+    // Between two changes, from both ends, then the rest.
+    await scrollTo(frame, "[data-gap='46']", null, 100);
+    top = await rowTop(frame, 45);
+    await button("Show 20 more unchanged lines below line 45").click();
+    await status("Showing 20 unchanged lines, 46 to 65");
+    check(Math.abs(await rowTop(frame, 45) - top) < 1, "the line above the button stays");
+    check(await frame.locator(".line-text", { hasText: shownLine(hostile.line) }).first().isVisible() && await frame.locator(".line-text img").count() === 0, "hostile text is text");
+    await button("Show 20 more unchanged lines above line 91").click();
+    await status("Showing 20 unchanged lines, 71 to 90");
+    same((await gapsOf(frame))[0], "5 unchanged lines|Show all", "shown from both ends");
+    await scrollTo(frame, "[data-gap='46']", null, 200);
+    await shot(`${view}-partly-shown`);
+    top = await rowTop(frame, 65);
+    await button("Show all 5 unchanged lines, 66 to 70").press("Space");
+    await status("Showing 5 unchanged lines, 66 to 70");
+    check(await focusedOn(frame) === "66" && Math.abs(await rowTop(frame, 65) - top) < 1, "focus on the first new line, in its place");
+    await shot(`${view}-closed-gap`);
+
+    // More than 500 lines, and the last gap.
+    await button("Show 100 more unchanged lines below line 97").click();
+    await status("Showing 100 unchanged lines, 98 to 197");
+    same((await gapsOf(frame))[0], "466 unchanged lines|↓ Show 20 more|Show all|↑ Show 20 more", "a smaller gap has other buttons");
+    await button("Show all 12 unchanged lines, 703 to 714").click();
+    await status("Showing 12 unchanged lines, 703 to 714");
+    await button("Show all 466 unchanged lines, 198 to 663").click();
+    await status("Showing 466 unchanged lines, 198 to 663");
+    await button("Show all 25 unchanged lines, 671 to 695").click();
+    await status("Showing 25 unchanged lines, 671 to 695");
+    same(await gapsOf(frame), [], "every gap is closed");
+    for (const [side, version] of [["old", 0], ["new", 1]]) {
+      const wanted = storyVersions[version].trimEnd().split("\n").map((line, index) => `${index + 1} ${shownLine(line)}`);
+      same(await sideLines(rows, side), wanted, `the complete ${side} file, once and in order`);
+    }
+
+    // The other view shows the same lines, without a request.
+    const sent = calls.length;
+    await button(split ? "Unified" : "Side by side").click();
+    same([await gapsOf(frame), calls.length], [[], sent], "the other view keeps the lines");
+    await button(split ? "Side by side" : "Unified").click();
+
+    // Copied code is the file itself.
+    const cell = text => frame.locator(`code.line-text${split ? "[data-side=new]" : ""}`).filter({ hasText: text }).first();
+    const copied = await dragged(page, frame, cell(/^story 86$/), cell(/^story 98$/));
+    const wanted = storyVersions[1].split("\n").slice(86, 99);
+    if (split) same(copied, wanted.join("\n"), "copied code across shown lines");
+    else check(["story 86", "story 89", "second change", "story 98"].every(text => copied.includes(text)) && !copied.includes("unchanged"), "copied unified code across shown lines");
+    await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
+
+    // Another file drops them.
+    await selectFile(frame, "shop.js");
+    await selectFile(frame, "story.txt");
+    same(await gapsOf(frame), whole, "a file starts closed");
+  }
+
+  // Copied code beside a gap has nothing of its row.
+  const unifiedCell = text => frame.locator(".diff-row code.line-text").filter({ hasText: text }).first();
+  const beside = await dragged(page, frame, unifiedCell(/^story 42$/), unifiedCell(/^story 94$/));
+  check(beside.includes("story 44") && beside.includes("second change") && !/unchanged|Show/.test(beside), "a gap is not copied");
+  await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
+
+  // The name of a function moves up to its first shown line, and jumps work.
+  await selectFile(frame, "shop.js");
+  for (const split of [true, false]) {
+    await button(split ? "Side by side" : "Unified").click();
+    if (split) {
+      await button("Show 20 more unchanged lines above line 70").click();
+      await status("Showing 20 unchanged lines, 50 to 69");
+      await button("Show 20 more unchanged lines above line 50").click();
+      await status("Showing 20 unchanged lines, 30 to 49");
+    }
+    same(await frame.locator(".function-row").evaluateAll(nodes => nodes.map(node => [node.textContent, node.nextElementSibling.querySelector(".new-number").textContent])), [["Changed wide()", "42"]], "the label above the first line");
+    await frame.locator("button.function-entry").press("Enter");
+    check(await frame.locator("[data-function='0']").evaluate(node => document.activeElement === node && Math.abs(node.getBoundingClientRect().top - node.closest(".file-detail").getBoundingClientRect().top) <= 1), "the jump leads to the label");
+  }
+
+  // The next page keeps shown lines. There is no gap after the last loaded row.
+  await selectFile(frame, "long.txt");
+  same(await gapsOf(frame), ["37 unchanged lines|Show all|↑ Show 20 more", "153 unchanged lines|↓ Show 20 more|Show all|↑ Show 20 more"], "gaps of the first page");
+  await button("Show 20 more unchanged lines below line 44").click();
+  await status("Showing 20 unchanged lines, 45 to 64");
+  await frame.locator("#more").scrollIntoViewIfNeeded();
+  const scrolled = await scrollerTop(frame);
+  await frame.locator("#more").click();
+  await frame.locator("#more").waitFor({ state: "detached" });
+  same(await gapsOf(frame), ["37 unchanged lines|Show all|↑ Show 20 more", "133 unchanged lines|↓ Show 20 more|Show all|↑ Show 20 more", "27 unchanged lines|↓ Show 20 more|Show all"], "shown lines stay with the next page");
+  check(await scrollerTop(frame) === scrolled, "the next page moves nothing");
+  await button("Show all 27 unchanged lines, 2,304 to 2,330").click();
+  await status("Showing 27 unchanged lines, 2,304 to 2,330");
+
+  // A refresh drops them.
+  await frame.locator("#refresh").click();
+  await status("Comparison refreshed");
+  await rows.first().waitFor();
+  same((await gapsOf(frame))[1], "153 unchanged lines|↓ Show 20 more|Show all|↑ Show 20 more", "a refresh starts again");
+
+  // Lines that cannot be shown.
+  await selectFile(frame, "story.txt");
+  await page.route("**/api/rpc", async route => {
+    const call = route.request().postDataJSON();
+    if (call.op !== "context:read") return route.fallback();
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 9, id: call.id, result: {
+      id: call.resource, generation: call.generation, fileId: call.fileId, start: call.start, context: { kind: "unavailable", reason: "limit" } } }) });
+  });
+  const shownRows = await rows.count();
+  await button("Show all 37 unchanged lines, 1 to 37").click();
+  await status("The unchanged lines cannot be shown");
+  check(await rows.count() === shownRows && await focusedOn(frame) === "gap", "the diff stays, and the row has the focus");
+  check((await frame.locator(".gap-row").first().textContent()).includes("cannot be shown") && await frame.locator(".gap-row").first().locator("button").count() === 0, "the row says so");
+  await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+  await shot("unavailable");
+
+  // A narrow window.
+  await page.setViewportSize({ width: 600, height: 720 });
+  for (const split of [false, true]) {
+    await button(split ? "Side by side" : "Unified").click();
+    await scrollTo(frame, "[data-gap='46']", null, 200);
+    check(await frame.locator("body").evaluate(() => document.documentElement.scrollWidth <= innerWidth) && await frame.locator(".gap-row button").evaluateAll(nodes => nodes.every(node => { const box = node.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; })), "every button is in a narrow window");
+    await shot(`${split ? "side-by-side" : "unified"}-600`);
+  }
+}
+const scrollerTop = frame => frame.locator(".file-detail").evaluate(node => node.scrollTop);
+
+// The real limit: four gaps use the allowance, then every button waits. Nothing
+// is sent meanwhile, and the buttons work again without a new page.
+async function contextWait({ page, frame, engine }) {
+  const calls = [];
+  page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/api/rpc")) calls.push(request.postDataJSON().op); });
+  await selectFile(frame, "many.txt");
+  for (let part = 0; part < 4; part++) {
+    await frame.getByRole("button", { name: /^Show all 500 / }).first().click();
+    await frame.locator("#status").filter({ hasText: "Showing 500 unchanged lines" }).waitFor();
+    await frame.locator(".gap-row").nth(4 - part).waitFor({ state: "detached" });
+  }
+  const last = frame.getByRole("button", { name: /^Show all 60 / });
+  await last.click();
+  await frame.locator("#status").filter({ hasText: /^Many unchanged lines were shown. Wait \d+ seconds/ }).waitFor();
+  const seconds = Number(/Wait (\d+)/.exec(await frame.locator("#status").textContent())[1]);
+  const started = Date.now();
+  check(seconds >= 5 && seconds <= 12, "the time that the lines need");
+  const disabled = () => frame.locator(".gap-button").evaluateAll(nodes => nodes.length > 0 && nodes.every(node => node.getAttribute("aria-disabled") === "true"));
+  check(await disabled() && await focusedOn(frame).then(name => name.startsWith("Show all 60 ")), "every button is disabled, and the focus stays");
+  if (visual && engine === "chromium") { await last.scrollIntoViewIfNeeded(); await capture(page, "wait", contextDirectory); }
+  const sent = calls.filter(op => op === "context:read").length;
+  await last.press("Enter");
+  await selectFile(frame, "story.txt");
+  check(await disabled(), "the wait holds for every file");
+  await frame.locator(".gap-button").first().press("Enter");
+  await frame.locator("#refresh").click();
+  await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+  await frame.locator(".gap-button").first().waitFor();
+  check(await disabled(), "a refresh does not end the wait");
+  await frame.locator(".gap-button").first().press("Enter");
+  check(calls.filter(op => op === "context:read").length === sent, "nothing is sent during the wait");
+  await frame.locator(".gap-button[aria-disabled=false]").first().waitFor({ timeout: 15000 });
+  check(Date.now() - started >= seconds * 1000 - 500, "the buttons wait long enough");
+  await frame.getByRole("button", { name: "Show all 12 unchanged lines, 703 to 714" }).click();
+  await frame.locator("#status").filter({ hasText: "Showing 12 unchanged lines, 703 to 714" }).waitFor();
+  check(await page.locator("#status").textContent() === "Session connected", "the session goes on");
 }
 
 // Holds the first matching response until released.
@@ -1596,6 +1827,8 @@ async function main() {
         ["marks inside edited lines", ["HEAD", "INDEX"], "HEAD → staged changes", marksComparison, prepareMarks],
         ["side by side view", ["HEAD", "INDEX"], "HEAD → staged changes", sideBySideComparison, prepareSides],
         ["functions that changed", ["HEAD", "INDEX"], "HEAD → staged changes", outlineComparison, prepareOutline],
+        ["unchanged lines on request", ["HEAD", "INDEX"], "HEAD → staged changes", contextComparison, prepareContext],
+        ["the wait after many unchanged lines", ["HEAD", "INDEX"], "HEAD → staged changes", contextWait, prepareContext],
         ["shortened lines side by side", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedSides, prepareShortened],
       ]) {
         stage = title;
@@ -1647,7 +1880,7 @@ async function main() {
         check(operations.at(-1).call.fileId === selected, "reread requested previous selected detail");
         check(await frame.locator("#diff").textContent() === "Synthetic comparison A: added greeting", "repeated synthetic text");
         check(await frame.locator(`[data-file-id="${selected}"]`).getAttribute("aria-pressed") === "true", "same-generation selection preserved");
-        check(await frame.locator(".hunk").count() === 2, "same-generation detail preserved");
+        check(await frame.locator(".diff-table").count() === 1, "same-generation detail preserved");
         console.log("  PASS " + stage);
 
         stage = "ordinary iframe reload revokes viewer";

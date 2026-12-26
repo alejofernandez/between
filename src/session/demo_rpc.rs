@@ -42,6 +42,22 @@ pub enum RpcRequest {
         /// The generation that is shown now.
         generation: u64,
     },
+    /// Unchanged lines that the detail of a file leaves out.
+    #[serde(rename = "context:read")]
+    Context {
+        v: u32,
+        id: u64,
+        resource: String,
+        generation: u64,
+        #[serde(rename = "fileId")]
+        file_id: String,
+        open: bool,
+        /// The first line, on the new side.
+        start: u32,
+        count: u32,
+        /// The end of the range that touches rows already shown.
+        edge: wire::Edge,
+    },
 }
 
 impl RpcRequest {
@@ -50,7 +66,8 @@ impl RpcRequest {
             Self::Session { v, id, .. }
             | Self::Manifest { v, id, .. }
             | Self::Detail { v, id, .. }
-            | Self::Refresh { v, id, .. } => (*v, *id),
+            | Self::Refresh { v, id, .. }
+            | Self::Context { v, id, .. } => (*v, *id),
         }
     }
     pub fn valid(&self) -> bool {
@@ -73,6 +90,17 @@ impl RpcRequest {
                         && wire::valid_row(*after)
                 }
                 Self::Refresh { generation, .. } => wire::valid_refresh(*generation),
+                Self::Context {
+                    generation,
+                    file_id,
+                    start,
+                    count,
+                    ..
+                } => {
+                    wire::valid_generation(*generation)
+                        && wire::selection(file_id).is_some()
+                        && wire::valid_range(*start, *count)
+                }
             }
     }
 }
@@ -124,6 +152,11 @@ impl SessionManager {
             // Synthetic data never changes, and its policy cannot grant this.
             RpcRequest::Refresh { resource, .. } => {
                 self.policy.authorize("diff:refresh", Some(resource))?;
+                return Err(Error::Denied);
+            }
+            // Its policy cannot grant this either.
+            RpcRequest::Context { resource, .. } => {
+                self.policy.authorize("context:read", Some(resource))?;
                 return Err(Error::Denied);
             }
         }
@@ -226,7 +259,9 @@ impl DemoWork {
                 wire::ConversionError::Selection => Error::Denied,
                 _ => Error::Unavailable,
             }),
-            RpcRequest::Session { .. } | RpcRequest::Refresh { .. } => Err(Error::Denied),
+            RpcRequest::Session { .. }
+            | RpcRequest::Refresh { .. }
+            | RpcRequest::Context { .. } => Err(Error::Denied),
         }
     }
 }
@@ -261,7 +296,7 @@ mod tests {
     }
     fn manifest() -> RpcRequest {
         RpcRequest::Manifest {
-            v: 8,
+            v: 9,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -270,7 +305,7 @@ mod tests {
     }
     fn detail(id: &str) -> RpcRequest {
         RpcRequest::Detail {
-            v: 8,
+            v: 9,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -308,7 +343,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Session {
-                    v: 8,
+                    v: 9,
                     id: 1,
                     resource: Value::Null
                 }
@@ -323,7 +358,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 8,
+                    v: 9,
                     id: 1,
                     resource: "demo-b".into(),
                     generation: 1,
@@ -336,7 +371,7 @@ mod tests {
             manager.prepare_demo_rpc(
                 token.clone(),
                 RpcRequest::Manifest {
-                    v: 8,
+                    v: 9,
                     id: 1,
                     resource: "demo-a".into(),
                     generation: 2,
@@ -480,7 +515,7 @@ mod tests {
     fn denies_positions_outside_the_list() {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let at = |after| RpcRequest::Manifest {
-            v: 8,
+            v: 9,
             id: 1,
             resource: "demo-a".into(),
             generation: 1,
@@ -502,7 +537,7 @@ mod tests {
         let (manager, token, _) = setup(&[Scope::DiffRead]);
         let list = read(&manager, &token, manifest());
         let at = |path: &[u8], open, after| RpcRequest::Detail {
-            v: 8,
+            v: 9,
             id: 2,
             resource: "demo-a".into(),
             generation: 1,
@@ -621,7 +656,17 @@ mod tests {
                     let result = manager.prepare_demo_rpc(token.clone(), call);
                     assert!(matches!(result, Err(Error::Denied)), "{json}");
                 }
-                "refresh_reply" => {}
+                // Answered in repository_session/tests/context.rs.
+                "context_request" => {
+                    let mut call: RpcRequest = serde_json::from_str(json).expect(json);
+                    assert!(call.valid());
+                    if let RpcRequest::Context { resource, .. } = &mut call {
+                        *resource = "demo-a".into();
+                    }
+                    let result = manager.prepare_demo_rpc(token.clone(), call);
+                    assert!(matches!(result, Err(Error::Denied)), "{json}");
+                }
+                "refresh_reply" | "context_reply" => {}
                 other => panic!("unknown example: {other}"),
             }
         }

@@ -9,6 +9,8 @@ A short explanation for people who use Between. The [threat model](THREAT_MODEL.
 - The Git data of the repository you name, and in a comparison with `WORK`, its files. Files that Git ignores are not opened.
 - One file outside it, only for `WORK`: your personal ignore list, `~/.config/git/ignore`. Its content is never shown.
 
+The page first receives the changed lines and three lines around them. When you press a button to show more, it also receives those unchanged lines, only from files that changed.
+
 It never changes your repository. It does not run Git, hooks, filters or any other program from the repository. Between itself makes no connections to the internet, and has no telemetry.
 
 `WORK` includes new files that Git does not ignore. Such a file can contain something you never meant to commit, such as a password.
@@ -23,6 +25,7 @@ Repository content is treated as hostile, even in a repository you trust.
 | Code in a file runs in the page | Content is inserted as text only. The browser is told to refuse any script that is not part of Between |
 | A script runs anyway | It is confined to the viewer, which can ask only for the comparison you opened. It cannot read other files, change the repository or reach other websites' data |
 | A link in the repository points to another file | It is shown as text and never followed |
+| A script collects the rest of your changed files | Unchanged lines are sent only on request and at a limited rate: 2,000 at once and then 5 each second. After repeated attempts the waits grow, and the session can end. This slows a script down. It does not stop one that is patient |
 | A damaged or enormous repository | Sizes, counts and times are limited. Between stops with an error instead of guessing |
 
 A session ends when you press Ctrl+C, after 15 minutes without use, or after 2 hours.

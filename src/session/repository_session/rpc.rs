@@ -116,6 +116,29 @@ impl RpcRequest {
                     generation: *generation,
                 },
             ),
+            Self::Context {
+                id,
+                resource,
+                generation,
+                file_id,
+                open,
+                start,
+                count,
+                edge,
+                ..
+            } => (
+                resource,
+                RepositoryRequest::Context {
+                    comparison_id: resource,
+                    generation: *generation,
+                    request_id: *id,
+                    file_id,
+                    open: *open,
+                    start: *start,
+                    count: *count,
+                    edge: *edge,
+                },
+            ),
         };
         (resource.len() == 2 * COMPARISON_ID_BYTES
             && resource
@@ -148,7 +171,8 @@ impl RepositorySessionManager {
         }
         if let RepositoryRequest::Manifest { generation, .. }
         | RepositoryRequest::Detail { generation, .. }
-        | RepositoryRequest::Refresh { generation, .. } = request
+        | RepositoryRequest::Refresh { generation, .. }
+        | RepositoryRequest::Context { generation, .. } = request
         {
             // Validate generation before admission, without waiting on active work.
             // Never hold the lifecycle lock while acquiring the owner.
@@ -193,7 +217,8 @@ impl RepositorySessionManager {
                 )
                 .map_err(RepositorySessionError::from),
                 (RpcRequest::Manifest { .. }, RepositoryResponse::Manifest { bytes, .. })
-                | (RpcRequest::Detail { .. }, RepositoryResponse::Detail { bytes, .. }) => {
+                | (RpcRequest::Detail { .. }, RepositoryResponse::Detail { bytes, .. })
+                | (RpcRequest::Context { .. }, RepositoryResponse::Context { bytes, .. }) => {
                     Ok(bytes)
                 }
                 (RpcRequest::Refresh { id, .. }, response) => {

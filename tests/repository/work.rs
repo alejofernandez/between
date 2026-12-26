@@ -843,7 +843,7 @@ fn a_refresh_shows_the_working_copy_of_that_moment() {
     let mut viewer = Viewer::open(&mut work(&repo.0, &home.0, &["HEAD", "WORK"]));
     assert_eq!(
         viewer.scopes,
-        json!(["session:read", "diff:read", "diff:refresh"])
+        json!(["session:read", "diff:read", "context:read", "diff:refresh"])
     );
     let (title, first) = viewer.everything();
     assert_eq!(

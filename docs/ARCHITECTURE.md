@@ -142,6 +142,8 @@ The [Git library investigation](adr/0005-git-library-investigation.md) compared 
 
 US-015 computes a borrowed manifest and selected file detail from an immutable snapshot generation. The manifest identifies raw-path and mode changes, including unique exact rename pairs. The text engine uses bounded Myers edit scripts with matching-edge trimming and explicit line, work, trace, hunk and output-byte limits. Binary data, symlinks, gitlinks and metadata/type changes have distinct detail types. Text lines remain raw data with original terminators. Future session and rendering operations must authorize comparison and generation and preserve text-safe presentation. See [ADR 0015](adr/0015-bounded-diff-engine.md).
 
+US-041 adds `context:read`, a scope and operation of its own. It computes the diff of the captured file again and returns unchanged lines only if the complete range is hidden in one gap. A rate limit belongs to the session. See [ADR 0036](adr/0036-context-read.md).
+
 ## Frontend spike
 
 The viewer needs rendering, navigation, and state management. The Lead compared Preact, vanilla TypeScript and Lit using the same synthetic prototype. See [ADR 0016](adr/0016-frontend-framework-investigation.md) for the measurements and recommendation.

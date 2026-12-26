@@ -27,7 +27,7 @@ function pages(script, outline, ...sizes) {
   let before = { old: 0, next: 0 };
   let rest = hunks.filter(rows => rows.length).map(rows => ({ rows, continues: false }));
   for (const size of [...sizes, total]) {
-    const page = { kind: "text", total, after, outline: after === 0 ? outline : null, hunks: [] };
+    const page = { kind: "text", total, after, outline: after === 0 ? outline : null, rest: 0, hunks: [] };
     let room = size;
     while (room > 0 && rest.length) {
       const { rows, continues } = rest[0];

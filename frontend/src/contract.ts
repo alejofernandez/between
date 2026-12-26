@@ -1,4 +1,6 @@
-// US-039 protocol v8. Keep independent of UI and transport.
+// US-041 protocol v9. Keep independent of UI and transport.
+import type { ShownContext } from "./context";
+
 // A demo name, or 32 lowercase hexadecimal digits for a repository.
 export type ComparisonId = string;
 export type Mode = "100644" | "100755" | "120000" | "160000";
@@ -13,36 +15,44 @@ export type Counts = { deletions: number; additions: number };
 export type ChangedFunction = Counts & { change: "added" | "removed" | "changed"; name: string; container: string; old: Span | null; new: Span | null };
 export type Outline = { functions: ChangedFunction[]; other: Counts };
 // One page of a text diff. Each hunk describes only its rows on this page. Only
-// the first page can have an outline.
-export type TextPage = { kind: "text"; total: number; after: number; outline: Outline | null; hunks: Hunk[] };
+// the first page can have an outline. `rest` is the number of unchanged lines
+// after the last hunk of the complete diff.
+export type TextPage = { kind: "text"; total: number; after: number; outline: Outline | null; rest: number; hunks: Hunk[] };
 export type ClosedReason = "lockfile" | "large" | "deferred";
 // The recorded size and object ID of one side.
 export type Content = { size: number; oid: string };
+export type Reason = "limit" | "changed" | "unreadable";
 export type Detail = TextPage | { kind: "metadata" } |
   { kind: "binary"; old: Content | null; new: Content | null } |
   { kind: "closed"; reason: ClosedReason; old: Content | null; new: Content | null; openable: boolean } |
-  { kind: "unavailable"; reason: "limit" | "changed" | "unreadable" } |
+  { kind: "unavailable"; reason: Reason } |
   { kind: "symlink" | "gitlink"; old: string | null; new: string | null };
 export type FileChange = { id: string; change: Change; oldPath: string | null; newPath: string | null; oldMode: Mode | null; newMode: Mode | null; closed: ClosedReason | null };
 export type Comparison = { id: ComparisonId; text: string; generation: number; listed: boolean; total: number; files: FileChange[] };
 export type ListPage = Comparison & { after: number };
 export type Progress = { received: number; total: number };
-export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read" | "diff:refresh")[] };
+export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read" | "context:read" | "diff:refresh")[] };
 export type RefreshFailure = "changed" | "limit" | "unsupported" | "unreadable";
 export type RefreshOutcome = "refreshed" | RefreshFailure;
 export type RefreshReply = { id: ComparisonId; generation: number; outcome: RefreshOutcome };
 export type DetailReply = { id: ComparisonId; generation: number; fileId: string; detail: Detail };
-export type Request = { v: 8; id: number; op: "session:read"; resource: null } |
-  { v: 8; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
-  { v: 8; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
-  { v: 8; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number };
+// The end of a range that touches rows already shown.
+export type Edge = "start" | "end";
+export type Context = { kind: "lines"; rows: Row[] } | { kind: "wait"; seconds: number } | { kind: "unavailable"; reason: Reason };
+export type ContextReply = { id: ComparisonId; generation: number; fileId: string; start: number; context: Context };
+type ContextRequest = { v: 9; id: number; op: "context:read"; resource: ComparisonId; generation: number; fileId: string; open: boolean; start: number; count: number; edge: Edge };
+export type Request = { v: 9; id: number; op: "session:read"; resource: null } |
+  { v: 9; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
+  { v: 9; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
+  { v: 9; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number } | ContextRequest;
 
-export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, functions: 200, functionName: 256, outlineBytes: 64 * 1024, textBytes: 256 * 1024, responseBytes: 256 * 1024, line: 131072, field: 4096, cutText: 512, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
+export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, functions: 200, functionName: 256, outlineBytes: 64 * 1024, textBytes: 256 * 1024, responseBytes: 256 * 1024, contextLines: 500, contextWait: 300, line: 131072, field: 4096, cutText: 512, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
 const modes = ["100644", "100755", "120000", "160000"];
 const changes = ["added", "deleted", "modified", "renamed", "mode-changed", "type-changed"];
 const closedReasons = ["lockfile", "large", "deferred"];
-const scopes = ["session:read", "diff:read", "diff:refresh"];
+const scopes = ["session:read", "diff:read", "context:read", "diff:refresh"];
+const reasons = ["limit", "changed", "unreadable"];
 const refreshFailures = ["changed", "limit", "unsupported", "unreadable"];
 
 export function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -132,8 +142,9 @@ function validateOutline(outline: unknown): outline is Outline {
 // One page of a text diff, and each hunk alone. Rules that span hunks and pages
 // are in createDetailAssembly.
 function validateText(detail: unknown, after: number, budget: Budget, oldAbsent: boolean, newAbsent: boolean): detail is TextPage {
-  if (!exact(detail, ["kind", "total", "after", "outline", "hunks"]) || detail.kind !== "text" ||
+  if (!exact(detail, ["kind", "total", "after", "outline", "rest", "hunks"]) || detail.kind !== "text" ||
       !integer(detail.total, 0, limits.detailRows) || detail.after !== after || !boundedArray(detail.hunks, limits.hunks) ||
+      !integer(detail.rest, 0, oldAbsent || newAbsent ? 0 : limits.line) ||
       (detail.outline !== null && (after !== 0 || oldAbsent || newAbsent || !validateOutline(detail.outline)))) return false;
   // Only an empty file that was added or deleted has no rows.
   if (detail.hunks.length === 0) return detail.total === 0 && after === 0 && (oldAbsent || newAbsent);
@@ -153,6 +164,14 @@ function validateCut(cut: unknown, kind: string, text: string): cut is Cut | nul
     (kind !== "context" || cut.before === 0);
 }
 
+// Everything about a row except its line numbers.
+function validateRow(row: unknown, budget: Budget): row is Row {
+  return exact(row, ["kind", "old", "new", "text", "ending", "cut"]) &&
+    oneOf(row.kind, ["context", "addition", "deletion"]) &&
+    oneOf(row.ending, ["lf", "crlf", "none"]) &&
+    budget.text(row.text) && !/[\n\0]/.test(row.text) && validateCut(row.cut, row.kind, row.text);
+}
+
 function validateHunk(hunk: unknown, budget: Budget, oldAbsent: boolean, newAbsent: boolean): hunk is Hunk {
   if (!exact(hunk, ["oldStart", "oldCount", "newStart", "newCount", "continues", "rows"]) || typeof hunk.continues !== "boolean" ||
       !integer(hunk.oldStart, 0, limits.line) || !integer(hunk.newStart, 0, limits.line) ||
@@ -170,10 +189,7 @@ function validateHunk(hunk: unknown, budget: Budget, oldAbsent: boolean, newAbse
   let newFinished = false;
   budget.rows += hunk.rows.length;
   for (const row of hunk.rows) {
-    if (!exact(row, ["kind", "old", "new", "text", "ending", "cut"]) ||
-        !oneOf(row.kind, ["context", "addition", "deletion"]) ||
-        !oneOf(row.ending, ["lf", "crlf", "none"]) ||
-        !budget.text(row.text) || /[\n\0]/.test(row.text) || !validateCut(row.cut, row.kind, row.text)) return false;
+    if (!validateRow(row, budget)) return false;
     if (row.kind === "addition") {
       if (row.old !== null) return false;
     } else {
@@ -230,6 +246,10 @@ function validateClosed(detail: unknown, file: FileChange, budget: Budget): bool
     (file.closed === "lockfile" || (file.closed === "large") === (size > limits.largeBytes));
 }
 
+function validReason(reason: unknown, open: boolean): reason is Reason {
+  return reason === "limit" || (open && oneOf(reason, reasons));
+}
+
 // A closed file is only described until it is opened, and no other file is opened.
 function validateDetail(detail: unknown, file: FileChange, open: boolean, after: number, budget: Budget): detail is Detail {
   if (open && file.closed === null) return false;
@@ -238,7 +258,7 @@ function validateDetail(detail: unknown, file: FileChange, open: boolean, after:
   const newAbsent = newPath === null;
   if (exact(detail, ["kind", "reason"]) && detail.kind === "unavailable") {
     // Only opening a file reads the repository.
-    return detail.reason === "limit" || (open && oneOf(detail.reason, ["changed", "unreadable"]));
+    return validReason(detail.reason, open);
   }
   // Only text has a later page.
   if (after !== 0 && (detail as { kind?: unknown } | null)?.kind !== "text") return false;
@@ -383,10 +403,19 @@ function createOutlineCheck({ functions, other }: Outline) {
   };
 }
 
+// Unchanged lines that a diff leaves out, by their numbers on the new side. The
+// number on the old side is `offset` more. The file ends after the `last` gap.
+export type HiddenLines = { start: number; end: number; offset: number; last: boolean };
+
 // Checks that validated pages of one diff follow each other. The host and the
 // viewer each keep their own instance. It holds positions, never rows.
 export function createDetailAssembly() {
   let total: number | undefined;
+  let rest = 0;
+  const gaps: HiddenLines[] = [];
+  const hide = (count: number, last: boolean) => {
+    if (count > 0) gaps.push({ start: next + 1, end: next + count, offset: old - next, last });
+  };
   let received = 0;
   // The last line received of each side, and whether the file ends there.
   let old = 0;
@@ -399,9 +428,12 @@ export function createDetailAssembly() {
   return {
     /** The position to request next, while a started diff is incomplete. */
     next: (): number | undefined => total !== undefined && received < total ? received : undefined,
+    /** The gap that hides all of these lines, as far as the pages tell. */
+    gap: (start: number, count: number): HiddenLines | undefined => gaps.find(gap => gap.start <= start && start + count - 1 <= gap.end),
     add(page: TextPage): boolean {
-      if (received === total || page.after !== received || (total !== undefined && page.total !== total)) return false;
+      if (received === total || page.after !== received || (total !== undefined && (page.total !== total || page.rest !== rest))) return false;
       total = page.total;
+      rest = page.rest;
       if (page.outline) outline = createOutlineCheck(page.outline);
       for (const { oldStart, oldCount, newStart, newCount, continues, rows } of page.hunks) {
         const oldBefore = linesBefore(oldStart, oldCount);
@@ -416,6 +448,7 @@ export function createDetailAssembly() {
         oldFinished ||= rows.some(row => row.kind !== "addition" && row.ending === "none");
         newFinished ||= rows.some(row => row.kind !== "deletion" && row.ending === "none");
         outline?.skip(old, next, oldBefore);
+        hide(skipped, false);
         old = oldBefore;
         next = newBefore;
         for (const row of rows) {
@@ -425,8 +458,12 @@ export function createDetailAssembly() {
         }
         received += rows.length;
       }
-      if (received > total || (received === total && !changed)) return false;
-      if (received === total) outline?.skip(old, next, Infinity);
+      if (received > total || (received === total && !changed) || (rest > 0 && (oldFinished || newFinished)) ||
+          Math.max(old, next) + rest > limits.line) return false;
+      if (received === total) {
+        outline?.skip(old, next, Infinity);
+        hide(rest, true);
+      }
       return !outline || outline.fits(old, next, total - received);
     },
   };
@@ -435,10 +472,11 @@ export function createDetailAssembly() {
 // The rows loaded so far. The pieces of one hunk appear as one hunk, and each
 // piece keeps its array, so that rows already shown need no new rendering.
 export type JoinedHunk = Omit<Hunk, "continues" | "rows"> & { pieces: Row[][] };
-export type JoinedText = { kind: "text"; total: number; received: number; outline: Outline | null; hunks: JoinedHunk[] };
+export type JoinedText = { kind: "text"; total: number; received: number; outline: Outline | null; rest: number; hunks: JoinedHunk[] };
 
-// A detail as the viewer keeps it, with the joined pages of a text diff.
-export type ShownDetail = Omit<DetailReply, "id" | "detail"> & { detail: JoinedText | Exclude<Detail, TextPage> };
+// A detail as the viewer keeps it, with the joined pages of a text diff, and the
+// unchanged lines shown around them.
+export type ShownDetail = Omit<DetailReply, "id" | "detail"> & { detail: JoinedText | Exclude<Detail, TextPage>; context?: ShownContext };
 
 export function joinPage(earlier: JoinedText | undefined, page: TextPage): JoinedText {
   const hunks = earlier ? [...earlier.hunks] : [];
@@ -454,7 +492,7 @@ export function joinPage(earlier: JoinedText | undefined, page: TextPage): Joine
       pieces: [...last.pieces, rows],
     } : { ...ranges, pieces: [rows] });
   }
-  return { kind: "text", total: page.total, received, outline: earlier ? earlier.outline : page.outline, hunks };
+  return { kind: "text", total: page.total, received, outline: earlier ? earlier.outline : page.outline, rest: page.rest, hunks };
 }
 
 // Raw path/link bytes are printable ASCII or explicit escaped bytes. Literal
@@ -481,17 +519,20 @@ function validFileId(value: unknown): value is string {
 export function validRequest(value: unknown): value is Request {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as Record<string, unknown>;
-  if (request.v !== 8 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.v !== 9 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
   const keys = ["v", "id", "op", "resource", "generation"];
   if (request.op === "diff:detail") keys.push("fileId", "open", "after");
   else if (request.op === "diff:manifest") keys.push("after");
+  else if (request.op === "context:read") keys.push("fileId", "open", "start", "count", "edge");
   else if (request.op !== "diff:refresh") return false;
   // A refresh needs a generation after the current one.
   const last = request.op === "diff:refresh" ? limits.generation - 1 : limits.generation;
   return exact(request, keys) && validComparisonId(request.resource) && integer(request.generation, 1, last) &&
     (request.op !== "diff:manifest" || integer(request.after, 0, limits.files - 1)) &&
-    (request.op !== "diff:detail" || (validFileId(request.fileId) && typeof request.open === "boolean" && integer(request.after, 0, limits.detailRows - 1)));
+    (request.op !== "diff:detail" || (validFileId(request.fileId) && typeof request.open === "boolean" && integer(request.after, 0, limits.detailRows - 1))) &&
+    (request.op !== "context:read" || (validFileId(request.fileId) && typeof request.open === "boolean" &&
+      integer(request.start, 1, limits.line) && integer(request.count, 1, limits.contextLines) && oneOf(request.edge, ["start", "end"])));
 }
 
 export function validDetail(value: unknown, expected: ComparisonId, generation: number, file: FileChange, open: boolean, after: number): value is DetailReply {
@@ -507,11 +548,33 @@ export function validRefresh(value: unknown, expected: ComparisonId, generation:
       oneOf(value.outcome, refreshFailures) && value.generation === generation);
 }
 
-export function validReply(value: unknown, request: Request, file?: FileChange): value is {v: 8, id: number, result: unknown} {
-  if (!exact(value, ["v", "id", "result"]) || value.v !== 8 || value.id !== request.id) return false;
+// The lines must be the complete range of the request, or fewer from its edge,
+// with the numbers of both sides that the gap gives them.
+function validContext(value: unknown, request: ContextRequest, gap: HiddenLines): value is ContextReply {
+  const { start, count, edge, open } = request;
+  if (start < gap.start || start + count - 1 > gap.end) return false;
+  if (!exact(value, ["id", "generation", "fileId", "start", "context"]) || value.id !== request.resource ||
+      value.generation !== request.generation || value.fileId !== request.fileId || value.start !== start) return false;
+  const { context } = value;
+  if (exact(context, ["kind", "seconds"])) return context.kind === "wait" && integer(context.seconds, 1, limits.contextWait);
+  if (exact(context, ["kind", "reason"])) return context.kind === "unavailable" && validReason(context.reason, open);
+  if (!exact(context, ["kind", "rows"]) || context.kind !== "lines" || !boundedArray(context.rows, count) || context.rows.length === 0) return false;
+  const first = edge === "start" ? start : start + count - context.rows.length;
+  const budget = new Budget();
+  return context.rows.every((row, index) => {
+    const line = first + index;
+    return validateRow(row, budget) && row.kind === "context" && row.new === line && row.old === line + gap.offset &&
+      (row.ending !== "none" || (gap.last && line === gap.end));
+  });
+}
+
+/** `file` is for a detail, and `gap` for unchanged lines. */
+export function validReply(value: unknown, request: Request, file?: FileChange, gap?: HiddenLines): value is {v: 9, id: number, result: unknown} {
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 9 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
     request.op === "diff:refresh" ? validRefresh(value.result, request.resource, request.generation) :
+    request.op === "context:read" ? gap !== undefined && validContext(value.result, request, gap) :
     file !== undefined && file.id === request.fileId && validDetail(value.result, request.resource, request.generation, file, request.open, request.after);
   return valid && encoder.encode(JSON.stringify(value)).length <= limits.responseBytes;
 }

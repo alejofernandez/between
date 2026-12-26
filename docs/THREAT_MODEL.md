@@ -78,9 +78,11 @@ Between does not initially claim protection against:
 
 An opaque-origin iframe is a browser boundary, but is not known to provide a separate OS process. Loopback binding limits network reachability, but is not authentication. CSP and sandboxing reduce browser capabilities, but do not replace backend authorization.
 
-Tickets and session tokens are bearer credentials. A stolen unused ticket can be redeemed by its holder. A stolen active token can be used until revocation or expiration. Local process inspection and privileged browser extensions are outside the initial protection model. The [browser isolation spike](adr/0003-browser-isolation-spike.md) recorded local requests despite restrictive CSP, and transferable message-port authority before navigation was detected. [ADR 0031](adr/0031-browser-isolation-review.md) records later tests of the demo. A script in the viewer can still cause name lookups and connections, and a name can carry data. These limitations must be reviewed before real data is shown; the browser boundary alone does not establish a general non-exfiltration guarantee.
+Tickets and session tokens are bearer credentials. A stolen unused ticket can be redeemed by its holder. A stolen active token can be used until revocation or expiration, including to read hidden unchanged lines of changed files within the rate limit. Local process inspection and privileged browser extensions are outside the initial protection model. The [browser isolation spike](adr/0003-browser-isolation-spike.md) recorded local requests despite restrictive CSP, and transferable message-port authority before navigation was detected. [ADR 0031](adr/0031-browser-isolation-review.md) records later tests of the demo. A script in the viewer can still cause name lookups and connections, and a name can carry data. These limitations must be reviewed before real data is shown; the browser boundary alone does not establish a general non-exfiltration guarantee.
 
 Returning a launch URL intentionally exposes its ticket to the invoking caller. Terminal capture, agent transcripts, clipboard sharing, and browser history may retain the URL outside Between's control. Single use and expiration limit the exposure. Sharing the URL with a remote browser does not grant remote access to the local listener.
+
+Since [US-041](stories/US-041.md), a compromised viewer can also request the unchanged lines of changed text files in the comparison. It cannot name other files. The [rate limit](adr/0036-context-read.md) slows reading in bulk: 2,000 lines at once and 5 more each second, longer waits after repeated refusals, and the end of the session after five requests during a wait. It is no protection against a leak through the browser, and a script that stays below the limit is not noticed.
 
 ## Threats and expected controls
 
@@ -109,6 +111,7 @@ Returning a launch URL intentionally exposes its ticket to the invoking caller. 
 - requests with missing, malformed, expired, or revoked session tokens;
 - requests that change the authorized comparison mode or endpoints, including after a Git reference moves;
 - modifications to the index or working tree during a comparison, including concurrent path replacement and inconsistent diff or context results;
+- requests for unchanged lines that reach over a hunk, into another gap, past the end of the file, or into a file that is not listed, and requests above the rate limit or during a wait;
 - refresh requests that attempt to change the comparison, widen its scope, or exceed resource limits;
 - ignored and non-ignored untracked files, including untracked symlinks, nested repositories, and ignore configuration outside the authorized scope;
 - messages from unrelated windows, replaced or navigated iframes, and invalid protocol states;

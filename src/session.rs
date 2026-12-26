@@ -41,6 +41,7 @@ impl TimeLimits {
 pub enum Scope {
     SessionRead,
     DiffRead,
+    ContextRead,
     DiffRefresh,
 }
 
@@ -446,6 +447,8 @@ impl SessionManager {
     }
 }
 
+#[cfg(unix)]
+mod allowance;
 mod demo_fixture;
 mod demo_rpc;
 mod diff_wire;
@@ -460,6 +463,6 @@ mod tests;
 mod repository_session;
 #[cfg(unix)]
 pub use repository_session::{
-    RefreshOutcome, RepositoryRequest, RepositoryResponse, RepositorySessionError,
+    Edge, RefreshOutcome, RepositoryRequest, RepositoryResponse, RepositorySessionError,
     RepositorySessionManager,
 };

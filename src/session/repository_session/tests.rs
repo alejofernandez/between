@@ -16,7 +16,12 @@ use std::{
     thread,
 };
 
-const SCOPES: &[Scope] = &[Scope::SessionRead, Scope::DiffRead, Scope::DiffRefresh];
+const SCOPES: &[Scope] = &[
+    Scope::SessionRead,
+    Scope::DiffRead,
+    Scope::ContextRead,
+    Scope::DiffRefresh,
+];
 const DENIED: RepositorySessionError = RepositorySessionError::Session(Error::Denied);
 
 #[derive(Clone)]
@@ -525,7 +530,8 @@ fn committed_only_cannot_advertise_or_execute_refresh() {
         1,
     );
     let (id, scopes, generation) = summary(&manager, &token);
-    assert_eq!(scopes, vec![Scope::SessionRead, Scope::DiffRead]);
+    let reads = [Scope::SessionRead, Scope::DiffRead, Scope::ContextRead];
+    assert_eq!(scopes, reads);
     assert_eq!(generation, 1);
     let _locked = manager.owner.lock().unwrap();
     assert_eq!(manager.dispatch(&token, refresh(&id, 999)), Err(DENIED));
@@ -541,6 +547,10 @@ fn committed_only_cannot_advertise_or_execute_refresh() {
     );
     assert_eq!(
         demo.dispatch(&token, "diff:refresh", Some("demo-a")),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        demo.dispatch(&token, "context:read", Some("demo-a")),
         Err(Error::Denied)
     );
 }
@@ -928,6 +938,7 @@ fn poisoned_owner_or_lifecycle_lock_fails_closed() {
 }
 
 mod changed;
+mod context;
 mod diff;
 mod open;
 mod refresh;

@@ -1,10 +1,16 @@
 // The dedicated viewer channel is independent of Preact and UI state.
-import { exact, validReply, createListAssembly, createDetailAssembly, joinPage, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply, type ShownDetail, type FileChange, type RefreshOutcome, type RefreshReply } from "./contract";
+import { exact, validReply, createListAssembly, createDetailAssembly, joinPage, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply, type ShownDetail, type FileChange, type RefreshOutcome, type RefreshReply, type ContextReply, type Edge } from "./contract";
+import { addLines, failLines, findGaps } from "./context";
+
 export type ViewerEvents = {
-  /** While `refreshing`, everything else describes the earlier comparison. */
-  loading(session?: Session, comparison?: Comparison, selected?: string, progress?: Progress, detail?: ShownDetail, refreshing?: boolean): void;
-  /** `outcome` is reported once, when the refresh that was asked for has ended. */
-  ready(session: Session, comparison: Comparison, selected?: string, detail?: ShownDetail, outcome?: RefreshOutcome): void;
+  /** While `refreshing`, everything else describes the earlier comparison. With
+   * `context`, unchanged lines are read. */
+  loading(session?: Session, comparison?: Comparison, selected?: string, progress?: Progress, detail?: ShownDetail, refreshing?: boolean, context?: boolean): void;
+  /** `outcome` is reported once, when the refresh that was asked for has ended.
+   * `context` is the reply that caused this event, if it was one. */
+  ready(session: Session, comparison: Comparison, selected?: string, detail?: ShownDetail, outcome?: RefreshOutcome, context?: ContextReply): void;
+  /** No unchanged lines can be shown for so many seconds, in any file, or again. */
+  waiting(seconds?: number): void;
   closed(message: string): void;
 };
 
@@ -29,9 +35,14 @@ export function createViewerChannel(events: ViewerEvents) {
   let detail: ShownDetail | undefined;
   let pages: ReturnType<typeof createDetailAssembly> | undefined;
   let opened = false;
+  // The gap whose lines are being read.
+  let asked = 0;
   // The new list is being read. The earlier comparison is shown until then.
   let refreshing = false;
   let outcome: RefreshOutcome | undefined;
+  // While a wait lasts, no unchanged lines are requested: the backend counts
+  // early requests. Nothing but its end or the end of the session clears it.
+  let wait: number | undefined;
   let nextId = 0;
   let timer = window.setTimeout(() => close("Viewer initialization timed out."), 5000);
 
@@ -39,6 +50,7 @@ export function createViewerChannel(events: ViewerEvents) {
     if (state === "revoked") return;
     state = "revoked";
     clearTimeout(timer);
+    clearTimeout(wait);
     port?.close();
     port = undefined;
     pending = undefined;
@@ -53,15 +65,16 @@ export function createViewerChannel(events: ViewerEvents) {
     events.closed(message);
   }
 
-  function request(op: Request["op"], fileId?: string, open = false, after = 0) {
+  function request(op: Request["op"], fileId?: string, open = false, after = 0, lines?: { start: number; count: number; edge: Edge }) {
     if (state !== "connected" || pending || !port) return;
     if (nextId >= Number.MAX_SAFE_INTEGER) { close("Viewer request denied."); return; }
-    const base = { v: 8 as const, id: ++nextId };
+    const base = { v: 9 as const, id: ++nextId };
     if (op === "session:read") pending = { ...base, op, resource: null };
     else if (!session) { close("Viewer request denied."); return; }
     else if (op === "diff:refresh") pending = { ...base, op, resource: session.comparison, generation: session.generation };
     else if (op === "diff:manifest") pending = { ...base, op, resource: session.comparison, generation: session.generation, after: list?.next() ?? 0 };
-    else if (fileId) pending = { ...base, op, resource: session.comparison, generation: session.generation, fileId, open, after };
+    else if (op === "context:read" && fileId && lines) pending = { ...base, op, resource: session.comparison, generation: session.generation, fileId, open, ...lines };
+    else if (op === "diff:detail" && fileId) pending = { ...base, op, resource: session.comparison, generation: session.generation, fileId, open, after };
     else { close("Viewer request denied."); return; }
     timer = window.setTimeout(() => close("Backend unavailable. Start a new Between invocation."), op === "diff:refresh" ? 36000 : 6000);
     port.postMessage(pending);
@@ -82,11 +95,11 @@ export function createViewerChannel(events: ViewerEvents) {
     request("diff:refresh");
   }
 
-  function ready() {
+  function ready(context?: ContextReply) {
     if (!session || !comparison) return;
     const ended = outcome;
     outcome = undefined;
-    events.ready(session, comparison, selected, detail, ended);
+    events.ready(session, comparison, selected, detail, ended, context);
   }
 
   function selectFile(fileId: string) {
@@ -116,6 +129,18 @@ export function createViewerChannel(events: ViewerEvents) {
     request("diff:detail", selected, opened, after);
   }
 
+  /** Show hidden lines at one edge of a gap of the selected diff. */
+  function showLines(id: number, edge: Edge, most: number) {
+    if (state !== "connected" || pending || wait !== undefined || !session?.scopes.includes("context:read") || !comparison || !selected || detail?.detail.kind !== "text") return;
+    const gap = findGaps(detail.detail, detail.context).find(gap => gap?.id === id);
+    if (!gap || gap.hidden === 0 || gap.failed) return;
+    const count = Math.min(most, gap.hidden);
+    const start = edge === "start" ? gap.start : gap.start + gap.hidden - count;
+    asked = id;
+    events.loading(session, comparison, selected, undefined, detail, false, true);
+    request("context:read", selected, opened, 0, { start, count, edge });
+  }
+
   function onReply(event: MessageEvent) {
     for (const unexpected of event.ports) unexpected.close();
     const data: unknown = event.data;
@@ -127,7 +152,8 @@ export function createViewerChannel(events: ViewerEvents) {
       return;
     }
     const file = pending?.op === "diff:detail" ? comparison?.files.find(file => file.id === selected) : undefined;
-    if (state !== "connected" || !pending || event.ports.length !== 0 || !validReply(data, pending, file)) {
+    if (state !== "connected" || !pending || event.ports.length !== 0 ||
+        !validReply(data, pending, file, pending.op === "context:read" ? pages?.gap(pending.start, pending.count) : undefined)) {
       close("Viewer response invalid.");
       return;
     }
@@ -171,13 +197,25 @@ export function createViewerChannel(events: ViewerEvents) {
       if (result.kind === "text") {
         if (!pages?.add(result)) { close("Viewer response invalid."); return; }
         const earlier = operation.after > 0 && detail?.detail.kind === "text" ? detail.detail : undefined;
-        detail = { fileId, generation, detail: joinPage(earlier, result) };
+        detail = { fileId, generation, detail: joinPage(earlier, result), context: earlier && detail?.context };
       } else {
         // Any page can be unavailable. The rows before it are then not shown.
         pages = undefined;
         detail = { fileId, generation, detail: result };
       }
       ready();
+    } else if (operation.op === "context:read" && detail && selected === operation.fileId) {
+      const reply = data.result as ContextReply;
+      const { context } = reply;
+      if (context.kind === "lines") detail = { ...detail, context: addLines(detail.context, asked, operation.edge, context.rows) };
+      else if (context.kind === "unavailable") detail = { ...detail, context: failLines(detail.context, asked, context.reason) };
+      else {
+        // The backend started to count before it sent the reply, so this timer
+        // ends later. A small margin allows for rounding in timers.
+        wait = window.setTimeout(() => { wait = undefined; events.waiting(); }, context.seconds * 1000 + 100);
+        events.waiting(context.seconds);
+      }
+      ready(reply);
     } else close("Viewer response invalid.");
   }
 
@@ -205,5 +243,5 @@ export function createViewerChannel(events: ViewerEvents) {
     if (event.source === parent) close("Viewer initialization denied.");
   });
   window.addEventListener("pagehide", () => close("Viewer closed."));
-  return { readComparison, refresh, selectFile, loadSelected, loadMore };
+  return { readComparison, refresh, selectFile, loadSelected, loadMore, showLines };
 }

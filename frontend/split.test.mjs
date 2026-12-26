@@ -70,7 +70,7 @@ test("a block of one kind stays on its side at any length", () => {
   }
 });
 
-const page = (after, total, hunks) => ({ kind: "text", total, after, outline: null, hunks: hunks.map(([continues, rows]) => ({ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 })) });
+const page = (after, total, hunks) => ({ kind: "text", total, after, outline: null, rest: 0, hunks: hunks.map(([continues, rows]) => ({ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 })) });
 
 // The layout of all loaded rows, as text.
 function shown(units) {

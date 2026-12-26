@@ -15,7 +15,7 @@ const detailReply = (file, detail = file.detail) => ({ id: "demo-a", generation:
 const goodDetail = (file, detail = file.detail, open = false) => validDetail(detailReply(file, detail), "demo-a", 1, file, open, 0) &&
   (detail.kind !== "text" || createDetailAssembly().add(detail));
 // A complete first page with these hunks.
-const text = hunks => ({ kind: "text", total: hunks.reduce((sum, hunk) => sum + hunk.rows.length, 0), after: 0, outline: null, hunks: hunks.map(({ rows, ...ranges }) => ({ ...ranges, continues: false, rows })) });
+const text = hunks => ({ kind: "text", total: hunks.reduce((sum, hunk) => sum + hunk.rows.length, 0), after: 0, outline: null, rest: 0, hunks: hunks.map(({ rows, ...ranges }) => ({ ...ranges, continues: false, rows })) });
 
 test("all synthetic detail variants, empty comparison and byte representations", () => {
   assert.ok(valid(demo()));
@@ -115,17 +115,17 @@ test("manifest/detail correlation, missing fields, scope-independent request sha
   assert.equal(validDetail({...detailReply(file), generation: 2}, "demo-a", 1, file, false, 0), false);
   assert.equal(goodDetail(files[6], { kind: "symlink", old: "zz", new: "aa" }), false);
   assert.equal(goodDetail(files[7], { kind: "gitlink", old: "deadbeef", new: "aa" }), false);
-  assert.ok(validRequest({v:8, id:1, op:"session:read", resource:null}));
-  assert.equal(validRequest({v:8,id:1,op:"session:read"}), false);
-  assert.equal(validRequest({v:7,id:1,op:"session:read",resource:null}), false);
-  const manifest = {v:8,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0};
+  assert.ok(validRequest({v:9, id:1, op:"session:read", resource:null}));
+  assert.equal(validRequest({v:9,id:1,op:"session:read"}), false);
+  assert.equal(validRequest({v:8,id:1,op:"session:read",resource:null}), false);
+  const manifest = {v:9,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0};
   assert.ok(validRequest(manifest));
   assert.ok(validRequest({...manifest, after: 1999}));
   for (const after of [-1, 1.5, 2000, "0", undefined]) assert.equal(validRequest({...manifest, after}), false, `after ${after}`);
-  for (const fileId of ["f65", "f2000"]) assert.ok(validRequest({v:8,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId,open:false,after:0}));
-  assert.equal(validRequest({v:8,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f2001",open:false,after:0}), false);
-  assert.ok(validRequest({v:8,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false,after:0}));
-  assert.equal(validRequest({v:8,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f01",open:false,after:0}), false);
+  for (const fileId of ["f65", "f2000"]) assert.ok(validRequest({v:9,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId,open:false,after:0}));
+  assert.equal(validRequest({v:9,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f2001",open:false,after:0}), false);
+  assert.ok(validRequest({v:9,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false,after:0}));
+  assert.equal(validRequest({v:9,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f01",open:false,after:0}), false);
 });
 
 
@@ -198,14 +198,14 @@ test("binary sides and unavailable reasons are exact", () => {
 });
 
 test("a detail request always says whether to open", () => {
-  const request = { v: 8, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", after: 0 };
+  const request = { v: 9, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", after: 0 };
   for (const open of [true, false]) assert.ok(validRequest({ ...request, open }));
   for (const open of [undefined, null, 1, "true"]) assert.equal(validRequest({ ...request, open }), false);
   assert.equal(validRequest(request), false);
 });
 
 test("a detail request always has a row position", () => {
-  const { after: _, ...request } = { v: 8, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", open: false, after: 0 };
+  const { after: _, ...request } = { v: 9, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", open: false, after: 0 };
   for (const after of [0, 1, limits.detailRows - 1]) assert.ok(validRequest({ ...request, after }), `after ${after}`);
   for (const after of [-1, 1.5, limits.detailRows, "0", null, undefined]) assert.equal(validRequest({ ...request, after }), false, `after ${after}`);
   assert.equal(validRequest(request), false);
@@ -213,9 +213,9 @@ test("a detail request always has a row position", () => {
 
 test("full validated RPC envelope at exact 256 KiB boundary", () => {
   const file = files[1];
-  const request = {v:8,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:file.id,open:false,after:0};
+  const request = {v:9,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:file.id,open:false,after:0};
   const rows = Array.from({length:64}, (_,index) => ({kind:"addition",old:null,new:index+1,text:"a".repeat(3900),ending:"lf", cut: null}));
-  const reply = {v:8,id:2,result:detailReply(file,text([{oldStart:0,oldCount:0,newStart:1,newCount:64,rows}]))};
+  const reply = {v:9,id:2,result:detailReply(file,text([{oldStart:0,oldCount:0,newStart:1,newCount:64,rows}]))};
   let remaining = limits.responseBytes - Buffer.byteLength(JSON.stringify(reply));
   for (const row of rows) {
     const append = Math.min(remaining, 4095 - row.text.length);
@@ -355,7 +355,7 @@ function cut(...sizes) {
   const total = rows.length - 1;
   let after = 0, old = 0, next = 0;
   return sizes.map(size => {
-    const page = { kind: "text", total, after, outline: null, hunks: [] };
+    const page = { kind: "text", total, after, outline: null, rest: 0, hunks: [] };
     let fresh = after === 0;
     for (let count = 0; count < size; count++) {
       if (rows[0] === "gap") { rows.shift(); old += 7; next += 7; fresh = true; }
@@ -490,7 +490,7 @@ test("the sequence rules also hold between hunks of one page", () => {
 test("a deletion without a newline is followed by additions, on one page or the next", () => {
   const rows = [line("deletion", 1, null), line("deletion", 2, null, "none"), line("addition", null, 1), line("addition", null, 2)];
   const page = (after, continues, oldStart, oldCount, newStart, newCount, end) =>
-    ({ kind: "text", total: 4, after, outline: null, hunks: [{ oldStart, oldCount, newStart, newCount, continues, rows: rows.slice(after, end) }] });
+    ({ kind: "text", total: 4, after, outline: null, rest: 0, hunks: [{ oldStart, oldCount, newStart, newCount, continues, rows: rows.slice(after, end) }] });
   assert.ok(follow(page(0, false, 1, 2, 1, 2, 4)).every(Boolean), "one page");
   assert.ok(follow(page(0, false, 1, 2, 0, 0, 2), page(2, true, 2, 0, 1, 2, 4)).every(Boolean), "split after the last deletion");
   assert.ok(follow(page(0, false, 1, 1, 0, 0, 1), page(1, true, 2, 1, 1, 2, 4)).every(Boolean), "split between the deletions");
@@ -548,6 +548,7 @@ test("API document: the examples are valid and the limits are the real ones", as
   let request;
   let checked = 0;
   let refreshes = 0;
+  let contexts = 0;
   for (const [label, value] of blocks) {
     if (label === "limits") assert.deepEqual(value, limits);
     else if (label === "request") {
@@ -559,6 +560,12 @@ test("API document: the examples are valid and the limits are the real ones", as
     } else if (label === "refresh_reply") {
       assert.ok(validReply(value, request), JSON.stringify(value));
       refreshes++;
+    } else if (label === "context_request") {
+      assert.ok(validRequest(value) && value.op === "context:read", JSON.stringify(value));
+      request = value;
+    } else if (label === "context_reply") {
+      assert.ok(validReply(value, request, undefined, { start: 1, end: 600, offset: 0, last: false }), JSON.stringify(value));
+      contexts++;
     } else if (label === "unavailable") {
       const file = listed.find(file => file.id === "f7");
       assert.ok(validDetail(detailReply(file, value), "demo-a", 1, file, false, 0));
@@ -569,13 +576,13 @@ test("API document: the examples are valid and the limits are the real ones", as
     }
   }
   assert.equal(checked, 12);
-  assert.equal(refreshes, 2);
-  assert.equal(blocks.length, 30);
+  assert.deepEqual([refreshes, contexts], [2, 2]);
+  assert.equal(blocks.length, 34);
 });
 
 test("a comparison ID is a demo name or 32 lowercase hexadecimal digits", () => {
   const session = comparison => validSession({ comparison, generation: 1, scopes: ["session:read", "diff:read"] });
-  const request = resource => validRequest({ v: 8, id: 2, op: "diff:manifest", resource, generation: 1, after: 0 });
+  const request = resource => validRequest({ v: 9, id: 2, op: "diff:manifest", resource, generation: 1, after: 0 });
   const id = "0123456789abcdef".repeat(2);
   for (const good of ["demo-a", "demo-b", id]) assert.ok(session(good) && request(good), good);
   for (const bad of ["demo-c", "demo-a ", id.toUpperCase(), id.slice(1), id + "0", id + "\n", "\n" + id, "g" + id.slice(1), id.replace("0", "\u0660"), "", null, 1, [id]]) {
@@ -595,18 +602,18 @@ test("a comparison description of 512 bytes is the longest", () => {
 });
 
 // US-033, SR-17, SR-40.
-test("a session has at most the three known scopes, once each", () => {
+test("a session has at most the four known scopes, once each", () => {
   const session = scopes => validSession({ comparison: "demo-a", generation: 1, scopes });
-  const all = ["session:read", "diff:read", "diff:refresh"];
+  const all = ["session:read", "diff:read", "context:read", "diff:refresh"];
   assert.ok(session(all) && session(all.slice(0, 2)) && session([]));
   for (const scopes of [[...all, "diff:read"], ["diff:refresh", "diff:refresh"], ["diff:write"], [...all, "diff:write"]]) assert.equal(session(scopes), false, scopes.join());
 });
 
-const refresh = (generation = 1) => ({ v: 8, id: 4, op: "diff:refresh", resource: "demo-a", generation });
+const refresh = (generation = 1) => ({ v: 9, id: 4, op: "diff:refresh", resource: "demo-a", generation });
 
 test("a refresh request has only the current generation", () => {
   assert.ok(validRequest(refresh()) && validRequest(refresh(limits.generation - 1)));
-  for (const change of [{ generation: 0 }, { generation: limits.generation }, { generation: "1" }, { resource: null }, { resource: "other" }, { after: 0 }, { base: "HEAD" }, { v: 5 }]) {
+  for (const change of [{ generation: 0 }, { generation: limits.generation }, { generation: "1" }, { resource: null }, { resource: "other" }, { after: 0 }, { base: "HEAD" }, { v: 8 }]) {
     assert.equal(validRequest({ ...refresh(), ...change }), false, JSON.stringify(change));
   }
   const { generation: _, ...missing } = refresh();
@@ -614,7 +621,7 @@ test("a refresh request has only the current generation", () => {
 });
 
 test("a refresh reply has the next generation only after a success", () => {
-  const reply = (outcome, generation, extra = {}, request = refresh(3)) => validReply({ v: 8, id: 4, result: { id: "demo-a", generation, outcome, ...extra } }, request);
+  const reply = (outcome, generation, extra = {}, request = refresh(3)) => validReply({ v: 9, id: 4, result: { id: "demo-a", generation, outcome, ...extra } }, request);
   assert.ok(reply("refreshed", 4));
   for (const generation of [1, 2, 3, 5, 0, -1, "4", 4.5, null]) assert.equal(reply("refreshed", generation), false, `refreshed ${generation}`);
   for (const outcome of ["changed", "limit", "unsupported", "unreadable"]) {
@@ -626,6 +633,112 @@ test("a refresh reply has the next generation only after a success", () => {
   }
   assert.equal(reply("refreshed", 4, { reason: "path" }), false, "additional field");
   assert.equal(reply("refreshed", 4, { id: "demo-b" }), false, "another comparison");
-  assert.equal(validReply({ v: 8, id: 4, result: { id: "demo-a", generation: 4 } }, refresh(3)), false, "no outcome");
-  assert.equal(validReply({ v: 8, id: 5, result: { id: "demo-a", generation: 4, outcome: "refreshed" } }, refresh(3)), false, "another request");
+  assert.equal(validReply({ v: 9, id: 4, result: { id: "demo-a", generation: 4 } }, refresh(3)), false, "no outcome");
+  assert.equal(validReply({ v: 9, id: 5, result: { id: "demo-a", generation: 4, outcome: "refreshed" } }, refresh(3)), false, "another request");
+});
+
+// US-041. Three lines change in a file of 200 lines, and one more is new.
+const context = (old, next) => ({ kind: "context", old, new: next, text: `line ${old}`, ending: "lf", cut: null });
+const insertion = (next, extra = {}) => ({ kind: "addition", old: null, new: next, text: "new", ending: "lf", cut: null, ...extra });
+const hunk = (old, next, count = 1) => ({ oldStart: old, oldCount: 2, newStart: next, newCount: 2 + count, continues: false,
+  rows: [context(old, next), ...Array.from({ length: count }, (_, index) => insertion(next + 1 + index)), context(old + 1, next + 1 + count)] });
+const gapPage = (extra = {}) => ({ kind: "text", total: 7, after: 0, outline: null, rest: 40, hunks: [hunk(21, 21), hunk(61, 62)], ...extra });
+const assembled = (...pages) => { const assembly = createDetailAssembly(); assert.ok(pages.every(page => assembly.add(page))); return assembly; };
+
+test("the assembly knows the gaps, and the last one only when the diff is complete", () => {
+  const whole = assembled(gapPage({ total: 6 }));
+  const first = { start: 1, end: 20, offset: 0, last: false };
+  const second = { start: 24, end: 61, offset: -1, last: false };
+  const last = { start: 65, end: 104, offset: -2, last: true };
+  for (const [gap, count] of [[first, 20], [second, 38], [last, 40]]) {
+    assert.deepEqual(whole.gap(gap.start, count), gap);
+    assert.deepEqual(whole.gap(gap.end, 1), gap);
+    assert.equal(whole.gap(gap.start - 1, 1), undefined);
+    assert.equal(whole.gap(gap.end + 1, 1), undefined);
+    assert.equal(whole.gap(gap.start, count + 1), undefined);
+    assert.equal(whole.gap(gap.start - 1, count + 1), undefined);
+  }
+  const partial = assembled(gapPage());
+  assert.deepEqual(partial.gap(24, 38), second);
+  assert.equal(partial.gap(65, 1), undefined, "more rows can follow");
+  // A hunk that continues on the next page has no gap in it.
+  const pieces = assembled(gapPage({ total: 4, rest: 0, hunks: [hunk(21, 21)] }), { kind: "text", total: 4, after: 3, outline: null, rest: 0, hunks: [{ oldStart: 23, oldCount: 1, newStart: 24, newCount: 1, continues: true, rows: [context(23, 24)] }] });
+  assert.equal(pieces.gap(24, 1), undefined);
+  assert.equal(pieces.gap(25, 1), undefined, "no rest");
+});
+
+test("the lines after the last hunk are the same on every page and can exist", () => {
+  const first = gapPage({ total: 6, hunks: [hunk(21, 21)] });
+  const second = { ...gapPage({ total: 6, hunks: [hunk(61, 62)] }), after: 3 };
+  const joins = page => { const assembly = createDetailAssembly(); return assembly.add(first) && assembly.add(page); };
+  assert.ok(joins(second));
+  assert.equal(joins({ ...second, rest: 39 }), false);
+  const file = files[0];
+  const alone = detail => validDetail(detailReply(file, detail), "demo-a", 1, file, false, 0) && createDetailAssembly().add(detail);
+  assert.ok(alone(gapPage({ total: 6 })));
+  for (const rest of [-1, 0.5, "1", null, undefined, limits.line + 1, limits.line - 63]) assert.equal(alone(gapPage({ total: 6, rest })), false, String(rest));
+  assert.ok(alone(gapPage({ total: 6, rest: limits.line - 64 })));
+  const ended = gapPage({ total: 6 });
+  ended.hunks[1].rows[2] = { ...ended.hunks[1].rows[2], ending: "none" };
+  assert.equal(alone(ended), false, "nothing follows the end of the file");
+  assert.ok(alone({ ...ended, rest: 0 }));
+  const empty = files.find(file => file.oldPath === null && file.detail.kind === "text");
+  const addition = empty.detail;
+  assert.ok(validDetail(detailReply(empty, addition), "demo-a", 1, empty, false, 0));
+  assert.equal(validDetail(detailReply(empty, { ...addition, rest: 1 }), "demo-a", 1, empty, false, 0), false, "an added file");
+});
+
+const ask = (extra = {}) => ({ v: 9, id: 6, op: "context:read", resource: "demo-a", generation: 1, fileId: "f1", open: false, start: 24, count: 5, edge: "start", ...extra });
+
+test("a request for unchanged lines is exact and bounded", () => {
+  assert.ok(validRequest(ask()) && validRequest(ask({ edge: "end", open: true, start: limits.line, count: limits.contextLines })) && validRequest(ask({ count: 1, start: 1 })));
+  for (const change of [{ start: 0 }, { start: limits.line + 1 }, { start: "1" }, { start: 1.5 }, { count: 0 }, { count: 501 }, { count: -1 }, { count: NaN }, { edge: "both" }, { edge: null }, { edge: undefined }, { open: 1 }, { fileId: "f0" }, { fileId: "f2001" }, { path: "x" }, { after: 0 }, { generation: 0 }, { resource: null }]) {
+    assert.equal(validRequest(ask(change)), false, JSON.stringify(change));
+  }
+});
+
+test("a reply has exactly the requested lines, or fewer from the edge", () => {
+  const gap = { start: 24, end: 61, offset: -1, last: false };
+  const rows = (from, count) => Array.from({ length: count }, (_, index) => context(from + index - 1, from + index));
+  const lines = rows => ({ kind: "lines", rows });
+  const reply = (context, extra = {}) => ({ v: 9, id: 6, result: { id: "demo-a", generation: 1, fileId: "f1", start: 24, context, ...extra } });
+  const valid = (value, request = ask(), hidden = gap) => validReply(value, request, undefined, hidden ?? undefined);
+  assert.ok(valid(reply(lines(rows(24, 5)))));
+  assert.ok(valid(reply(lines(rows(24, 3)))));
+  assert.ok(valid(reply(lines(rows(26, 3))), ask({ edge: "end" })));
+  for (const [name, value, request, hidden] of [
+    ["other edge", lines(rows(26, 3))],
+    ["other edge", lines(rows(24, 3)), ask({ edge: "end" })],
+    ["a hole", lines([...rows(24, 2), ...rows(27, 2)])],
+    ["too many", lines(rows(24, 6))],
+    ["none", lines([])],
+    ["repeated", lines([...rows(24, 2), ...rows(25, 2)])],
+    ["shifted", lines(rows(25, 4))],
+    ["wrong old numbers", lines(rows(24, 5).map(row => ({ ...row, old: row.new })))],
+    ["a changed row", lines([insertion(24)])],
+    ["another field", lines(rows(24, 1).map(row => ({ ...row, path: "x" })))],
+    ["a line ending in the text", lines([{ ...context(23, 24), text: "a\nb" }])],
+    ["cut before its beginning", lines([{ ...context(23, 24), text: "x".repeat(512), cut: { before: 1, after: 5000 } }])],
+    ["the end of the file inside it", lines([...rows(24, 4), { ...context(27, 28), ending: "none" }])],
+    ["no gap", lines(rows(24, 5)), ask(), null],
+    ["outside the gap", lines(rows(24, 5)), ask(), { ...gap, end: 27 }],
+    ["before the gap", lines(rows(24, 5)), ask(), { ...gap, start: 25 }],
+    ["no wait", { kind: "wait", seconds: 0 }],
+    ["part of a second", { kind: "wait", seconds: 1.5 }],
+    ["too long", { kind: "wait", seconds: 301 }],
+    ["wait with a reason", { kind: "wait", seconds: 5, reason: "limit" }],
+    ["changed without open", { kind: "unavailable", reason: "changed" }],
+    ["unknown reason", { kind: "unavailable", reason: "denied" }],
+    ["unknown kind", { kind: "metadata" }],
+    ["nothing", null],
+  ]) assert.equal(valid(reply(value), request, hidden), false, name);
+  for (const extra of [{ start: 25 }, { fileId: "f2" }, { generation: 2 }, { id: "demo-b" }, { path: "x" }]) assert.equal(valid(reply(lines(rows(24, 5)), extra)), false, JSON.stringify(extra));
+  assert.ok(valid(reply(lines([{ ...context(23, 24), text: "x".repeat(512), cut: { before: 0, after: 5000 } }]))));
+  for (const seconds of [1, 300]) assert.ok(valid(reply({ kind: "wait", seconds })));
+  assert.ok(valid(reply({ kind: "unavailable", reason: "limit" })));
+  for (const reason of ["changed", "unreadable"]) assert.ok(valid(reply({ kind: "unavailable", reason }), ask({ open: true })));
+  const end = { start: 24, end: 28, offset: -1, last: true };
+  const final = lines([...rows(24, 4), { ...context(27, 28), ending: "none" }]);
+  assert.ok(valid(reply(final), ask(), end));
+  assert.equal(valid(reply(final), ask(), { ...end, end: 29 }), false);
 });

@@ -147,8 +147,8 @@ impl Viewer {
         let mut session = viewer.read(json!({"op": "session:read", "resource": null}));
         assert!(
             [
-                json!(["session:read", "diff:read"]),
-                json!(["session:read", "diff:read", "diff:refresh"])
+                json!(["session:read", "diff:read", "context:read"]),
+                json!(["session:read", "diff:read", "context:read", "diff:refresh"])
             ]
             .contains(&session["scopes"])
         );
@@ -167,7 +167,7 @@ impl Viewer {
     }
 
     fn send(&self, mut request: Value) -> String {
-        request["v"] = json!(8);
+        request["v"] = json!(9);
         request["id"] = json!(1);
         let headers = format!(
             "{}Authorization: Bearer {}\r\n",
@@ -443,7 +443,7 @@ fn a_refresh_shows_the_staged_changes_of_that_moment() {
     let mut viewer = Viewer::open(&mut between(&repo.0, &["HEAD", "INDEX"]));
     assert_eq!(
         viewer.scopes,
-        json!(["session:read", "diff:read", "diff:refresh"])
+        json!(["session:read", "diff:read", "context:read", "diff:refresh"])
     );
     let (text, before) = viewer.everything();
     assert_eq!(changes(&before), expected(&[("edited.txt", "modified")]));
@@ -530,7 +530,10 @@ fn a_failed_refresh_keeps_the_comparison_until_a_later_one_works() {
 fn a_committed_comparison_has_no_refresh() {
     let repo = repository();
     let viewer = Viewer::open(&mut between(&repo.0, &["main", "topic"]));
-    assert_eq!(viewer.scopes, json!(["session:read", "diff:read"]));
+    assert_eq!(
+        viewer.scopes,
+        json!(["session:read", "diff:read", "context:read"])
+    );
     let before = viewer.everything();
     status(&viewer.send(viewer.refresh_request()), 403);
     assert!(viewer.everything() == before);
@@ -758,7 +761,12 @@ fn a_full_session_leaves_the_repository_unchanged() {
         between(&place.0.join("linked tree"), &grants),
     ] {
         let mut viewer = Viewer::open(&mut command);
-        if viewer.scopes.as_array().unwrap().len() == 3 {
+        if viewer
+            .scopes
+            .as_array()
+            .unwrap()
+            .contains(&json!("diff:refresh"))
+        {
             assert_eq!(viewer.refresh(), "refreshed");
         }
         for (file, _) in viewer.everything().1.values() {

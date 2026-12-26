@@ -1,18 +1,18 @@
 //! Bounded wire conversion of a computed manifest or a single selected detail.
 use crate::diff::{
     Change, ClosedReason, Counts, DiffError, DiffLine, DiffManifest, FileChange, FileChangeKind,
-    FileDetail, Hunk, LineKind, LineRange, MAX_LISTED_FILES as MAX_FILES,
+    FileDetail, Hunk, LineKind, LineRange, MAX_LINES, MAX_LISTED_FILES as MAX_FILES,
     MAX_ROWS as MAX_DETAIL_ROWS, Outline, Span,
 };
 use crate::repository::{CapturedEntry, CapturedEntryKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 8;
+pub(super) const VERSION: u32 = 9;
 /// The largest integer that the viewer can represent exactly.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_REQUEST_ID: u64 = MAX_SAFE_INTEGER;
@@ -39,6 +39,23 @@ pub(super) fn valid_position(after: u64) -> bool {
 /// A diff position: the number of rows the caller already received.
 pub(super) fn valid_row(after: u64) -> bool {
     after < MAX_DETAIL_ROWS as u64
+}
+
+/// The most unchanged lines in one request.
+const MAX_CONTEXT_LINES: u32 = 500;
+
+/// A range of lines of the new side. Whether it is hidden is decided later.
+pub(super) fn valid_range(start: u32, count: u32) -> bool {
+    (1..=MAX_LINES as u32).contains(&start) && (1..=MAX_CONTEXT_LINES).contains(&count)
+}
+
+/// The end of a requested range that touches rows already shown. A reply with
+/// fewer rows keeps those next to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    Start,
+    End,
 }
 
 pub(super) fn selection(id: &str) -> Option<usize> {
@@ -227,6 +244,8 @@ enum Detail<'a> {
         after: usize,
         /// Only on the first page.
         outline: Option<WireOutline<'a>>,
+        /// Unchanged lines after the last hunk, the same on every page.
+        rest: usize,
         hunks: Vec<WireHunk<'a>>,
     },
     Binary {
@@ -631,6 +650,7 @@ pub(super) fn session_reply(
         .map(|scope| match scope {
             super::Scope::SessionRead => "session:read",
             super::Scope::DiffRead => "diff:read",
+            super::Scope::ContextRead => "context:read",
             super::Scope::DiffRefresh => "diff:refresh",
         })
         .collect();
@@ -757,8 +777,31 @@ pub(super) struct DetailReply {
     pub(super) unavailable: bool,
 }
 
-/// Resolve a selection only within a comparison that can be listed. A closed
-/// file is described unless `open` is set, and only then may `load` read what
+/// Resolve a selection only within a comparison that can be listed, and `open`
+/// only for a closed file that can be loaded.
+fn selected<'m, 'a>(
+    value: &'m DiffManifest<'a>,
+    file_id: &str,
+    open: bool,
+) -> Result<&'m FileChange<'a>, ConversionError> {
+    selection(file_id)
+        .filter(|_| listable(value.changes()))
+        .and_then(|index| value.changes().get(index))
+        .filter(|change| !open || (change.closed().is_some() && change.openable()))
+        .ok_or(ConversionError::Selection)
+}
+
+/// Why content is unavailable. Every other error ends the request.
+fn unavailable(error: ConversionError) -> Result<&'static str, ConversionError> {
+    match error {
+        ConversionError::Limit => Ok("limit"),
+        ConversionError::Changed => Ok("changed"),
+        ConversionError::Unreadable => Ok("unreadable"),
+        error => Err(error),
+    }
+}
+
+/// Encode one page of the detail of one selected file. A closed file is described unless `open` is set, and only then may `load` read what
 /// the snapshot omitted. A selected file may independently exceed its budget.
 /// Only a text diff has rows after a position other than 0. Every page is
 /// computed again from the content.
@@ -773,14 +816,8 @@ pub(super) fn detail_reply(
     load: impl FnOnce(&FileChange<'_>) -> Result<LoadedSides, ConversionError>,
     budget: &mut Budget<'_>,
 ) -> Result<DetailReply, ConversionError> {
-    let change = selection(file_id)
-        .filter(|_| listable(value.changes()))
-        .and_then(|index| value.changes().get(index))
-        .ok_or(ConversionError::Selection)?;
+    let change = selected(value, file_id, open)?;
     let closed = change.closed();
-    if open && (closed.is_none() || !change.openable()) {
-        return Err(ConversionError::Selection);
-    }
     if !valid_request_id(request_id) {
         return Err(ConversionError::Invalid);
     }
@@ -807,6 +844,7 @@ pub(super) fn detail_reply(
             other => return encode_detail(request_id, detail(change, other, budget)?, budget),
         };
         let total = hunks.iter().map(|hunk| hunk.lines.len()).sum();
+        let rest = change.rest(&hunks)?;
         if after != 0 && after >= total {
             return Err(ConversionError::Selection);
         }
@@ -815,6 +853,7 @@ pub(super) fn detail_reply(
             total,
             after,
             outline: outline.clone(),
+            rest,
             hunks,
         };
         // Size the page with the longest correlation ID, as for the file list.
@@ -849,10 +888,7 @@ pub(super) fn detail_reply(
                 unavailable: false,
             });
         }
-        Err(ConversionError::Limit) => "limit",
-        Err(ConversionError::Changed) => "changed",
-        Err(ConversionError::Unreadable) => "unreadable",
-        Err(error) => return Err(error),
+        Err(error) => unavailable(error)?,
     };
     // No partial rows or metadata survive a failed or exhausted detail.
     let bytes = encode_detail(
@@ -866,6 +902,172 @@ pub(super) fn detail_reply(
     })
 }
 
+/// The unchanged lines that a request asks for, in one file of the list.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) struct ContextRange<'a> {
+    pub(super) file_id: &'a str,
+    pub(super) open: bool,
+    /// The first line, on the new side.
+    pub(super) start: u32,
+    pub(super) count: u32,
+    pub(super) edge: Edge,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+#[cfg_attr(not(unix), allow(dead_code))]
+enum Context<'a> {
+    Lines { rows: Vec<WireRow<'a>> },
+    Wait { seconds: u64 },
+    Unavailable { reason: &'static str },
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn encode_context(
+    request_id: u64,
+    comparison_id: &str,
+    generation: u64,
+    range: ContextRange<'_>,
+    context: Context<'_>,
+    budget: &Budget<'_>,
+) -> Result<Vec<u8>, ConversionError> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Result<'a> {
+        id: &'a str,
+        generation: u64,
+        file_id: &'a str,
+        start: u32,
+        context: Context<'a>,
+    }
+    let result = Result {
+        id: comparison_id,
+        generation,
+        file_id: range.file_id,
+        start: range.start,
+        context,
+    };
+    encode(request_id, result, budget)
+}
+
+/// The request was refused before anything about the file was looked at.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) fn context_wait_reply(
+    request_id: u64,
+    comparison_id: &str,
+    generation: u64,
+    range: ContextRange<'_>,
+    seconds: u64,
+    budget: &Budget<'_>,
+) -> Result<Vec<u8>, ConversionError> {
+    let context = Context::Wait { seconds };
+    encode_context(
+        request_id,
+        comparison_id,
+        generation,
+        range,
+        context,
+        budget,
+    )
+}
+
+/// Encode unchanged lines of one selected file. Its text diff is computed again
+/// from the content, and one gap of it must hide the complete range. Lines that
+/// do not fit are left out at the end of the range away from `edge`.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) fn context_reply(
+    request_id: u64,
+    comparison_id: &str,
+    value: &DiffManifest<'_>,
+    range: ContextRange<'_>,
+    load: impl FnOnce(&FileChange<'_>) -> Result<LoadedSides, ConversionError>,
+    budget: &Budget<'_>,
+) -> Result<DetailReply, ConversionError> {
+    let change = selected(value, range.file_id, range.open)?;
+    if !valid_request_id(request_id) {
+        return Err(ConversionError::Invalid);
+    }
+    let generation = value.generation();
+    let encode_rows = |id: u64, rows: Vec<WireRow<'_>>| {
+        let context = Context::Lines { rows };
+        encode_context(id, comparison_id, generation, range, context, budget)
+    };
+    let compute = |change: &FileChange<'_>| {
+        let FileDetail::Text(hunks) = change.detail_by(budget.deadline, budget.cancelled)? else {
+            return Err(ConversionError::Selection);
+        };
+        // An added or deleted file has no unchanged line, so this denies it.
+        let lines = change
+            .unchanged(&hunks, range.start as usize, range.count as usize)?
+            .ok_or(ConversionError::Selection)?;
+        let mut rows = lines
+            .iter()
+            .map(|line| wire_row(line, 0))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Size the reply with the longest correlation ID, as for a detail.
+        let mut room = MAX_RESPONSE - encode_rows(MAX_REQUEST_ID, Vec::new())?.len();
+        let mut fits = |row: &WireRow<'_>| {
+            budget.check()?;
+            // A comma is counted for every row, also for the first one.
+            let left = room.checked_sub(encoded_len(row)? + 1);
+            room = left.unwrap_or_default();
+            Ok::<_, ConversionError>(left.is_some())
+        };
+        match range.edge {
+            Edge::Start => {
+                let mut kept = 0;
+                while kept < rows.len() && fits(&rows[kept])? {
+                    kept += 1;
+                }
+                rows.truncate(kept);
+            }
+            Edge::End => {
+                let mut dropped = rows.len();
+                while dropped > 0 && fits(&rows[dropped - 1])? {
+                    dropped -= 1;
+                }
+                rows.drain(..dropped);
+            }
+        }
+        if rows.is_empty() {
+            return Err(ConversionError::Limit);
+        }
+        encode_rows(request_id, rows)
+    };
+    let encoded = match change.closed() {
+        None => compute(change),
+        // Nothing of a closed file is shown until it is opened.
+        Some(_) if !range.open => Err(ConversionError::Selection),
+        Some(_) => load(change).and_then(|[base, target]| {
+            compute(&change.with_content(base.as_ref(), target.as_ref()))
+        }),
+    };
+    let reason = match encoded {
+        Ok(bytes) => {
+            return Ok(DetailReply {
+                bytes,
+                unavailable: false,
+            });
+        }
+        Err(error) => unavailable(error)?,
+    };
+    let bytes = encode_context(
+        request_id,
+        comparison_id,
+        generation,
+        range,
+        Context::Unavailable { reason },
+        &Budget::new(budget.cancelled),
+    )?;
+    Ok(DetailReply {
+        bytes,
+        unavailable: true,
+    })
+}
+
+#[cfg(test)]
+mod context_tests;
 #[cfg(test)]
 mod cut_tests;
 #[cfg(test)]
@@ -913,8 +1115,9 @@ mod tests {
             ("rows", MAX_ROWS),
             ("field", MAX_FIELD),
             ("cutText", MAX_CUT_TEXT),
-            ("line", crate::diff::MAX_LINES),
+            ("line", MAX_LINES),
             ("detailRows", MAX_DETAIL_ROWS),
+            ("contextLines", MAX_CONTEXT_LINES as usize),
             ("functions", crate::diff::MAX_FUNCTIONS),
             ("functionName", crate::diff::MAX_NAME),
             ("outlineBytes", MAX_OUTLINE),
@@ -923,6 +1126,11 @@ mod tests {
         ] {
             assert_eq!(limits[name], value, "{name}");
         }
+        #[cfg(unix)]
+        assert_eq!(
+            limits["contextWait"],
+            crate::session::allowance::MAX_WAIT.as_secs()
+        );
         assert_eq!(limits["largeBytes"], crate::diff::LARGE_FILE_BYTES);
     }
 

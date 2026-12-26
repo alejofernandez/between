@@ -87,7 +87,12 @@ where
     };
     let create = || {
         // The session keeps the last one only when an endpoint can change.
-        let scopes = [Scope::SessionRead, Scope::DiffRead, Scope::DiffRefresh];
+        let scopes = [
+            Scope::SessionRead,
+            Scope::DiffRead,
+            Scope::ContextRead,
+            Scope::DiffRefresh,
+        ];
         RepositorySessionManager::create(owner, text, &scopes, limits)
             .map(|(manager, ticket)| (Backend::Repository(Arc::new(manager)), ticket))
     };
