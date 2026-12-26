@@ -2356,6 +2356,21 @@ async function largeList(page, launch, engine) {
   await button("f1").click();
   await shown("f1");
   if (visual && engine === "chromium") await capture(page, "list-2000", listDirectory);
+
+  // Up to 640 pixels the count and the filter share a row, also with the
+  // longest count.
+  const filter = frame.getByRole("searchbox", { name: "Filter files", exact: true });
+  await filter.fill("file-");
+  for (const width of [640, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    const head = await listHead(frame);
+    check(head.count === "2000 of 2000" && head.height <= 41 && head.oneRow && head.complete && head.field >= 100, `the head of 2,000 files at ${width}: ${JSON.stringify(head)}`);
+  }
+  await filter.fill("file-1999");
+  check((await listHead(frame)).count === "1 of 2000" && await frame.locator(".file-button").count() === 1, "the filter works at 320 pixels");
+  await page.setViewportSize({ width: 641, height: 720 });
+  const wide = await listHead(frame);
+  check(wide.height === 72 && !wide.oneRow && wide.margin === "72px", `two rows from 641 pixels: ${JSON.stringify(wide)}`);
 }
 
 async function unlistedList(page, launch, engine) {
@@ -2426,6 +2441,17 @@ const listState = frame => frame.locator(".workspace").evaluate(workspace => {
     above: box.height > 0 && box.bottom <= detail.getBoundingClientRect().top + 0.5, window: innerWidth,
     sideways: panel.scrollWidth > panel.clientWidth,
     heights: [...new Set([...panel.querySelectorAll(".file-list li")].map(row => Math.round(row.getBoundingClientRect().height)))],
+  };
+});
+// The count and the filter above the rows.
+const listHead = frame => frame.locator(".file-head").evaluate(head => {
+  const box = node => node.getBoundingClientRect();
+  const title = head.querySelector("h2"), count = title.querySelector("span"), field = head.querySelector("input");
+  return {
+    height: Math.round(box(head).height), count: count.textContent, field: Math.round(box(field).width),
+    oneRow: box(title).right <= box(field).left && box(title).top < box(field).bottom && box(field).top < box(title).bottom,
+    complete: title.scrollWidth <= title.clientWidth && count.getClientRects().length === 1 && box(count).left >= box(head).left && box(field).right <= box(head).right,
+    margin: getComputedStyle(head.closest(".file-panel").querySelector(".file-list button")).scrollMarginTop,
   };
 });
 // Whether the selected file, or the marked folder, is inside the visible part of the list.
@@ -2554,6 +2580,8 @@ async function treeComparison({ page, frame, engine, repository: { git, write } 
   }
   await page.setViewportSize({ width: 600, height: 720 });
   check((await listState(frame)).above, "above the code up to 640 pixels");
+  const narrow = await listHead(frame);
+  check(narrow.height <= 41 && narrow.oneRow && narrow.complete && narrow.margin === "40px", `one row above the files at 600: ${JSON.stringify(narrow)}`);
   await page.setViewportSize({ width: 1280, height: 720 });
 
   // Forced colors keep the icon of the button and the mark.

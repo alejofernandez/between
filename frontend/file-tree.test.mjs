@@ -116,6 +116,14 @@ test("only a closed folder with the selected file is marked", () => {
   assert.deepEqual(marked("a-b/x", "a", "a-b"), ["a-b/ closed marked"]);
 });
 
+test("the path of a folder is compared from the start of the selected path", () => {
+  const rows = drawn(rowsOf(files("src/a", "lib/src/x.ts"), { closed: new Set([key("src")]), selected: hex("lib/src/x.ts") }));
+  assert.deepEqual(rows, ["src/ closed", "lib/src/", "  x.ts"]);
+  // The digits of `a/`, 612f, are also inside 16 12 f0, at an odd position.
+  const inside = drawn(rowsOf(files("a/y", "\x16\x12\xf0"), { closed: new Set([key("a")]), selected: "1612f0" }));
+  assert.deepEqual(inside, ["a/ closed", "\\x16\\x12\\xf0"]);
+});
+
 test("the closed state is that of a path, when rows split and join", () => {
   const closed = new Set([key("a/b")]);
   assert.deepEqual(drawn(rowsOf(files("a/b/x", "a/b/y"), { closed })), ["a/b/ closed"]);
