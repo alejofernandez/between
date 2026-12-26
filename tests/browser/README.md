@@ -22,6 +22,8 @@ Two checks start the viewer at 1,099 and 1,100 pixels and resize it afterwards. 
 
 One check shows unchanged lines in both views: every button, the first and the last gap, both complete sides once all gaps are closed, the first visible row, the focus, copied text, a function name, the next page, a refresh and a narrow window. Only its unavailable reply is generated. Another one uses up the real rate limit and waits for its end, about 12 seconds in each engine. It checks that nothing is sent meanwhile, also after another file and a refresh.
 
+Two checks show names from many scripts and names with hidden characters. Their names are put into the index by their bytes, so that the filesystem and Git do not compose them. They measure where each part of a path is drawn.
+
 Use `npm --prefix tests/browser test -- --visual` to capture synthetic application states in fixed-size Chromium and compare immediate repeat captures. These ignored local images are review evidence. A stable versioned baseline harness remains future work. See the [frontend guide](../../frontend/README.md).
 
 ## Isolation suite

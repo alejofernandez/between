@@ -38,6 +38,11 @@ export function createRepository() {
     execFileSync("git", ["update-index", "--index-info"], { cwd: path, stdio: ["pipe", "ignore", "ignore"], env: environment,
       input: [1, 2, 3].map(stage => `100644 ${blob} ${stage}\t${name}\n`).join("") });
   };
+  const blob = content => execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: path, encoding: "utf8", env: environment, input: content }).trim();
+  // Entries of the index by the bytes of their names, so that the filesystem and
+  // Git do not compose them. Each entry is a mode, an object and a name.
+  const stage = entries => execFileSync("git", ["update-index", "-z", "--index-info"], { cwd: path, stdio: ["pipe", "ignore", "ignore"], env: environment,
+    input: Buffer.concat(entries.flatMap(([mode, id, name]) => [Buffer.from(`${mode} ${id}\t`), Buffer.from(name), Buffer.from("\0")])) });
   const write = (name, content) => { mkdirSync(dirname(join(path, name)), { recursive: true }); writeFileSync(join(path, name), content); };
   const commit = message => { git("add", "--all"); git("commit", "--quiet", "-m", message); };
   try {
@@ -65,5 +70,5 @@ export function createRepository() {
     rmSync(root, { recursive: true, force: true });
     throw error;
   }
-  return { path, home, personalIgnore, git, write, conflict, remove: name => rmSync(join(path, name)), discard: () => rmSync(root, { recursive: true, force: true }) };
+  return { path, home, personalIgnore, git, write, conflict, blob, stage, remove: name => rmSync(join(path, name)), discard: () => rmSync(root, { recursive: true, force: true }) };
 }

@@ -21,7 +21,7 @@ test("all synthetic detail variants, empty comparison and byte representations",
   assert.ok(valid(demo()));
   for (const file of files) assert.ok(goodDetail(file), file.id);
   assert.ok(valid({ ...demo(), total: 0, files: [] }));
-  assert.equal(displayBytes("3c622e5c00ff"), "<b.\\\\\\x00\\xff");
+  assert.equal(displayBytes("3c622e5c00ff"), "<b.\\\\\\u{0}\\xff");
   assert.equal(displayText("<em>literal</em>\t\u202e\\"), "<em>literal</em>\\t\\u{202e}\\\\");
   assert.ok(validSession({ comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read"] }));
   assert.equal(validSession({ comparison: "demo-a", generation: 1, scopes: ["diff:read", "diff:read"] }), false);

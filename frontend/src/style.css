@@ -64,6 +64,10 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .depth-8 { padding-left: 104px; }
 .file-name, .folder-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .file-name { flex: 1; }
+/* Tall scripts and stacked marks are cut at the edge of the row, never painted over another one. */
+.file-name, .folder-name { line-height: 28px; }
+/* Each part of a path keeps its own direction, so the order of the parts stays. */
+.path-part { unicode-bidi: isolate; direction: ltr; }
 .folder-name { flex: 0 1 auto; color: #57606a; }
 .folder-mark { flex: none; margin-left: auto; color: #0969da; font-size: 10px; }
 .file-label { flex: none; color: #57606a; font-size: 10px; }
@@ -85,7 +89,7 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .detail-content, .detail-content :is(button, [tabindex]) { scroll-margin-top: var(--bar-height); }
 .detail-bar h2 { display: flex; flex: 1 1 0; min-width: 0; font-size: 15px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 /* Only the folder gives way. The name is shortened when it alone does not fit. */
-.path-folder, .path-name { overflow: hidden; text-overflow: ellipsis; }
+.path-folder, .path-name { overflow: hidden; text-overflow: ellipsis; line-height: 28px; }
 .path-folder { flex: 0 1 auto; min-width: 0; }
 .path-name { flex: 0 0 auto; max-width: 100%; }
 /* Only what is notable about the file, and it scrolls away. */

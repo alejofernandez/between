@@ -495,13 +495,81 @@ export function joinPage(earlier: JoinedText | undefined, page: TextPage): Joine
   return { kind: "text", total: page.total, received, outline: earlier ? earlier.outline : page.outline, rest: page.rest, hunks };
 }
 
-// Raw path/link bytes are printable ASCII or explicit escaped bytes. Literal
-// backslashes are doubled, so the byte representation is unambiguous.
+// Characters that are not shown as they are in a name, a path, a link target, the
+// title or the name of a function, because they cannot be seen or look like an
+// ordinary space. The tables are those of the browser.
+const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Co}\p{Cn}\u2800]|(?! )\p{Zs}/u;
+const mark = /\p{M}/u;
+// How many combining marks can follow one character.
+const stacked = 4;
+
+const writtenByte = (byte: number) => "\\x" + byte.toString(16).padStart(2, "0");
+function writtenCharacter(char: string) {
+  if (char === "\\") return "\\\\";
+  return char === "\t" ? "\\t" : "\\u{" + char.codePointAt(0)!.toString(16) + "}";
+}
+
+// The smallest value for each length of a UTF-8 sequence. A smaller one is an
+// overlong form.
+const smallest = [0, 0, 0x80, 0x800, 0x10000];
+
+// The characters of UTF-8 bytes, each as a string. A byte that is not part of
+// valid UTF-8 is given as a number, and the bytes after it are read again.
+export function characters(bytes: number[]): (string | number)[] {
+  const found: (string | number)[] = [];
+  for (let at = 0; at < bytes.length;) {
+    const first = bytes[at];
+    const length = first < 0x80 ? 1 : first < 0xc0 ? 0 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : first < 0xf8 ? 4 : 0;
+    let code = length === 1 ? first : first & (0x7f >> length);
+    let valid = length > 0;
+    for (let next = 1; valid && next < length; next++) {
+      const byte = bytes[at + next];
+      valid = (byte & 0xc0) === 0x80;
+      code = code * 64 + (byte & 0x3f);
+    }
+    if (valid && code >= smallest[length] && !(code >= 0xd800 && code <= 0xdfff) && code <= 0x10ffff) {
+      found.push(String.fromCodePoint(code));
+      at += length;
+    } else {
+      found.push(first);
+      at++;
+    }
+  }
+  return found;
+}
+
+export function bytesOf(hex: string) {
+  const bytes: number[] = [];
+  for (let at = 0; at < hex.length; at += 2) bytes.push(Number.parseInt(hex.slice(at, at + 2), 16));
+  return bytes;
+}
+
+// A path or link target as text. Valid UTF-8 is shown as written, and nothing is
+// normalized. A literal backslash is doubled, so that nothing typed looks like
+// what is written out. A combining mark is written out if it has no character of
+// this part of the path to join: at its start, after a written-out one, and
+// after four other marks. So it cannot join a `/` or cover other rows.
 export function displayBytes(hex: string): string {
   let result = "";
-  for (let i = 0; i < hex.length; i += 2) {
-    const byte = Number.parseInt(hex.slice(i, i + 2), 16);
-    result += byte === 92 ? "\\\\" : byte >= 32 && byte < 127 ? String.fromCharCode(byte) : "\\x" + hex.slice(i, i + 2);
+  // How many marks can follow.
+  let room = 0;
+  for (const char of characters(bytesOf(hex))) {
+    if (typeof char === "number") {
+      result += writtenByte(char);
+      room = 0;
+    } else if (char === "/") {
+      result += char;
+      room = 0;
+    } else if (char >= " " && char <= "~") {
+      result += char === "\\" ? "\\\\" : char;
+      room = stacked;
+    } else if (hidden.test(char) || (mark.test(char) && room === 0)) {
+      result += writtenCharacter(char);
+      room = 0;
+    } else {
+      result += char;
+      room = mark.test(char) ? room - 1 : stacked;
+    }
   }
   return result;
 }
@@ -513,11 +581,10 @@ export function linePieces(text: string): string[] {
   return text.split(/([\p{Cc}\p{Cf}\p{Zl}\p{Zp}])/u);
 }
 
-// For names, paths and the title, which are single values without elements.
-// Preserve Unicode text while making controls, formatting marks (including
-// bidi overrides), tabs and literal backslashes visible.
+// For the names of functions and the title, which are single values without
+// elements. It writes out the same characters as a path, one by one.
 export function displayText(text: string): string {
-  return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char === "\\" ? "\\\\" : char === "\t" ? "\\t" : "\\u{" + char.codePointAt(0)!.toString(16) + "}");
+  return Array.from(text, char => char === "\\" || hidden.test(char) ? writtenCharacter(char) : char).join("");
 }
 
 function validFileId(value: unknown): value is string {

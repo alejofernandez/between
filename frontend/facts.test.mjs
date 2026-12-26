@@ -52,7 +52,7 @@ test("an added or deleted file that is not regular states its mode", () => {
 test("a hostile and a very long old path are complete text", () => {
   const long = "d/".repeat(2000) + "<b>x</b>\u202e\\y";
   const [fact] = facts(file("renamed", [long, regular], ["new", regular]));
-  assert.equal(fact.path, "d/".repeat(2000) + "<b>x</b>\\xe2\\x80\\xae\\\\y");
+  assert.equal(fact.path, "d/".repeat(2000) + "<b>x</b>\\u{202e}\\\\y");
 });
 
 test("a change without a diff says what is true of it", () => {

@@ -30,3 +30,11 @@ The rule above, to render text lines with escaped tabs and literal backslashes, 
 Paths, link targets, names of functions and the title keep the earlier rules. The elements are created by the viewer from fixed names. Repository text is still only rendered through text expressions.
 
 Open limits: the outline and color do not change what a screen reader says for a written-out character compared with the same characters typed. Copying was checked by reading the selection in Chromium, Firefox and WebKit, not through the system clipboard.
+
+## Change of the rule for names (US-045, 2026-12-26)
+
+The rule above, to show paths and symbolic link targets as printable ASCII with every other byte as `\xNN`, is replaced. It made international names unreadable. Valid UTF-8 is now shown as written, without normalization. Bytes that are not valid UTF-8 are still written as `\xNN`, and a literal backslash is still doubled. Characters that cannot be seen or look like an ordinary space are written as `\u{…}`, as are combining marks that have no character to join or follow four others. The title and the names of functions use the same set of characters. Line text is unchanged. A file is still identified by its bytes.
+
+The old rule also made look-alike letters visible. In its place, the viewer says when a rename changes only the composition of a name, and when one word of a path mixes Latin letters with Cyrillic or Greek ones. Each part of a path is isolated against reordering. The [developer guide](../../frontend/README.md#names) has the details.
+
+Open limits: words completely in another script, digits, full-width letters and other look-alikes are not detected. Two files or folders whose names differ only in composition look the same and get no sentence, unless the comparison pairs them as a rename. The character classes depend on the Unicode tables of the browser. Hidden characters in line text beyond the earlier set are not written out.

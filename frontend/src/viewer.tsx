@@ -6,6 +6,7 @@ import { byteLength, displayBytes, displayText, limits, type Progress, type File
 import { createViewerChannel } from "./channel";
 import { facts, metadataNote } from "./facts";
 import { changeLabels, FileList, ListButton, type ListState } from "./file-list";
+import { PathText } from "./path-text";
 import { count, keepLine, TextDiff, unchangedLines, ViewSwitch, type Showing } from "./text-diff";
 
 const closedReasons = {
@@ -62,13 +63,18 @@ function filePath(file: FileChange) { return pathLabel(file.newPath ?? file.oldP
 
 function Facts({ file }: { file: FileChange }) {
   const found = facts(file);
-  return found.length === 0 ? null : <div class="facts">{found.map(({ label, path }) => <p key={label}>{label}{path !== undefined && <> <span class="fact-path">{path}</span></>}</p>)}</div>;
+  return found.length === 0 ? null : <div class="facts">{found.map(({ label, path }) => <p key={label}>{label}{path !== undefined && <> <span class="fact-path"><PathText path={path} /></span></>}</p>)}</div>;
 }
 
 // The folder is shortened before the last part of a path.
 function PathHeading({ path }: { path: string }) {
   const at = path.lastIndexOf("/") + 1;
-  return <h2 id="selected-path" title={path} aria-label={path}>{at > 0 && <span class="path-folder">{path.slice(0, at)}</span>}<span class="path-name">{path.slice(at)}</span></h2>;
+  return <h2 id="selected-path" title={path} aria-label={path}>{at > 0 && <span class="path-folder"><PathText path={path.slice(0, at)} /></span>}<span class="path-name"><PathText path={path.slice(at)} /></span></h2>;
+}
+
+// A side of a symbolic link, as a path, or the object name of a submodule.
+function Reference({ kind, value }: { kind: "symlink" | "gitlink"; value: string | null }) {
+  return <dd>{value === null ? "—" : kind === "symlink" ? <PathText path={displayBytes(value)} /> : value}</dd>;
 }
 
 function Contents({ old, next }: { old: Content | null; next: Content | null }) {
@@ -115,7 +121,7 @@ function FileDetail({ file, shown, loading, load, more, split, chooseView, ...sh
       {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff detail={detail} context={shown?.context} {...showing} loading={loading} more={moreHere} split={split} whole={file.change === "added" || file.change === "deleted"} /> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
-          <dl class="reference-values"><dt>Old</dt><dd>{detail.old === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.old) : detail.old}</dd><dt>New</dt><dd>{detail.new === null ? "—" : detail.kind === "symlink" ? displayBytes(detail.new) : detail.new}</dd></dl>
+          <dl class="reference-values"><dt>Old</dt><Reference kind={detail.kind} value={detail.old} /><dt>New</dt><Reference kind={detail.kind} value={detail.new} /></dl>
         </div> : detail.kind === "closed" ? <ClosedFile detail={detail} loading={loading} load={loadHere} /> :
         detail.kind === "binary" ? <div class="notice"><h3>Binary file</h3><p>No text diff is available for binary content.</p><Contents old={detail.old} next={detail.new} /></div> :
         <div class="notice"><h3>{detail.kind === "unavailable" ? "Diff unavailable" : "Metadata change"}</h3>

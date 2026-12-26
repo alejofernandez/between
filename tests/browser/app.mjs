@@ -25,6 +25,7 @@ const sidesDirectory = new URL("../../test-results/us-038/", import.meta.url);
 const codeDirectory = new URL("../../test-results/us-042/", import.meta.url);
 const headerDirectory = new URL("../../test-results/us-043/", import.meta.url);
 const treeDirectory = new URL("../../test-results/us-044/", import.meta.url);
+const namesDirectory = new URL("../../test-results/us-045/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -359,8 +360,8 @@ async function longDiff(page, launch, engine) {
 const shownFolder = "<img src=x onerror=alert(1)>\\u{202e}";
 const shownBranch = "<b>topic</b>\\u{202e}";
 // A path is shown by its bytes, unlike other text.
-const shownNewFile = "<b>new</b>\\xe2\\x80\\xae\\x1b[2J.txt";
-const shownFile = "<script>alert(1)</script>\\x1b[2J.txt";
+const shownNewFile = "<b>new</b>\\u{202e}\\u{1b}[2J.txt";
+const shownFile = "<script>alert(1)</script>\\u{1b}[2J.txt";
 
 async function repositoryComparison(browser, engine, args, title, scenario, prepare) {
   const repository = createRepository();
@@ -379,7 +380,7 @@ async function repositoryComparison(browser, engine, args, title, scenario, prep
       page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) problems.push("CSP"); });
       const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, repository: true, refreshes: args.includes("INDEX") || args.includes("WORK") });
       await scenario({ page, frame, repository, engine });
-      check(await frame.locator("img, script[src='x'], #diff *, .file-name *, .folder-name *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
+      check(await frame.locator("img, script[src='x'], #diff *, .file-name :not(.path-part), .folder-name :not(.path-part), .path-part *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
       check(problems.length === 0, "no script, page error or policy report");
     });
   } finally {
@@ -1544,7 +1545,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
 const longFolder = "a-very-long-folder-name/".repeat(8);
 const longOld = `${longFolder}<b>old\u202e.txt`;
 const longNew = "<b>renamed.txt";
-const shownLongOld = `${longFolder}<b>old\\xe2\\x80\\xae.txt`;
+const shownLongOld = `${longFolder}<b>old\\u{202e}.txt`;
 const toolLines = Array.from({ length: 200 }, (_, index) => `tool line ${index + 1}\n`).join("");
 
 function prepareHeaders({ git, write, path }) {
@@ -2675,8 +2676,8 @@ function prepareHostileTree({ git, write }) {
 
 async function hostileTree({ page, frame, engine }) {
   const rows = await treeOf(frame);
-  for (const expected of ["<img src=x onerror=alert(1)>\\xe2\\x80\\xae/", "back\\\\slash/", "  x\\\\x2fy.txt"]) check(rows.includes(expected) || rows.some(row => row.trim() === expected.trim()), `shown as text: ${expected} in ${JSON.stringify(rows)}`);
-  check(await fileButton(frame, "<b>bold").getAttribute("aria-label") === `<img src=x onerror=alert(1)>\\xe2\\x80\\xae/<b>bold</b>.txt, Added`, "a hostile name in the accessible name");
+  for (const expected of ["<img src=x onerror=alert(1)>\\u{202e}/", "back\\\\slash/", "  x\\\\x2fy.txt"]) check(rows.includes(expected) || rows.some(row => row.trim() === expected.trim()), `shown as text: ${expected} in ${JSON.stringify(rows)}`);
+  check(await fileButton(frame, "<b>bold").getAttribute("aria-label") === `<img src=x onerror=alert(1)>\\u{202e}/<b>bold</b>.txt, Added`, "a hostile name in the accessible name");
   const deepest = `${Array.from({ length: 12 }, (_, index) => `level-${index + 1}`).join("/")}/file.txt`;
   check(await fileButton(frame, deepest).getAttribute("title") === deepest, "the complete deep path");
   check((await fileButton(frame, deepest).getAttribute("class")).includes("depth-8") && await frame.locator(".file-list [class*=depth-9]").count() === 0, "at most 8 levels");
@@ -2694,6 +2695,251 @@ async function hostileTree({ page, frame, engine }) {
     await frame.locator(".file-panel").evaluate(node => { node.scrollTop = node.scrollHeight; });
     if (visual && engine === "chromium") await capture(page, `deep-levels-${width}`, treeDirectory);
   }
+}
+
+// US-045: names in many scripts, as they are written. All files are invented. The
+// names are put into the index by their bytes, because macOS may not keep two
+// forms of a name apart, and Git composes the names of its arguments.
+const composed = name => name.normalize("NFC"), decomposed = name => name.normalize("NFD");
+const longArabic = "مجلد طويل جدا ".repeat(5).trim();
+const internationalPaths = [
+  composed("문서/한글.md"), composed("문서/") + decomposed("조합형.md"), composed("문서/" + "아주 긴 한글 파일 이름 ".repeat(6) + "설명.md"),
+  composed("ni\u00f1o.txt"), decomposed("canci\u00f3n.txt"), "日本語/ファイル.txt", "中文/说明.md", "Русский/отчёт.txt", "Ελληνικά/λόγος.md",
+  "مجلد/تقرير.txt", "תיקייה/קובץ.txt", "ไทย/ที่นี่.txt", "हिन्दी/क्षत्रिय.txt", "emoji 🎉/party 🎈.txt",
+  "docs/مجلد/תיקייה/قسم/ملف 2024.txt", `${longArabic}/${longArabic}.txt`,
+];
+const oldForm = decomposed("names/caf\u00e9.txt"), newForm = composed("names/caf\u00e9.txt");
+const oldMixed = "names/paypal.txt", newMixed = "names/p\u0430ypal.txt";
+// A rename from right-to-left folders, for the path in the facts.
+const oldFolders = "مجلد/תיקייה/قديم.txt", newFolders = "names/moved.txt";
+const linkOld = composed("문서/한글.md"), linkNew = "../مجلد/تقرير.txt";
+function prepareNames({ git, blob, stage }) {
+  const file = (name, content) => ["100644", blob(content), name];
+  const kept = "kept words\n".repeat(4), moved = "moved words\n".repeat(4), folders = "folder words\n".repeat(4);
+  stage([...internationalPaths.map(name => file(name, "earlier\n")), file(oldForm, kept), file(oldMixed, moved), file(oldFolders, folders), ["120000", blob(linkOld), "link"]]);
+  git("commit", "--quiet", "-m", "names");
+  const none = "0".repeat(40);
+  stage([["0", none, oldForm], ["0", none, oldMixed], ["0", none, oldFolders],
+    ...internationalPaths.map(name => file(name, "later\n")), file(newForm, kept), file(newMixed, moved), file(newFolders, folders), ["120000", blob(linkNew), "link"]]);
+}
+
+// Where each part of a path is, measured by its text alone: from the left of its
+// first character to the right of its last one, and the right edge of its last
+// character. It reads no element of its own, so it does not depend on the markup.
+const partBoxes = (locator, path) => locator.evaluate((node, path) => {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), texts = [];
+  let all = "";
+  while (walker.nextNode()) { texts.push([walker.currentNode, all.length]); all += walker.currentNode.data; }
+  const start = all.indexOf(path);
+  if (start < 0) return [];
+  const boxes = (from, to) => {
+    const range = document.createRange();
+    const place = at => texts.findLast(([, begin]) => begin <= at);
+    const [first, firstAt] = place(from), [last, lastAt] = place(to - 1);
+    range.setStart(first, from - firstAt);
+    range.setEnd(last, to - lastAt);
+    return [...range.getClientRects()].filter(box => box.width > 0);
+  };
+  // Whether a box of this text is partly cut off by an element around it.
+  const cut = (from, rects) => {
+    for (let element = texts.findLast(([, begin]) => begin <= from)[0].parentElement; element && element !== node.parentElement; element = element.parentElement) {
+      if (getComputedStyle(element).overflowX !== "hidden") continue;
+      const around = element.getBoundingClientRect();
+      if (rects.some(box => box.left < around.left - 0.5 || box.right > around.right + 0.5)) return true;
+    }
+    return false;
+  };
+  let at = start;
+  return path.split("/").filter(Boolean).map(part => {
+    const rects = boxes(at, at + part.length);
+    const last = boxes(at + part.length - Array.from(part).at(-1).length, at + part.length);
+    const hidden = cut(at, rects);
+    at += part.length + 1;
+    return { cut: hidden, left: Math.min(...rects.map(box => box.left)), right: Math.max(...rects.map(box => box.right)), end: Math.max(...last.map(box => box.right)), tops: new Set(rects.map(box => Math.round(box.top))).size };
+  });
+}, path);
+// The parts are in the order of the path from left to right, and each one ends
+// with its last character. A part that wraps over lines is not measured, and one
+// that is shortened only when that is allowed.
+async function inOrder(locator, path, what, shortened = false) {
+  const boxes = await partBoxes(locator, path);
+  check(boxes.length === path.split("/").filter(Boolean).length, `all parts of ${what} ${JSON.stringify(path)}`);
+  const measured = box => box.tops === 1 && !box.cut;
+  check(shortened || boxes.every(box => !box.cut), `nothing of ${what} ${JSON.stringify(path)} is cut off ${JSON.stringify(boxes)}`);
+  for (const [at, box] of boxes.entries()) {
+    if (!measured(box)) continue;
+    check(at === 0 || !measured(boxes[at - 1]) || boxes[at - 1].right <= box.left + 0.5, `the order of the parts of ${what} ${JSON.stringify(path)} ${JSON.stringify(boxes)}`);
+    // A right-to-left word ends at its left, so only an extension is checked.
+    check(!/[a-z0-9]$/i.test(path.split("/").filter(Boolean)[at]) || box.right - box.end <= 1, `the end of a part at its right in ${what} ${JSON.stringify(path)} ${JSON.stringify(boxes)}`);
+  }
+}
+
+// Heading, title, accessible name and row of a selected file.
+async function shownAs(frame, path, change) {
+  const button = fileButton(frame, path);
+  await selectFile(frame, path);
+  const heading = frame.locator("#selected-path");
+  check(await heading.textContent() === path && await heading.getAttribute("title") === path && await heading.getAttribute("aria-label") === path, `the heading of ${JSON.stringify(path)}`);
+  check(await button.getAttribute("aria-label") === `${path}, ${change}`, `the accessible name of ${JSON.stringify(path)}`);
+  check(await button.locator(".file-name").textContent() === path.slice(path.lastIndexOf("/") + 1), `the row of ${JSON.stringify(path)}`);
+  const copied = await heading.evaluate(node => { getSelection().selectAllChildren(node); const text = getSelection().toString(); getSelection().removeAllRanges(); return text; });
+  // The folder and the name are two flex items, as before this story, so a copy of
+  // both has a line break between them.
+  // A folder that a long name leaves no room for is also not copied, as before.
+  check(path.length > 60 || copied.replaceAll("\n", "") === path, `the copied heading of ${JSON.stringify(path)}: ${JSON.stringify(copied)}`);
+}
+
+async function namesShot(page, engine, name) {
+  if (!visual || engine !== "chromium") return;
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    await capture(page, `${name}-${width}`, namesDirectory);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+}
+
+const sameNames = "The names look the same, but their characters are different.";
+const mixedNames = "This path mixes Latin letters with Cyrillic or Greek ones, which can look the same.";
+
+async function internationalNames({ page, frame, engine }) {
+  const all = [...internationalPaths, newForm, newMixed, newFolders, "link"];
+  check(await frame.locator(".file-button").count() === all.length, `the files: ${await frame.locator(".file-button").count()}`);
+  const titles = await frame.locator(".file-button").evaluateAll(buttons => buttons.map(button => button.getAttribute("title")));
+  same([...titles].sort(), [...all].sort(), "every name as it is written, in its own form");
+  const rows = await treeOf(frame);
+  for (const row of ["문서/", "日本語/", "  ファイル.txt", "مجلد/", "  تقرير.txt", "docs/مجلد/תיקייה/قسم/", "  ملف 2024.txt"]) check(rows.includes(row), `the row ${row} in ${JSON.stringify(rows)}`);
+
+  for (const path of internationalPaths) {
+    await shownAs(frame, path, "Modified");
+    await inOrder(frame.locator("#selected-path"), path, "the heading at 1280", path.length > 60);
+  }
+  await shownAs(frame, newForm, "Renamed");
+  check(await facts(frame) === `Renamed from ${oldForm}|${sameNames}`, `a rename between forms: ${await facts(frame)}`);
+  await namesShot(page, engine, "fact-forms");
+  await shownAs(frame, newMixed, "Renamed");
+  check(await facts(frame) === `Renamed from ${oldMixed}|${mixedNames}`, `a mixed name: ${await facts(frame)}`);
+  await namesShot(page, engine, "fact-mixed");
+  await shownAs(frame, newFolders, "Renamed");
+  check(await facts(frame) === `Renamed from ${oldFolders}`, `a plain rename: ${await facts(frame)}`);
+  await inOrder(frame.locator(".fact-path"), oldFolders, "the old path in the facts");
+  await namesShot(page, engine, "fact-old-path");
+  await selectFile(frame, "문서/한글.md");
+  check(await facts(frame) === "", "no fact for a name in one script");
+  await namesShot(page, engine, "scripts-korean");
+  await selectFile(frame, "Русский/отчёт.txt");
+  check(await facts(frame) === "", "no fact for a Cyrillic folder beside a Latin extension");
+
+  // Link targets, as paths.
+  await selectFile(frame, "link");
+  const targets = frame.locator(".reference-values dd");
+  same(await targets.allTextContents(), [linkOld, linkNew], "link targets");
+  await inOrder(targets.nth(0), linkOld, "a link target");
+  await inOrder(targets.nth(1), linkNew, "a link target");
+
+  // The rows keep one height, and the parts their order, at every width.
+  const deep = "docs/مجلد/תיקייה/قسم/ملف 2024.txt";
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    const state = await listState(frame);
+    same(state.heights, [28], `one line for each row at ${width}`);
+    check(!state.sideways, `no sideways scroll at ${width}`);
+    check(await frame.locator(".file-list li > button").evaluateAll(buttons => buttons.every(button => {
+      const row = button.getBoundingClientRect(), name = button.querySelector(".file-name, .folder-name"), box = name.getBoundingClientRect();
+      return box.top >= row.top - 0.5 && box.bottom <= row.bottom + 0.5 && getComputedStyle(name).overflow === "hidden";
+    })), `no name paints over another row at ${width}`);
+    await inOrder(frame.locator(".folder-name").filter({ hasText: "תיקייה/قسم" }), "docs/مجلد/תיקייה/قسم", `a joined folder at ${width}`);
+    await selectFile(frame, deep);
+    await inOrder(frame.locator("#selected-path"), deep, `the heading at ${width}`);
+    check(await frame.locator(".file-detail").evaluate(node => node.scrollWidth <= node.clientWidth), `the heading fits at ${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await selectFile(frame, "مجلد/تقرير.txt");
+  await namesShot(page, engine, "arabic");
+  await selectFile(frame, "תיקייה/קובץ.txt");
+  await namesShot(page, engine, "hebrew");
+  await selectFile(frame, deep);
+  await namesShot(page, engine, "right-to-left-folders");
+  await selectFile(frame, `${longArabic}/${longArabic}.txt`);
+  await namesShot(page, engine, "long-arabic");
+  await selectFile(frame, internationalPaths[2]);
+  await namesShot(page, engine, "long-korean");
+
+  // The filter, with each form typed against each form stored.
+  const filter = frame.getByRole("searchbox", { name: "Filter files", exact: true });
+  for (const form of ["NFC", "NFD"]) {
+    for (const [typed, found] of [["한글", "문서/한글.md"], ["조합형", internationalPaths[1]], ["NI\u00d1", internationalPaths[3]], ["canci\u00f3", internationalPaths[4]]]) {
+      await filter.fill(typed.normalize(form));
+      const result = await frame.locator(".file-button").evaluateAll(buttons => buttons.map(button => button.getAttribute("title")));
+      check(result.includes(found) && result.every(path => composed(path.toLowerCase()).includes(composed(typed.toLowerCase()))), `filter ${form} ${typed}: ${JSON.stringify(result)}`);
+    }
+  }
+  await filter.press("Escape");
+}
+
+// Names that hide what they are. Hidden characters are written as escapes.
+const hostilePaths = [
+  ["h/\u202egnp.exe", "h/\\u{202e}gnp.exe"],
+  ["h/a\u3164b.txt", "h/a\\u{3164}b.txt"],
+  ["h/no\u00a0break.txt", "h/no\\u{a0}break.txt"],
+  ["h/\u2800blank.txt", "h/\\u{2800}blank.txt"],
+  ["h/\ue000private\u0378.txt", "h/\\u{e000}private\\u{378}.txt"],
+  ["h/👩\u200d💻 \u2764\ufe0f.txt", "h/👩\\u{200d}💻 \u2764\\u{fe0f}.txt"],
+  ["\u0338folder/\u0301mark.txt", "\\u{338}folder/\\u{301}mark.txt"],
+  [`h/e${"\u0301".repeat(12)}.txt`, `h/e${"\u0301".repeat(4)}${"\\u{301}".repeat(8)}.txt`],
+  [`h/ก${"\u0e49".repeat(30)}.txt`, `h/ก${"\u0e49".repeat(4)}${"\\u{e49}".repeat(26)}.txt`],
+  ["h/p\u0430ypal.txt", "h/p\u0430ypal.txt"],
+  [Buffer.concat([Buffer.from("h/"), Buffer.from([0xff, 0xc0, 0xaf, 0xed, 0xa0, 0x80]), Buffer.from("кот\ufffd.txt")]), "h/\\xff\\xc0\\xaf\\xed\\xa0\\x80кот\ufffd.txt"],
+];
+function prepareHostileNames({ git, blob, stage }) {
+  git("commit", "--quiet", "--allow-empty", "-m", "names");
+  stage(hostilePaths.map(([name]) => ["100644", blob("new\n"), name]));
+}
+
+async function hostileInternationalNames({ page, frame, engine }) {
+  const titles = await frame.locator(".file-button").evaluateAll(buttons => buttons.map(button => button.getAttribute("title")));
+  same([...titles].sort(), hostilePaths.map(([, shown]) => shown).sort(), "every hidden character written out");
+  check((await treeOf(frame)).includes("\\u{338}folder/"), "a mark at the start of a folder");
+  for (const [, path] of hostilePaths) await shownAs(frame, path, "Added");
+  await selectFile(frame, "h/p\u0430ypal.txt");
+  check(await facts(frame) === mixedNames, `a mixed added name: ${await facts(frame)}`);
+  await selectFile(frame, hostilePaths[0][1]);
+  check(await facts(frame) === "", "no fact for a written-out name");
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    same((await listState(frame)).heights, [28], `one line for each row at ${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await selectFile(frame, hostilePaths[7][1]);
+  await namesShot(page, engine, "hostile-marks");
+  await selectFile(frame, hostilePaths[5][1]);
+  await namesShot(page, engine, "hostile");
+}
+
+// US-045: 2,000 long names in Korean, half of them decomposed. The time is from
+// the last page to the usable list, and to the result of a filter.
+async function koreanList(page, launch, engine) {
+  const files = Array.from({ length: 2000 }, (_, number) => {
+    const path = `문서 모음-${number % 20}/${"아주 긴 한글 파일 이름 ".repeat(3)}${number}.md`.normalize(number % 2 ? "NFD" : "NFC");
+    return { id: `f${number + 1}`, change: "added", oldPath: null, oldMode: null, newPath: Buffer.from(path).toString("hex"), newMode: "100644", closed: null };
+  });
+  const backend = await generatedBackend(page, files.length, true, files);
+  await page.goto(launch, { waitUntil: "domcontentloaded" });
+  const frame = page.frameLocator("iframe");
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor({ timeout: 30000 });
+  const lastPage = backend.calls.filter(call => call.op === "diff:manifest").at(-1).after;
+  const listTime = Date.now() - backend.sentAt[`diff:manifest:${lastPage}`];
+  check(await frame.locator(".file-button").count() === 2000, "all files listed");
+  const child = page.frames().find(candidate => candidate !== page.mainFrame());
+  const filtering = await child.evaluate(async () => {
+    const started = performance.now();
+    const field = document.querySelector("input");
+    field.value = "파일 이름";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+    return Math.round(performance.now() - started);
+  });
+  check(await frame.locator(".file-button").count() === 2000, "both forms found");
+  if (engine === "chromium") console.log(`  MEASURE 2,000 long Korean names, ${backend.calls.filter(call => call.op === "diff:manifest").length} pages: last page to ready ${listTime} ms, filter ${filtering} ms`);
 }
 
 // The deepest tree that a list can have: a file at each of 1,020 levels, and one
@@ -2796,6 +3042,7 @@ async function main() {
 
       for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList], ["closed files", closedFiles], ["long diff in pages", longDiff],
         ["the deepest tree through generated pages", deepTree],
+        ["2,000 long Korean names through generated pages", koreanList],
         ["first view at 1099 pixels", firstView(1099)], ["first view at 1100 pixels", firstView(1100)]]) {
         stage = title;
         demo = await startDemo();
@@ -2823,6 +3070,8 @@ async function main() {
         ["headers that give space to the code", ["HEAD", "INDEX"], "HEAD → staged changes", slimHeaders, prepareHeaders],
         ["the changed files as a tree", ["HEAD", "INDEX"], "HEAD → staged changes", treeComparison, prepareTree],
         ["hiding the list of files", ["HEAD", "INDEX"], "HEAD → staged changes", hidingList, prepareTree],
+        ["international names", ["HEAD", "INDEX"], "HEAD → staged changes", internationalNames, prepareNames],
+        ["hostile names", ["HEAD", "INDEX"], "HEAD → staged changes", hostileInternationalNames, prepareHostileNames],
         ["hostile and deep names in the tree", ["HEAD", "INDEX"], "HEAD → staged changes", hostileTree, prepareHostileTree],
       ]) {
         stage = title;

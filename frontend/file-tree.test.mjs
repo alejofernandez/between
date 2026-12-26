@@ -66,7 +66,7 @@ test("equal names in different folders are different folders", () => {
 });
 
 test("names are shown as text, with the bytes written out", () => {
-  assert.deepEqual(tree("<img src=x>\u00e2\u0080\u00ae/a\\b.txt"), ["<img src=x>\\xe2\\x80\\xae/", "  a\\\\b.txt"]);
+  assert.deepEqual(tree("<img src=x>\u00e2\u0080\u00ae/a\\b.txt"), ["<img src=x>\\u{202e}/", "  a\\\\b.txt"]);
   // A backslash does not separate folders, and neither does a shown `\x2f`.
   assert.deepEqual(tree("a\\x2fb"), ["a\\\\x2fb"]);
 });
@@ -75,9 +75,9 @@ test("a path is split at the byte 2f, never at an odd position", () => {
   // 0x12 0xf0 contains "2f" at an odd position.
   const path = "12f0";
   const list = [{ id: "f1", change: "added", oldPath: null, newPath: path, oldMode: null, newMode: "100644", closed: null }];
-  assert.deepEqual(drawn(rowsOf(list)), ["\\x12\\xf0"]);
+  assert.deepEqual(drawn(rowsOf(list)), ["\\u{12}\\xf0"]);
   const two = [{ ...list[0], newPath: "12f0" + "2f" + "61" }, { ...list[0], id: "f2", newPath: "12f0" + "2f" + "62" }];
-  assert.deepEqual(drawn(rowsOf(two)), ["\\x12\\xf0/", "  a", "  b"]);
+  assert.deepEqual(drawn(rowsOf(two)), ["\\u{12}\\xf0/", "  a", "  b"]);
   assert.equal(rowsOf(two)[0].key, "12f02f");
 });
 
@@ -121,7 +121,7 @@ test("the path of a folder is compared from the start of the selected path", () 
   assert.deepEqual(rows, ["src/ closed", "lib/src/", "  x.ts"]);
   // The digits of `a/`, 612f, are also inside 16 12 f0, at an odd position.
   const inside = drawn(rowsOf(files("a/y", "\x16\x12\xf0"), { closed: new Set([key("a")]), selected: "1612f0" }));
-  assert.deepEqual(inside, ["a/ closed", "\\x16\\x12\\xf0"]);
+  assert.deepEqual(inside, ["a/ closed", "\\u{16}\\u{12}\\xf0"]);
 });
 
 test("the closed state is that of a path, when rows split and join", () => {

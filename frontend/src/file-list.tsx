@@ -2,6 +2,7 @@
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { FileChange } from "./contract";
 import { buildTree, matching, namedFiles, treeRows } from "./file-tree";
+import { PathText } from "./path-text";
 
 export const changeLabels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
 const closedLabels = { lockfile: "Lockfile", large: "Large file", deferred: "Not loaded" } as const;
@@ -52,14 +53,14 @@ export function FileList({ files, active, loading, choose, closed, filter, hidde
             event.currentTarget.focus({ preventScroll: true });
             if (!filtering) toggleFolder(row.key);
           }}>
-          <span class="folder-name">{row.name}</span>
+          <span class="folder-name"><PathText path={row.name} /></span>
           {row.marked && <span class="folder-mark" aria-hidden="true">●</span>}
         </button>
       </li> :
       <li key={row.file.id}>
         <button type="button" class={`file-button depth-${row.depth}`} data-file-id={row.file.id} title={row.path} aria-label={[row.path, changeLabels[row.file.change], row.file.closed && closedLabels[row.file.closed]].filter(Boolean).join(", ")}
           aria-pressed={row.file === active} aria-disabled={loading} onClick={() => choose(row.file.id)}>
-          <span class="file-name">{row.name}</span>
+          <span class="file-name"><PathText path={row.name} /></span>
           {row.file.closed && <span class="file-label">{closedLabels[row.file.closed]}</span>}
           <span class={`file-indicator ${row.file.change}`} aria-hidden="true">{changeLabels[row.file.change][0]}</span>
         </button>

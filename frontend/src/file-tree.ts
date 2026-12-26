@@ -4,7 +4,7 @@ import { displayBytes, type FileChange } from "./contract";
 
 export const maxDepth = 8;
 
-export type Named = { file: FileChange; hex: string; path: string; lower: string };
+export type Named = { file: FileChange; hex: string; path: string; folded: string };
 
 // A row of a folder. `path` holds its bytes from the start up to `end`, and its
 // name begins at `start`. Folders that hold only one folder share a row, so
@@ -21,13 +21,17 @@ export function namedFiles(files: readonly FileChange[]): Named[] {
   return files.map(file => {
     const hex = (file.newPath ?? file.oldPath)!;
     const path = displayBytes(hex);
-    return { file, hex, path, lower: path.toLowerCase() };
+    return { file, hex, path, folded: folded(path) };
   });
 }
 
+// The text in one form for the filter: composed, and without case. The small
+// sigma has a form of its own at the end of a word, which is the same letter.
+const folded = (text: string) => text.normalize("NFC").toLowerCase().replaceAll("ς", "σ");
+
 export function matching(files: Named[], filter: string) {
-  const text = filter.toLowerCase();
-  return text ? files.filter(file => file.lower.includes(text)) : files;
+  const text = folded(filter);
+  return text ? files.filter(file => file.folded.includes(text)) : files;
 }
 
 // Where the next byte `/` begins, or -1. Every byte is two digits, so `2f` at an
@@ -98,7 +102,7 @@ export function treeRows(tree: Tree, closed: ReadonlySet<string>, selected: stri
     const item = current.items[current.next++];
     const depth = Math.min(open.length - 1, maxDepth);
     if ("file" in item) {
-      // No shown byte other than `/` gives a `/`.
+      // No byte other than `/` is shown as `/`.
       rows.push({ kind: "file", file: item.file, path: item.path, name: item.path.slice(item.path.lastIndexOf("/") + 1), depth });
       continue;
     }
