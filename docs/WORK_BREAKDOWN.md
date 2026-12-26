@@ -109,7 +109,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-041](stories/US-041.md) | Show unchanged lines on request | US-040 | `landed` | Claude Opus 5.6 sub-agent, Lead review |
 | [US-042](stories/US-042.md) | Show and copy code as it is, and keep the view at hand | US-041 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-043](stories/US-043.md) | Give the space of the headers to the code | US-042 | `landed` | Claude Sonnet sub-agent, Lead review |
-| [US-044](stories/US-044.md) | Show the changed files as a slim tree | US-043 | `assigned` | Claude Sonnet sub-agent, Lead review |
+| [US-044](stories/US-044.md) | Show the changed files as a slim tree | US-043 | `landed` | Claude Sonnet sub-agent, Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -170,6 +170,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-042:** Claude Sonnet sub-agent. Branch `fix/m2-us-042-code-as-is`, base `e8a794f`. The Lead read the complete diff, looked at the captures, removed two guards the implementer had not tried, compared copied text of real files with Git, and fast-forwarded without changes. All suites passed on integrated `main`.
 
 - **US-043:** Claude Sonnet sub-agent. Branch `feat/m2-us-043-slim-headers`, base `1d966e0`. The Lead read the complete diff of the viewer, looked at the captures, tried it on real files, and fast-forwarded without changes. All suites passed on integrated `main`.
+
+- **US-044:** Claude Sonnet sub-agent. Branch `feat/m2-us-044-file-tree`, base `5a9d97c`. The Lead read the complete diff of the viewer, looked at the captures, compared the tree with Git on real files, and asked for one missing test and a lower head in narrow windows. Then fast-forwarded. All suites passed on integrated `main`.
 
 ## Later milestones
 
