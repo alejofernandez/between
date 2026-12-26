@@ -78,6 +78,14 @@ The maintainer wants the diff itself to be as clear as possible, after the impor
 3. mark moved lines; and
 4. dim changes that are only whitespace.
 
+An investigation on 2026-12-26 questions this order. It covered 428 commits of two local repositories, without lockfiles and generated files:
+
+- 67 to 78% of the changed lines are in new files or are only added, 20 to 29% replace others, and 1 to 3% were moved. Only 5 files were renamed and edited, so item 2 would rarely help.
+- In 64 to 76% of the replaced blocks, every deleted line has a similar added line, so before and after can be aligned.
+- With the file list open in a window of 1280 pixels, each side of a side by side view has room for about 55 characters. 31 to 41% of the replaced code lines are longer.
+
+Proposed, not agreed: first a side by side view for edits, where added code keeps the full width and the unified view stays available. Then an outline of the functions that were added, removed, changed or moved. Names and positions can be recognized. Whether a change is a refactoring that keeps the behavior cannot, so Between must not claim it.
+
 These are hints on top of the exact line diff. They never hide a change by default, because a guess about what is unimportant can be wrong.
 
 ## M4 — Daily use and validation
