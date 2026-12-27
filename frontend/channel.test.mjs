@@ -36,7 +36,7 @@ function setup() {
       if (state.progress) progresses.push(state.progress);
       const another = state.comparison !== currentData?.comparison;
       if (another) selected = state.comparison.files[0]?.id;
-      currentData = { ...state, selected, get detail() { return this.details.get(this.selected); }, outcome: ended?.outcome, context: ended?.context };
+      currentData = { ...state, selected, get detail() { return this.details.get(this.selected); }, outcome: ended?.outcome, context: ended?.context, shown: ended?.shown };
       if (during) during();
       else if (another) raw.want(selected ? [selected] : []);
     },
@@ -779,19 +779,196 @@ test("reading again keeps the earlier comparison until the list is complete", ()
   assert.equal(viewer.currentData.details.size, 0);
 });
 
+// US-053: one action that asks for all hidden lines of a function or a file. The
+// diff has changes at the given lines. `host` says which requests the host lets
+// pass, and knows what is hidden after each reply.
+function spanning(changes = [21, 41], rest = 19, files = 8) {
+  const viewer = panel(files);
+  const pageOf = (from, to) => ({ detail: { kind: "text", total: 2 * changes.length, after: 2 * from, outline: null, rest, hunks: changes.slice(from, to).map(line => ({ oldStart: line, oldCount: 1, newStart: line, newCount: 1, continues: false,
+    rows: [{ ...unchanged(line), kind: "deletion", new: null }, { ...unchanged(line), kind: "addition", old: null, text: "new" }] })) } });
+  viewer.load = (from = 0, to = changes.length) => viewer.detail(pageOf(from, to));
+  const { raw } = viewer.channel;
+  viewer.span = (first, last, fileId = "f1") => { const action = { op: "span", fileId, first, last }; raw.act(action); return action; };
+  viewer.asked = () => { const { op, fileId, start, count, edge } = viewer.posted.at(-1); return op === "context:read" ? `${fileId} ${start}-${start + count - 1} ${edge}` : viewer.sent(); };
+  // The numbers of the shown lines of a file, in the order of the file.
+  viewer.shownLines = (fileId = "f1") => [...viewer.currentData.details.get(fileId).context?.values() ?? []].flatMap(({ above, below }) => [...above, ...below].flatMap(rows => Array.from(rows, row => row.new))).sort((a, b) => a - b);
+  return viewer;
+}
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+
+test("a span over one gap is one request, and only for its own lines", () => {
+  const viewer = spanning();
+  viewer.load();
+  const count = viewer.posted.length;
+  const action = viewer.span(15, 30);
+  assert.equal(viewer.asked(), "f1 15-20 end");
+  assert.equal(viewer.currentData.running, action);
+  assert.deepEqual(Object.keys(viewer.posted.at(-1)).sort(), ["count", "edge", "fileId", "generation", "id", "op", "open", "resource", "start", "v"], "only the fields of the protocol");
+  viewer.lines();
+  assert.equal(viewer.currentData.running, action, "one action over both gaps");
+  assert.equal(viewer.asked(), "f1 22-30 start");
+  viewer.lines();
+  assert.deepEqual([viewer.currentData.running, viewer.currentData.shown, viewer.posted.length], [undefined, 15, count + 2]);
+  assert.deepEqual(viewer.shownLines(), [...range(15, 20), ...range(22, 30)]);
+  viewer.span(15, 30);
+  assert.equal(viewer.posted.length, count + 2, "nothing of it is hidden");
+  viewer.span(21, 21);
+  assert.equal(viewer.posted.length, count + 2);
+});
+
+test("a span of a whole file goes through all gaps, 500 lines at a time, also partly shown ones", () => {
+  const viewer = spanning([701, 1401], 600);
+  viewer.load();
+  viewer.channel.raw.act({ op: "lines", fileId: "f1", gap: 1, edge: "end", most: 20 }); viewer.lines();
+  viewer.channel.raw.act({ op: "lines", fileId: "f1", gap: 702, edge: "start", most: 100 }); viewer.lines();
+  viewer.span(1, 9999);
+  const asked = [];
+  while (viewer.currentData.running) {
+    asked.push(viewer.asked());
+    // Not all lines fit in one of the replies.
+    const { start, count, edge } = viewer.posted.at(-1);
+    viewer.lines(asked.length === 2 ? { kind: "lines", rows: (edge === "end" ? range(start + count - 7, start + count - 1) : range(start, start + 6)).map(unchanged) } : undefined);
+  }
+  assert.deepEqual(asked, ["f1 181-680 end", "f1 1-180 end", "f1 1-173 end", "f1 901-1400 end", "f1 802-900 end", "f1 1402-1901 start", "f1 1902-2001 start"]);
+  assert.equal(viewer.currentData.shown, 2001 - 2 - 120);
+  assert.deepEqual(viewer.shownLines(), range(1, 2001).filter(line => line !== 701 && line !== 1401));
+});
+
+test("a span stops at a wait, keeps its lines, and goes on when it is asked for again", () => {
+  const viewer = spanning();
+  viewer.load();
+  viewer.span(1, 9999); viewer.lines();
+  viewer.lines({ kind: "wait", seconds: 7 });
+  assert.deepEqual([viewer.currentData.running, viewer.currentData.shown, viewer.currentData.context.context.seconds], [undefined, 20, 7]);
+  assert.deepEqual(viewer.shownLines(), range(1, 20));
+  const count = viewer.posted.length;
+  viewer.span(1, 9999); viewer.span(1, 9999, "f2");
+  assert.equal(viewer.posted.length, count, "nothing during the wait");
+  const [end] = [...viewer.timers.values()];
+  end();
+  assert.equal(viewer.posted.length, count, "nothing by itself after it");
+  viewer.span(1, 9999);
+  assert.equal(viewer.asked(), "f1 22-40 end");
+  viewer.lines(); viewer.lines();
+  assert.deepEqual([viewer.currentData.running, viewer.currentData.shown], [undefined, 38], "the lines of this time");
+  assert.equal(viewer.shownLines().length, 58);
+});
+
+test("a span goes on after a gap that failed, and does not ask for it again", () => {
+  const viewer = spanning();
+  viewer.load();
+  viewer.span(10, 50); viewer.lines();
+  viewer.lines({ kind: "unavailable", reason: "limit" });
+  assert.equal(viewer.asked(), "f1 42-50 start");
+  viewer.lines();
+  assert.deepEqual([viewer.currentData.running, viewer.currentData.shown], [undefined, 20]);
+  const count = viewer.posted.length;
+  viewer.span(10, 50);
+  assert.equal(viewer.posted.length, count);
+  // Also when it is the last one, or the only one.
+  viewer.span(1, 9999); viewer.lines(); viewer.lines({ kind: "unavailable", reason: "limit" });
+  assert.deepEqual([viewer.currentData.running, viewer.currentData.shown], [undefined, 9]);
+});
+
+test("a span keeps one other action until its end, and files load by themselves after it", () => {
+  const viewer = spanning();
+  const { raw } = viewer.channel;
+  viewer.load();
+  raw.want(["f2"]); viewer.load(0, 1);
+  const action = viewer.span(1, 9999);
+  raw.want(["f3", "f4"]);
+  viewer.during = () => raw.want(["f4", "f3"]);
+  raw.act({ op: "lines", fileId: "f1", gap: 1, edge: "end", most: 2 });
+  assert.equal(viewer.currentData.kept, undefined, "the buttons of its file wait");
+  const more = { op: "more", fileId: "f2" };
+  raw.act(more); raw.act({ op: "refresh" });
+  assert.equal(viewer.currentData.kept, more, "only one is kept");
+  for (const expected of ["f1 1-20 end", "f1 22-40 end", "f1 42-60 start"]) {
+    assert.deepEqual([viewer.asked(), viewer.currentData.running, viewer.currentData.kept], [expected, action, more]);
+    viewer.lines();
+  }
+  assert.equal(viewer.sent(), "diff:detail f2 2 false");
+  viewer.load(1);
+  assert.equal(viewer.sent(), "diff:detail f4 0 false");
+});
+
+test("a span ends for a refresh or a new reading, whose list drops its lines", () => {
+  for (const [op, expected] of [["refresh", "diff:refresh"], ["read", "session:read"]]) {
+    const viewer = spanning();
+    viewer.load();
+    viewer.span(1, 9999);
+    viewer.channel.raw.act({ op });
+    assert.equal(viewer.asked(), "f1 1-20 end", "the reply under way comes first");
+    viewer.lines();
+    assert.equal(viewer.sent(), expected);
+    if (op === "read") continue;
+    // A failed refresh keeps the lines, and the span is not taken up again.
+    viewer.refreshed("changed", 1);
+    assert.deepEqual([viewer.currentData.running, viewer.shownLines().length], [undefined, 20]);
+    viewer.span(1, 9999);
+    assert.equal(viewer.asked(), "f1 22-40 end");
+  }
+});
+
+test("a span that is kept starts after the present request, unless a wait began", () => {
+  for (const wait of [false, true]) {
+    const viewer = spanning();
+    const { raw } = viewer.channel;
+    viewer.load();
+    raw.want(["f2"]); viewer.load();
+    raw.act({ op: "lines", fileId: "f2", gap: 1, edge: "end", most: 2 });
+    const action = viewer.span(1, 30);
+    assert.equal(viewer.currentData.kept, action);
+    viewer.lines(wait ? { kind: "wait", seconds: 5 } : undefined);
+    assert.deepEqual([viewer.currentData.running, viewer.currentData.kept, viewer.asked()], [wait ? undefined : action, undefined, wait ? "f2 19-20 end" : "f1 1-20 end"]);
+  }
+});
+
+test("a span needs the scope and a text diff, and ends with the session", () => {
+  const viewer = gappy("diff:refresh");
+  viewer.channel.raw.act({ op: "span", fileId: "f1", first: 1, last: 99 });
+  assert.equal(viewer.posted.length, 3);
+  const other = spanning();
+  other.load(); other.channel.raw.want(["f2"]); other.detail({ detail: { kind: "unavailable", reason: "limit" } });
+  const count = other.posted.length;
+  other.span(1, 99, "f2"); other.span(1, 99, "f3");
+  assert.equal(other.posted.length, count);
+  // Without a reply in time, or with a wrong one, nothing more is sent.
+  for (const end of [viewer => [...viewer.timers.values()].at(-1)(), viewer => viewer.lines({ kind: "lines", rows: [unchanged(23)] })]) {
+    const ending = spanning();
+    ending.load(); ending.span(1, 9999); ending.lines();
+    const count = ending.posted.length;
+    end(ending);
+    assert.deepEqual([ending.callbacks.at(-1), ending.port.closed, ending.posted.length], ["closed", true, count]);
+    ending.span(1, 9999);
+    assert.equal(ending.posted.length, count);
+  }
+});
+
+test("a span shows the gaps of the loaded pages, and more after the next page", () => {
+  const viewer = spanning();
+  viewer.load(0, 1);
+  viewer.span(1, 9999); viewer.lines();
+  assert.equal(viewer.currentData.running, undefined);
+  viewer.channel.raw.act({ op: "more", fileId: "f1" }); viewer.load(1);
+  viewer.span(1, 9999);
+  assert.equal(viewer.asked(), "f1 22-40 end");
+});
+
 // A model of the rules of the host, and of what a person sees. Files have 2 pages,
 // or are closed. In every step anything can happen that the viewer permits.
 test("generated clicks, places, waits and refreshes never send a wrong request or lose a click", t => {
-  const totals = { requests: 0, actions: 0, kept: 0, waits: 0, refreshes: 0, disabled: 0 };
+  const totals = { requests: 0, actions: 0, kept: 0, waits: 0, refreshes: 0, disabled: 0, spans: 0, cut: 0, failures: 0 };
   let seed = 52;
   const random = limit => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % limit; };
-  for (let run = 0; run < 600; run++) {
+  for (let run = 0; run < 1500; run++) {
     const size = 1 + random(9);
     const closed = Object.fromEntries(Array.from({ length: size }, (_, index) => [index + 1, random(4) === 0 ? { closed: "large" } : {}]));
     const viewer = panel(size, closed);
     const { raw } = viewer.channel;
     let answered = viewer.posted.length - 1, generation = 1, listing = false, waiting = false;
-    // By file: the value of `open`, the pages received, and the hidden lines 1 to 20.
+    // By file: the value of `open`, the pages received, and the hidden lines of
+    // each gap by its first line: 1 to 20, and with the next page 2 more.
     const host = new Map();
     // `lately` also has what was wanted earlier in the same step.
     let asked, wanted = ["f1"], lately = [];
@@ -812,7 +989,13 @@ test("generated clicks, places, waits and refreshes never send a wrong request o
       const known = host.get(request.fileId);
       if (request.op === "context:read") {
         assert.ok(!waiting, "no early request");
-        assert.ok(known && known.open === request.open && request.start >= known.hidden[0] && request.start + request.count - 1 <= known.hidden[1]);
+        const end = request.start + request.count - 1;
+        const gap = known && known.open === request.open && [...known.gaps.values()].find(({ hidden }) => request.start >= hidden[0] && end <= hidden[1]);
+        assert.ok(gap, "inside one gap");
+        assert.ok(!gap.failed, "not again after a failure");
+        assert.equal(request.edge === "start" ? request.start : end, gap.hidden[request.edge === "start" ? 0 : 1], "next to shown lines");
+        const { running } = viewer.currentData;
+        if (running?.op === "span") assert.ok(request.start >= running.first && end <= running.last, "only lines of the span");
       } else if (request.op === "diff:detail" && request.after > 0) assert.ok(known && known.open === request.open && known.received === request.after && request.after < 4);
       else if (request.op === "diff:detail") {
         if (request.open) assert.ok(known?.closed, "opened only after its description");
@@ -833,9 +1016,24 @@ test("generated clicks, places, waits and refreshes never send a wrong request o
       } else if (request.op === "diff:manifest") { listing = false; wanted = ["f1"]; viewer.manifest({ generation, total: size, files: many(size, closed) }); }
       else if (request.op === "context:read") {
         if (random(3) === 0) { waiting = true; totals.waits++; viewer.lines({ kind: "wait", seconds: 9 }); return; }
-        const { hidden } = host.get(request.fileId);
-        if (request.edge === "start") hidden[0] += request.count; else hidden[1] -= request.count;
-        viewer.lines();
+        const { running, kept } = viewer.currentData;
+        const gap = [...host.get(request.fileId).gaps.values()].find(({ hidden }) => request.start >= hidden[0] && request.start <= hidden[1]);
+        if (random(8) === 0) {
+          gap.failed = true; totals.failures++;
+          viewer.lines({ kind: "unavailable", reason: "limit" });
+        } else {
+          // Not always all of the lines fit.
+          const count = random(3) ? request.count : 1 + random(request.count);
+          const first = request.edge === "start" ? request.start : request.start + request.count - count;
+          if (request.edge === "start") gap.hidden[0] += count; else gap.hidden[1] -= count;
+          viewer.lines({ kind: "lines", rows: range(first, first + count - 1).map(unchanged) });
+        }
+        if (running.op !== "span") return;
+        const replaced = kept?.op === "refresh" || kept?.op === "read";
+        const left = remaining(running);
+        if (left && replaced) totals.cut++;
+        assert.equal(viewer.currentData?.running === running, left && !replaced, "it goes on until nothing is left");
+        if (!left) totals.spans++;
       } else if (closed[Number(request.fileId.slice(1))].closed && !request.open) {
         host.set(request.fileId, { closed: true });
         viewer.detail({ detail: closedDetail });
@@ -844,17 +1042,20 @@ test("generated clicks, places, waits and refreshes never send a wrong request o
         viewer.detail({ detail: { kind: "unavailable", reason: "limit" } });
       } else {
         const known = host.get(request.fileId);
-        host.set(request.fileId, { open: request.open, received: request.after + 2, hidden: request.after ? known.hidden : [1, 20] });
+        host.set(request.fileId, { open: request.open, received: request.after + 2, gaps: new Map([...request.after ? [...known.gaps, [22, { hidden: [22, 40] }], [42, { hidden: [42, 60] }]] : [[1, { hidden: [1, 20] }]]]) });
         viewer.detail(gapped(request.after));
       }
     };
+    const open = ({ hidden, failed }) => !failed && hidden[0] <= hidden[1];
+    const remaining = ({ fileId, first, last }) => [...host.get(fileId)?.gaps?.values() ?? []].some(gap => open(gap) && gap.hidden[0] <= last && gap.hidden[1] >= first);
     // Whether a person sees this button, and whether it is enabled.
     const offered = action => {
       const known = host.get(action.fileId);
       if (!("fileId" in action)) return true;
       if (action.op === "load") return known?.closed === true;
       if (action.op === "more") return known?.received === 2;
-      return known?.received > 0 && known.hidden[0] <= known.hidden[1] && !waiting;
+      if (action.op === "span") return !waiting && remaining(action);
+      return known?.received > 0 && known.gaps.has(action.gap) && open(known.gaps.get(action.gap)) && !waiting;
     };
     const enabled = ({ running, kept }, action) => !kept && running?.op !== "read" && running?.op !== "refresh" && !("fileId" in action && running?.fileId === action.fileId);
     inspect();
@@ -870,7 +1071,9 @@ test("generated clicks, places, waits and refreshes never send a wrong request o
       }
       else {
         const fileId = `f${1 + random(size)}`;
-        const action = [{ op: "load", fileId }, { op: "more", fileId }, { op: "lines", fileId, gap: 1, edge: random(2) ? "start" : "end", most: 1 + random(12) }, { op: "lines", fileId, gap: 1, edge: "end", most: 500 }, { op: "refresh" }, { op: "read" }][random(20) === 0 ? 4 + random(2) : random(4)];
+        const action = [{ op: "load", fileId }, { op: "more", fileId }, { op: "lines", fileId, gap: 1, edge: random(2) ? "start" : "end", most: 1 + random(12) }, { op: "lines", fileId, gap: [1, 22, 42][random(3)], edge: "end", most: 500 },
+          // A function has a changed line, or it is the whole file.
+          { op: "span", fileId, first: 1 + random(21), last: 21 + random(40) }, { op: "span", fileId, first: 1, last: 9999 }, { op: "refresh" }, { op: "read" }][random(10) === 0 ? 6 + random(2) : random(6)];
         const usable = enabled(viewer.currentData, action);
         const before = [viewer.currentData.running, viewer.currentData.kept];
         const possible = offered(action);
@@ -888,10 +1091,10 @@ test("generated clicks, places, waits and refreshes never send a wrong request o
       inspect();
     }
     // In the end every kept action and wanted file gets its request.
-    for (let rest = 0; rest < 40 && viewer.posted.length > answered; rest++) { lately = []; answer(); inspect(); }
+    for (let rest = 0; rest < 80 && viewer.posted.length > answered; rest++) { lately = []; answer(); inspect(); }
     assert.deepEqual([viewer.currentData.running, viewer.currentData.kept], [undefined, undefined]);
     assert.ok(wanted.every(fileId => Number(fileId.slice(1)) > size || viewer.currentData.details.has(fileId)), "every wanted file is loaded");
   }
   t.diagnostic(JSON.stringify(totals));
-  for (const [name, value] of Object.entries(totals)) assert.ok(value > 100, `${name}: ${value}`);
+  for (const [name, value] of Object.entries(totals)) assert.ok(value > 50, `${name}: ${value}`);
 });

@@ -304,33 +304,45 @@ const changeAt = number => ({ oldStart: number, oldCount: 1, newStart: number, n
 const gapped = (extra = {}) => joinPage(undefined, { kind: "text", total: 4, after: 0, outline: null, rest: 619, hunks: [changeAt(41), changeAt(81)], ...extra });
 const calls = [];
 const showContext = (detail, context, root, extra = {}) => render(h(TextDiff, { detail, context, loading: false, more() {}, split: false, choose() {}, allowed: true, show: (...call) => calls.push(call), ...extra }), root);
-const buttonsOf = root => root.all("gap-button").map(button => [button.textContent, attribute(button, "aria-label")]);
+// The kind of each icon, and its name, which is also its title. An icon has no text.
+const buttonsOf = root => root.all("gap-button").map(button => {
+  assert.deepEqual([button.textContent, attribute(button, "title"), button.childNodes.map(node => [node.localName, attribute(node, "aria-hidden")])], ["", attribute(button, "aria-label"), [["svg", "true"]]]);
+  return [button.childNodes[0].childNodes.map(node => attribute(node, "d")).join(), attribute(button, "aria-label")];
+});
 // The numbers of the shown lines, and the text of the rows between them.
 const order = root => root.all("diff-rows")[0].childNodes.filter(node => node.localName === "div").flatMap(node => {
   const name = node.class ?? node.getAttribute("class");
-  if (name === "gap-row") return [node.all("gap-count")[0].textContent, ...node.all("gap-name").map(value => value.all("function-name")[0].textContent)];
-  if (name === "function-row") return [node.all("function-name")[0].textContent];
+  if (name === "gap-row") return [attribute(node, "title"), ...node.all("gap-name").map(value => value.textContent)];
   return /^(diff|split)-row/.test(name) ? [Number(node.all("new-number")[0].textContent || node.all("old-number")[0].textContent)] : [];
 });
 
-test("each gap says how many lines are hidden, and its buttons have full names", () => {
+test("each gap has its icons with full names, and its number as a title", () => {
   for (const split of [false, true]) {
     const root = new Node(1, "main");
     showContext(gapped(), undefined, root, { split });
     assert.deepEqual(order(root), ["40 unchanged lines", ...split ? [41] : [41, 41], "39 unchanged lines", ...split ? [81] : [81, 81], "619 unchanged lines"]);
-    assert.deepEqual(buttonsOf(root), [
-      ["Show all", "Show all 40 unchanged lines, 1 to 40"], ["↑ Show 20 more", "Show 20 more unchanged lines above line 41"],
-      ["↓ Show 20 more", "Show 20 more unchanged lines below line 41"], ["Show all", "Show all 39 unchanged lines, 42 to 80"], ["↑ Show 20 more", "Show 20 more unchanged lines above line 81"],
-      ["↓ Show 100 more", "Show 100 more unchanged lines below line 81"],
+    const found = buttonsOf(root);
+    assert.deepEqual(found.map(([, name]) => name), [
+      "Show 20 more unchanged lines above line 41, 40 hidden",
+      "Show 20 more unchanged lines below line 41, 39 hidden", "Show 20 more unchanged lines above line 81, 39 hidden",
+      "Show 100 more unchanged lines below line 81, 619 hidden",
     ]);
+    const [up, down] = found.map(([icon]) => icon);
+    assert.ok(up && down && up !== down);
+    assert.deepEqual(found.map(([icon]) => icon), [up, down, up, down]);
+    assert.equal(root.all("gap-row").map(row => row.textContent).join(""), "", "no text without a name");
+    // 20 lines or fewer: one icon for all of them.
+    showContext(gapped({ rest: 20, hunks: [changeAt(21), changeAt(43)] }), undefined, root, { split });
+    assert.deepEqual(buttonsOf(root).map(([icon, name]) => [icon !== up && icon !== down, name]), [
+      [true, "Show all 20 unchanged lines, 1 to 20"], [false, "Show 20 more unchanged lines below line 21, 21 hidden"], [false, "Show 20 more unchanged lines above line 43, 21 hidden"], [true, "Show all 20 unchanged lines, 44 to 63"]]);
     showContext(gapped({ total: 9 }), undefined, root, { split });
     assert.equal(root.all("gap-row").length, 2, "nothing after the last loaded hunk");
     showContext(gapped(), undefined, root, { split, allowed: false });
-    assert.equal(root.all("gap-row").length, 3);
-    assert.equal(root.all("gap-button").length, 0);
+    assert.deepEqual(root.all("gap-row").map(row => row.textContent), ["40 unchanged lines", "39 unchanged lines", "619 unchanged lines"], "text without the scope");
+    assert.equal(root.all("gap-buttons").length + root.all("gap-button").length, 0);
     showContext(gapped({ rest: 1 }), undefined, root, { split });
-    assert.equal(root.all("gap-count")[2].textContent, "1 unchanged line");
-    assert.deepEqual(buttonsOf(root).at(-1), ["Show it", "Show unchanged line 82"]);
+    assert.equal(order(root).at(-1), "1 unchanged line");
+    assert.equal(buttonsOf(root).at(-1)[1], "Show unchanged line 82");
   }
 });
 
@@ -346,7 +358,7 @@ test("a wait disables every button, and a failure removes those of its gap", () 
   showContext(gapped(), failLines(undefined, 42, "limit"), root);
   assert.equal(root.all("gap-row")[1].all("gap-button").length, 0);
   assert.match(root.all("gap-note")[0].textContent, /cannot be shown/);
-  assert.equal(root.all("gap-button").length, 3);
+  assert.equal(root.all("gap-button").length, 2);
 });
 
 test("shown lines stand in their place, and a closed gap has no row", () => {
@@ -375,47 +387,50 @@ test("hostile text of shown lines is text", () => {
   assert.deepEqual(elementsIn(root).slice(0, 2), ["hidden-char", "hidden-char"]);
 });
 
-test("a function name moves up to the first shown line of the function, once", () => {
+test("a row names its function without a label, until the function begins below it", () => {
   const span = { start: 30, end: 60 };
-  const outline = { functions: [{ change: "changed", name: "work", container: "", old: span, new: span, deletions: 1, additions: 1 }], other: { deletions: 1, additions: 1 } };
-  const detail = gapped({ outline });
+  const outline = { functions: [{ change: "changed", name: "work", container: "impl A", old: span, new: span, deletions: 1, additions: 1 }], other: { deletions: 1, additions: 1 } };
+  const rows = [line(38), line(39), line(40), line(41, { kind: "deletion", new: null }), line(41, { kind: "addition", old: null })];
+  const detail = gapped({ outline, total: 7, hunks: [{ oldStart: 38, oldCount: 4, newStart: 38, newCount: 4, continues: false, rows }, changeAt(81)] });
+  const inside = "work() impl A";
   for (const split of [false, true]) {
     const root = new Node(1, "main");
-    showContext(detail, undefined, root, { split });
-    assert.equal(order(root)[1], "work()");
-    showContext(detail, addLines(undefined, 1, "end", lines(36, 5)), root, { split });
-    // The row of the gap has the label now, and no row of its own is needed.
-    assert.deepEqual(order(root).slice(0, 3), ["35 unchanged lines", "work()", 36]);
-    assert.equal(root.all("function-row").length, 0);
-    showContext(detail, addLines(undefined, 1, "end", lines(21, 20)), root, { split });
-    const shown = order(root);
-    assert.equal(shown[shown.indexOf("work()") + 1], 30);
-    assert.equal(shown.filter(value => value === "work()").length, 1);
-    assert.deepEqual(root.all("function-counts").map(node => node.textContent), ["1 line added, 1 removed", "1 line added, 1 removed"]);
+    const spans = [];
+    const shown = (context, extra) => { showContext(detail, context, root, { split, span: (...call) => spans.push(call), ...extra }); return order(root).slice(0, 3); };
+    assert.deepEqual(shown(), ["37 unchanged lines", inside, 38]);
+    assert.equal(attribute(root.all("gap-name")[0], "title"), inside, "a name that is cut can be read");
+    const [button] = root.all("whole-function");
+    assert.deepEqual([button.localName, button.textContent, attribute(button, "aria-label")], ["button", "Show whole function", `Show whole function ${inside}`]);
+    assert.deepEqual(shown(addLines(undefined, 1, "end", lines(31, 7))), ["30 unchanged lines", inside, 31]);
+    assert.deepEqual(shown(addLines(undefined, 1, "end", lines(30, 8))), ["29 unchanged lines", inside, 30]);
+    assert.deepEqual(shown(addLines(undefined, 1, "end", lines(18, 20))), ["17 unchanged lines", 18, 19]);
+    // Its last lines are in the next gap, whose row names nothing.
+    assert.equal(root.all("whole-function").length, 0);
+    assert.equal(root.all("diff-rows")[0].textContent.match(/Added|Removed|Modified/), null);
+    shown(undefined, { wait: 3 });
+    assert.equal(String(attribute(root.all("whole-function")[0], "aria-disabled")), "true");
   }
 });
 
-// US-048: the row of hidden lines has the buttons, the number and the name.
+// US-048: the row of hidden lines has the buttons, the name and the note.
 test("a row of hidden lines has its parts in order, and only other rows are rendered again", () => {
-  const span = { start: 41, end: 90 };
   const outline = { functions: [{ change: "changed", name: "work", container: "impl A", old: { start: 30, end: 90 }, new: { start: 30, end: 90 }, deletions: 2, additions: 2 }], other: { deletions: 0, additions: 0 } };
   const rows = [line(41), line(42, { kind: "deletion", new: null }), line(42, { kind: "addition", old: null }), line(43)];
   const detail = gapped({ outline, total: 6, hunks: [{ oldStart: 41, oldCount: 3, newStart: 41, newCount: 3, continues: false, rows }, changeAt(81)] });
   const root = new Node(1, "main");
   showContext(detail, undefined, root, { wait: 4 });
-  const parts = node => node.all("gap-content")[0].childNodes.map(child => child.class ?? child.getAttribute("class"));
-  assert.deepEqual(parts(root.all("gap-row")[0]), ["gap-button", "gap-button", "gap-count", "gap-name", "gap-note"]);
-  assert.equal(root.all("gap-name")[0].textContent, "Modified work() impl A");
+  const wanted = ["gap-buttons", "gap-button", "gap-name", "whole-function", "gap-note"];
+  const parts = node => nodesOf(node).filter(node => node.nodeType === 1).map(child => child.class ?? child.getAttribute("class")).filter(name => wanted.includes(name));
+  assert.deepEqual(parts(root.all("gap-row")[0]), wanted);
   assert.equal(attribute(root.all("gap-row")[0], "data-function"), "0");
   created = [];
-  showContext(detail, addLines(undefined, 1, "start", lines(1, 10)), root);
-  assert.equal(created.length, 10, "only the new lines");
-  assert.equal(root.all("function-row").length, 0);
+  showContext(detail, addLines(undefined, 1, "end", lines(21, 20)), root);
+  assert.equal(created.length, 20, "only the new lines");
 });
 
 // US-050: a file as one card.
 const file = (id, name) => ({ id, change: "modified", oldPath: Buffer.from(name).toString("hex"), newPath: Buffer.from(name).toString("hex"), oldMode: "100644", newMode: "100644", closed: null });
-const card = (id, name, detail, extra = {}) => h(FileDetail, { file: file(id, name), shown: detail && { fileId: id, generation: 1, detail }, collapsed: false, fold() {}, loading: false, load() {}, more() {}, show() {}, allowed: true, split: false, ...extra });
+const card = (id, name, detail, extra = {}) => h(FileDetail, { file: file(id, name), shown: detail && { fileId: id, generation: 1, detail }, collapsed: false, fold() {}, loading: false, load() {}, more() {}, show() {}, span() {}, allowed: true, split: false, ...extra });
 const attributes = (root, name) => nodesOf(root).filter(node => node.nodeType === 1).map(node => node.getAttribute(name) ?? (name === "id" ? node.id : undefined)).filter(Boolean);
 const paged = () => joinPage(undefined, page(0, 5, [row("context", "s")]));
 
@@ -433,6 +448,28 @@ test("two cards in one document have no ID twice, and each names its own parts",
     assert.deepEqual(attributes(cards[at], "id"), [attribute(more, "aria-describedby")]);
     assert.equal(cards[at].all("rows-shown").length, 1);
   }
+});
+
+// US-053: all hidden lines of a file.
+test("the header offers the hidden lines of a file while there are some that can be shown", () => {
+  const root = new Node(1, "main");
+  const offered = (detail, context, extra) => {
+    render(card("f1", "src/a.ts", detail, { shown: { fileId: "f1", generation: 1, detail, context }, ...extra }), root);
+    return root.all("expand").map(button => [button.localName, attribute(button, "aria-label"), attribute(button, "title"), String(attribute(button, "aria-disabled")), button.childNodes[0].localName]);
+  };
+  const name = "Show all unchanged lines of src/a.ts";
+  const button = disabled => [["button", name, name, String(disabled), "svg"]];
+  assert.deepEqual(offered(gapped()), button(false));
+  assert.deepEqual(root.all("detail-bar")[0].childNodes.map(node => node.localName), ["button", "span", "h2", "button"], "after the path");
+  assert.deepEqual([offered(gapped(), undefined, { loading: true }), offered(gapped(), undefined, { wait: 3 })], [button(true), button(true)]);
+  assert.deepEqual(offered(gapped(), undefined, { allowed: false }), []);
+  assert.deepEqual(offered(gapped(), undefined, { collapsed: true }), [], "nothing would be seen of it");
+  let context = failLines(failLines(undefined, 1, "limit"), 42, "limit");
+  assert.deepEqual(offered(gapped(), context), button(false));
+  assert.deepEqual(offered(gapped({ rest: 0 }), context), [], "gaps that failed do not count");
+  context = addLines(addLines(undefined, 1, "end", lines(1, 40)), 42, "end", lines(42, 39));
+  assert.deepEqual(offered(gapped({ rest: 0 }), context), [], "nothing is hidden");
+  for (const detail of [{ kind: "metadata" }, { kind: "unavailable", reason: "limit" }, joinPage(undefined, { ...page(0, 0, []), hunks: [] })]) assert.deepEqual(offered(detail), []);
 });
 
 test("a collapsed card keeps what it has, hidden below its header", () => {
@@ -485,7 +522,7 @@ test("the place of a file whose detail is short is lower", () => {
 test("a change in one file renders only its own card", () => {
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   const files = Array.from({ length: 2000 }, (_, index) => file(`f${index + 1}`, `${index + 1}.ts`));
-  const actions = { look() {}, touch() {}, fold() {}, load() {}, more() {}, show() {} };
+  const actions = { look() {}, touch() {}, fold() {}, load() {}, more() {}, show() {}, span() {} };
   const loaded = (...ids) => new Map(ids.map(id => [id, { fileId: id, generation: 1, detail: paged() }]));
   let rendered = [];
   const count = options.vnode;

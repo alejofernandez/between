@@ -1,10 +1,14 @@
 // The dedicated viewer channel is independent of Preact and UI state.
 import { exact, validReply, createListAssembly, createDetailAssembly, joinPage, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply, type ShownDetail, type RefreshOutcome, type RefreshReply, type ContextReply, type Edge } from "./contract";
-import { addLines, failLines, findGaps } from "./context";
+import { addLines, failLines, findGaps, nextLines, type Lines } from "./context";
 
 /** What a person asks for. It goes before the files that load by themselves. */
 export type Action = { op: "read" } | { op: "refresh" } | { op: "load"; fileId: string } | { op: "more"; fileId: string } |
-  { op: "lines"; fileId: string; gap: number; edge: Edge; most: number };
+  { op: "lines"; fileId: string; gap: number; edge: Edge; most: number } |
+  /** All hidden lines from `first` to `last` on the new side, with as many
+   * requests as they need. */
+  { op: "span"; fileId: string; first: number; last: number };
+type LineAction = Extract<Action, { op: "lines" | "span" }>;
 const fileOf = (action?: Action) => action && "fileId" in action ? action.fileId : undefined;
 
 export type ChannelState = {
@@ -21,8 +25,9 @@ export type ChannelState = {
   progress?: Progress;
 };
 
-/** The action that has ended, and what its reply said. */
-export type Ended = { action: Action; outcome?: RefreshOutcome; context?: ContextReply };
+/** The action that has ended, and what its last reply said. `shown` is the number
+ * of lines that a span has shown. */
+export type Ended = { action: Action; outcome?: RefreshOutcome; context?: ContextReply; shown?: number };
 
 export type ViewerEvents = {
   /** Without `ended`, a file has loaded by itself or an action is under way. */
@@ -52,6 +57,8 @@ export function createViewerChannel(events: ViewerEvents) {
   let wanted: readonly string[] = [];
   let running: Action | undefined;
   let kept: Action | undefined;
+  // The lines that the running span has shown so far.
+  let spanned = 0;
   // While a wait lasts, no unchanged lines are requested: the backend counts
   // early requests. Nothing but its end or the end of the session clears it.
   let wait: number | undefined;
@@ -111,13 +118,17 @@ export function createViewerChannel(events: ViewerEvents) {
     return wait === undefined && session?.scopes.includes("context:read") === true && rangeOf(action) !== undefined;
   }
 
-  // The hidden lines at one edge of a gap.
-  function rangeOf({ fileId, gap: id, edge, most }: Extract<Action, { op: "lines" }>) {
-    const shown = details.get(fileId);
-    const gap = shown?.detail.kind === "text" ? findGaps(shown.detail, shown.context).find(gap => gap?.id === id) : undefined;
+  // The hidden lines to request for this action now.
+  function rangeOf(action: LineAction): Lines | undefined {
+    const shown = details.get(action.fileId);
+    if (shown?.detail.kind !== "text") return undefined;
+    const gaps = findGaps(shown.detail, shown.context);
+    if (action.op === "span") return nextLines(gaps, action.first, action.last);
+    const { gap: id, edge, most } = action;
+    const gap = gaps.find(gap => gap?.id === id);
     if (!gap || gap.hidden === 0 || gap.failed) return undefined;
     const count = Math.min(most, gap.hidden);
-    return { start: edge === "start" ? gap.start : gap.start + gap.hidden - count, count, edge };
+    return { gap: id, start: edge === "start" ? gap.start : gap.start + gap.hidden - count, count, edge };
   }
 
   // A first page starts a new position, here and in the host.
@@ -128,14 +139,19 @@ export function createViewerChannel(events: ViewerEvents) {
 
   function start(action: Action) {
     running = action;
+    spanned = 0;
     if (action.op === "read") request("session:read");
     else if (action.op === "refresh") request("diff:refresh");
     else if (action.op === "load") readFile(action.fileId, true);
-    else {
+    else if (action.op === "more") {
       const { open, pages } = positions.get(action.fileId)!;
-      if (action.op === "more") request("diff:detail", action.fileId, open, pages!.next());
-      else request("context:read", action.fileId, open, 0, rangeOf(action));
-    }
+      request("diff:detail", action.fileId, open, pages!.next());
+    } else readLines(action);
+  }
+
+  function readLines(action: LineAction) {
+    const { start, count, edge } = rangeOf(action)!;
+    request("context:read", action.fileId, positions.get(action.fileId)!.open, 0, { start, count, edge });
   }
 
   /** Does what a person asks for, after the present request if there is one. Only
@@ -235,19 +251,30 @@ export function createViewerChannel(events: ViewerEvents) {
         show({ fileId, generation, detail: result });
       }
       proceed(action && { action });
-    } else if (operation.op === "context:read" && action?.op === "lines" && details.has(operation.fileId)) {
+    } else if (operation.op === "context:read" && (action?.op === "lines" || action?.op === "span") && details.has(operation.fileId)) {
       const reply = data.result as ContextReply;
       const { context } = reply;
       const shown = details.get(operation.fileId)!;
-      if (context.kind === "lines") show({ ...shown, context: addLines(shown.context, action.gap, operation.edge, context.rows) });
-      else if (context.kind === "unavailable") show({ ...shown, context: failLines(shown.context, action.gap, context.reason) });
+      // Nothing of the file has changed since the request.
+      const { gap } = rangeOf(action)!;
+      if (context.kind === "lines") {
+        show({ ...shown, context: addLines(shown.context, gap, operation.edge, context.rows) });
+        spanned += context.rows.length;
+      } else if (context.kind === "unavailable") show({ ...shown, context: failLines(shown.context, gap, context.reason) });
       else {
         // The backend started to count before it sent the reply, so this timer
         // ends later. A small margin allows for rounding in timers.
         wait = window.setTimeout(() => { wait = undefined; events.waiting(); }, context.seconds * 1000 + 100);
         events.waiting(context.seconds);
       }
-      proceed({ action, context: reply });
+      if (action.op === "lines") proceed({ action, context: reply });
+      // A new list would drop the lines of the span. After a wait nothing is
+      // possible, and the person asks again.
+      else if (kept?.op === "refresh" || kept?.op === "read" || !possible(action)) proceed({ action, context: reply, shown: spanned });
+      else {
+        readLines(action);
+        changed();
+      }
     } else close("Viewer response invalid.");
   }
 

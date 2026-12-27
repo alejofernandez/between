@@ -4,7 +4,7 @@ import type { ChangedFunction, JoinedText, Row } from "./contract";
 import type { Pair, PageMarks } from "./marks";
 
 // The positions of the rows of one part of a block, in the order they are shown.
-export type Part = { rows: number[]; mixed: boolean };
+export type Part = { rows: number[] };
 
 // A run of lines of one kind becomes a part of its own from this length.
 const ownPart = 3;
@@ -30,13 +30,13 @@ function holdsFunction(first: Row, last: Row, functions: readonly ChangedFunctio
 // lines between such pairs must be of one kind, or nothing is divided: rewritten
 // code has both, and the pairs around it are often chance. A run of one kind is a
 // part of its own from 3 lines, or if it holds a whole added or removed
-// function, so that the label of that function is directly above it. Inside a
-// part the removed lines come first, so the lines of each kind never change their order.
+// function, so that the function stays together. Inside a part the removed lines
+// come first, so the lines of each kind never change their order.
 export function blockParts(block: readonly Row[], pairs: readonly Pair[] | undefined, functions: readonly ChangedFunction[] | undefined): Part[] {
   const old: number[] = [];
   const next: number[] = [];
   block.forEach((row, index) => (row.kind === "deletion" ? old : next).push(index));
-  const whole = () => [{ rows: block.map((_, index) => index), mixed: old.length > 0 && next.length > 0 }];
+  const whole = () => [{ rows: block.map((_, index) => index) }];
   const anchors = (pairs ?? []).filter(([deleted, added]) => word.test(block[old[deleted]].text) && word.test(block[next[added]].text));
   if (anchors.length === 0) return whole();
   // Where the parts begin and end, as positions among the old and new lines.
@@ -59,7 +59,7 @@ export function blockParts(block: readonly Row[], pairs: readonly Pair[] | undef
     const [fromOld, fromNew] = bounds[at];
     const removed = old.slice(fromOld, deleted);
     const inserted = next.slice(fromNew, added);
-    return removed.length + inserted.length === 0 ? [] : [{ rows: [...removed, ...inserted], mixed: removed.length > 0 && inserted.length > 0 }];
+    return removed.length + inserted.length === 0 ? [] : [{ rows: [...removed, ...inserted] }];
   });
 }
 

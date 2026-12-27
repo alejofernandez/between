@@ -60,13 +60,6 @@ test("a block with a mixed gap, without an anchor or with one kind stays as rece
   assert.deepEqual(blockParts([add("word"), del("word")], [[0, 0]]).map(part => part.rows), [[0, 1]]);
 });
 
-test("a part says whether it has both kinds", () => {
-  const block = [del("word"), add("a"), add("b"), add("c"), add("word")];
-  assert.deepEqual(blockParts(block, [[0, 3]]).map(part => part.mixed), [false, true]);
-  assert.deepEqual(blockParts(block, undefined).map(part => part.mixed), [true]);
-  assert.deepEqual(blockParts(block.slice(1), []).map(part => part.mixed), [false]);
-});
-
 // US-049. A function of the outline by its lines on one side.
 const added = (from, to) => ({ change: "added", old: null, new: { start: from, end: to } });
 const removed = (from, to) => ({ change: "removed", old: { start: from, end: to }, new: null });
@@ -185,7 +178,6 @@ test("generated blocks keep every row and the order of each kind", () => {
       assert.deepEqual(kept, [...kept].sort((a, b) => a - b), `${name}: order of ${kind}`);
     }
     assert.deepEqual(parts.map(part => part.rows), expectedParts(block, pairs, functions), `${name} ${JSON.stringify(functions)}`);
-    for (const part of parts) assert.equal(part.mixed, new Set(part.rows.map(i => block[i].kind)).size === 2, name);
     if (parts.length > 1) longer++;
     if (functions && parts.length > blockParts(block, pairs).length) shorter++;
   }

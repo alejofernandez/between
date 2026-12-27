@@ -1,10 +1,11 @@
 // One file as a card: its header, facts, functions and code (US-050).
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { findGaps, nextLines } from "./context";
 import { displayBytes, limits, type FileChange, type Content, type ShownDetail } from "./contract";
 import { facts, metadataNote } from "./facts";
 import { changeLabels } from "./file-list";
 import { PathText } from "./path-text";
-import { count, TextDiff, type Showing } from "./text-diff";
+import { Arrows, count, TextDiff, type Showing } from "./text-diff";
 
 type Detail = ShownDetail["detail"];
 
@@ -75,6 +76,7 @@ export type CardActions = {
   load: (fileId: string) => void;
   more: (fileId: string) => void;
   show: (fileId: string, ...lines: Parameters<Showing["show"]>) => void;
+  span: (fileId: string, ...lines: Parameters<Showing["span"]>) => void;
 };
 
 /** `loading` is while the buttons of this card must wait for a reply. */
@@ -87,24 +89,27 @@ function isShort({ change, closed, oldMode, newMode }: FileChange) {
 }
 
 // It is one of the cards of the panel that scrolls, and looks only inside itself.
-export function FileDetail({ file, shown, collapsed, fold, loading, load, more, show, split, ...showing }: Props) {
+export function FileDetail({ file, shown, collapsed, fold, loading, load, more, show, span, split, ...showing }: Props) {
   const detail = shown?.detail;
   const path = filePath(file);
   const content = useRef<HTMLDivElement>(null);
-  // "Load diff" and "Show more" keep the focus until the reply removes them. It
-  // then goes to the code in their place.
+  // Whether some hidden lines of the file can be shown.
+  const hidden = useMemo(() => detail?.kind === "text" && nextLines(findGaps(detail, shown!.context), 1, limits.line) !== undefined, [detail, shown?.context]);
+  const waiting = loading || showing.wait !== undefined;
+  // "Load diff", "Show more" and the button for all hidden lines keep the focus
+  // until a reply removes them. It then goes to the code.
   const asked = useRef(false);
-  const ask = (action: (fileId: string) => void) => (event: MouseEvent) => {
+  const ask = (action: (fileId: string) => void, disabled = loading) => (event: MouseEvent) => {
     // Some browsers do not focus a button that is clicked.
     (event.currentTarget as HTMLElement).focus({ preventScroll: true });
-    if (loading) return;
+    if (disabled) return;
     asked.current = true;
     action(file.id);
   };
   useLayoutEffect(() => {
     if (asked.current && document.activeElement === document.body) content.current?.focus({ preventScroll: true });
-    asked.current = false;
-  }, [detail]);
+    if (!loading) asked.current = false;
+  }, [shown, loading]);
   return <article class={collapsed ? "card collapsed" : "card"} aria-label={path} data-file-id={file.id}>
     <div class="detail-bar">
       <button type="button" class="fold" aria-label={`${collapsed ? "Expand" : "Collapse"} ${path}`} aria-expanded={!collapsed} onClick={event => {
@@ -114,12 +119,15 @@ export function FileDetail({ file, shown, collapsed, fold, loading, load, more, 
       }} />
       <span class={`change-label ${file.change}`}>{changeLabels[file.change]}</span>
       <PathHeading path={path} />
+      {/* In a collapsed card nothing would be seen of the lines. */}
+      {showing.allowed && hidden && !collapsed && <button type="button" class="expand" aria-label={`Show all unchanged lines of ${path}`} title={`Show all unchanged lines of ${path}`} aria-disabled={waiting}
+        onClick={ask(fileId => span(fileId, 1, limits.line), waiting)}><Arrows kind="all" /></button>}
     </div>
     {/* Hidden and not removed, so that nothing that was loaded or shown is lost. */}
     <div class="card-body" hidden={collapsed}>
     <Facts file={file} />
     <div class="detail-content" ref={content} tabIndex={-1}>
-      {!detail ? <p class={isShort(file) ? "loading short" : "loading"}>Loading…</p> : detail.kind === "text" ? <TextDiff id={file.id} detail={detail} context={shown?.context} {...showing} show={(...lines) => show(file.id, ...lines)} loading={loading} more={ask(more)} split={split} whole={file.change === "added" || file.change === "deleted"} /> :
+      {!detail ? <p class={isShort(file) ? "loading short" : "loading"}>Loading…</p> : detail.kind === "text" ? <TextDiff id={file.id} detail={detail} context={shown?.context} {...showing} show={(...lines) => show(file.id, ...lines)} span={(...lines) => span(file.id, ...lines)} loading={loading} more={ask(more)} split={split} whole={file.change === "added" || file.change === "deleted"} /> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><Reference kind={detail.kind} value={detail.old} /><dt>New</dt><Reference kind={detail.kind} value={detail.new} /></dl>

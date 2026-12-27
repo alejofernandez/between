@@ -3,6 +3,7 @@ import "./webrtc";
 import { render } from "preact";
 import { displayText, limits, type Comparison, type Session, type ContextReply, type RefreshFailure, type Edge } from "./contract";
 import { Cards } from "./cards";
+import { missingLines } from "./context";
 import { createViewerChannel, type Action, type ChannelState, type Ended } from "./channel";
 import type { CardActions } from "./file-card";
 import { FileList, ListButton, type ListState } from "./file-list";
@@ -33,7 +34,19 @@ function contextMessage({ context }: ContextReply) {
   const [first, last] = [context.rows[0], context.rows[context.rows.length - 1]].map(row => count(row.new!));
   return `Showing ${unchangedLines(context.rows.length)}, ${first === last ? first : `${first} to ${last}`}`;
 }
-function readyMessage({ listed }: Comparison, { outcome, context }: Omit<Ended, "action">) {
+// What a span has shown, and why something of it is still hidden.
+function spanMessage({ context }: ContextReply, shown: number, { failed, later }: ReturnType<typeof missingLines>) {
+  return [
+    ...shown > 0 ? [`Showing ${unchangedLines(shown)}`] : [],
+    ...failed ? [`${shown > 0 ? "Some" : "The"} unchanged lines cannot be shown`] : [],
+    ...context.kind === "wait" ? [shown > 0 ? `Wait ${count(context.seconds)} ${context.seconds === 1 ? "second" : "seconds"} to show more` : waitMessage(context.seconds)] : [],
+    ...context.kind !== "wait" && later ? ["More of the file is not loaded yet"] : [],
+  ].join(". ");
+}
+function readyMessage({ comparison, details }: ChannelState, { action, outcome, context, shown }: Ended) {
+  const { listed } = comparison!;
+  const file = action.op === "span" ? details.get(action.fileId) : undefined;
+  if (action.op === "span" && context && file?.detail.kind === "text") return spanMessage(context, shown ?? 0, missingLines(file.detail, file.context, action.first, action.last));
   if (context) return contextMessage(context);
   if (outcome && outcome !== "refreshed") return refreshFailures[outcome];
   if (outcome) return listed ? "Comparison refreshed" : "Comparison refreshed. Changed files not listed";
@@ -45,6 +58,7 @@ const loadingMessages: Record<Action["op"], string> = {
   load: "Reading file detail…",
   more: "Reading more rows…",
   lines: "Reading unchanged lines…",
+  span: "Reading unchanged lines…",
 };
 function loadingMessage({ op }: Action, { progress }: ChannelState) {
   return op === "read" && progress && progress.total > 0 ? `Reading changed files… ${count(progress.received)} of ${count(progress.total)}` : loadingMessages[op];
@@ -216,19 +230,22 @@ function setFilter(filter: string) { fileFilter = filter; update(); }
 function toggleList() { relayout(() => { listHidden = !listHidden; update(); }, false); }
 // The seconds of the last wait, while it lasts. It holds for every file.
 let wait: number | undefined;
+// What the status said when it began.
+let waitText: string | undefined;
 const channel = createViewerChannel({
   changed(state, ended) {
     // The action that was asked for last. A file that loads by itself changes
     // neither the status nor its message.
     const action = state.kept ?? state.running;
     const said: Pick<View, "status" | "message" | "problem"> = action ? { status: "loading", message: loadingMessage(action, state) } :
-      ended && state.comparison ? { status: "ready", message: readyMessage(state.comparison, ended), problem: ended.outcome !== undefined && ended.outcome !== "refreshed" } : view;
+      ended && state.comparison ? { status: "ready", message: readyMessage(state, ended), problem: ended.outcome !== undefined && ended.outcome !== "refreshed" } : view;
+    if (ended?.context?.context.kind === "wait") waitText = said.message;
     const next = { ...state, status: said.status, message: said.message, problem: said.problem };
     if (state.comparison !== view.comparison) showComparison(next);
     else change(() => { view = next; update(); }, ended && fileOfLoad(ended.action));
   },
   waiting(seconds) {
-    const ended = seconds === undefined && wait !== undefined && view.status === "ready" && view.message === waitMessage(wait);
+    const ended = seconds === undefined && view.status === "ready" && view.message === waitText;
     wait = seconds;
     change(() => { if (ended) view = { ...view, message: "More unchanged lines can be shown again" }; update(); });
   },
@@ -260,6 +277,7 @@ const actions = {
   load: (fileId: string) => act({ op: "load", fileId }),
   more: (fileId: string) => act({ op: "more", fileId }),
   show: (fileId: string, gap: number, edge: Edge, most: number) => act({ op: "lines", fileId, gap, edge, most }),
+  span: (fileId: string, first: number, last: number) => act({ op: "span", fileId, first, last }),
 };
 const refresh = () => channel.act({ op: "refresh" });
 const read = () => channel.act({ op: "read" });

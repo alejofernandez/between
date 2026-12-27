@@ -61,8 +61,8 @@ test("generated blocks of every shape follow the layout rules", () => {
   assert.ok(checked > 1000);
 });
 
-// US-049: a part can now be one line. A line with rows of two parts would give
-// the labels of a part to the wrong line.
+// US-049: a part can now be one line. A line with rows of two parts would show
+// them in another order than the unified view.
 test("no line of generated blocks has rows of two parts", () => {
   let seed = 7;
   const random = limit => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % limit; };

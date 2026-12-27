@@ -94,15 +94,16 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
    view. */
 .detail-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; height: var(--bar-height); padding: 0 12px 0 6px; background: #f6f8fa; border-bottom: 1px solid #d0d7de; white-space: nowrap; }
 .collapsed .detail-bar { border-bottom: 0; }
-.fold { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #57606a; }
-.fold:hover { background: #eaeef2; }
+.fold, .expand { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #57606a; }
+.fold:hover, .expand:not([aria-disabled=true]):hover { background: #eaeef2; }
+.expand { display: flex; align-items: center; justify-content: center; }
 .fold::before { content: "▾"; content: "▾" / ""; }
 .fold[aria-expanded=false]::before { content: "▸"; content: "▸" / ""; }
 .detail-bar > * { flex: none; }
 /* What is focused or jumped to below the bar stays clear of it. A padding on the
    scroller would also move the file when a button of the bar is focused. */
 .detail-content, .detail-content :is(button, [tabindex]) { scroll-margin-top: var(--bar-height); }
-.detail-bar h2 { display: flex; flex: 1 1 0; min-width: 0; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.detail-bar h2 { display: flex; flex: 0 1 auto; min-width: 0; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 /* Only the folder gives way. The name is shortened when it alone does not fit. */
 .path-folder, .path-name { overflow: hidden; text-overflow: ellipsis; line-height: 28px; }
 .path-folder { flex: 0 1 auto; min-width: 0; }
@@ -158,7 +159,7 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .split-row > .line-number.empty { border-right-color: transparent; }
 .line-mark.addition { color: #116329; }
 .line-mark.deletion { color: #a40e26; }
-/* The functions that changed, above the diff and inside it. */
+/* The functions that changed, above the diff. */
 .function-list { list-style: none; margin: 0; padding: 4px; border-bottom: 1px solid #d0d7de; }
 .function-entry { display: grid; grid-template-columns: 74px minmax(0, 2fr) minmax(0, 3fr) 120px; gap: 4px 12px; align-items: baseline; width: 100%; padding: 4px 10px; border: 0; border-radius: 4px; background: transparent; text-align: left; font-size: 12px; }
 button.function-entry:hover { background: #f1f3f5; }
@@ -173,22 +174,22 @@ div.function-entry:focus { outline: 2px solid #0969da; outline-offset: -2px; }
 .function-label.added { color: #116329; background: #dafbe1; }
 .function-label.removed { color: #a40e26; background: #ffebe9; }
 .function-label.changed { color: #805100; background: #fff1d4; }
-.function-row { padding: 6px 12px; border-block: 1px solid #d0d7de; background: #f6f8fa; font-size: 12px; -webkit-user-select: none; user-select: none; }
-.function-row .function-label { margin-right: 6px; }
-.function-row + .function-row, .function-row:first-child, .column-names + .function-row { border-top: 0; }
-.function-row:focus { outline: 2px solid #0969da; outline-offset: -2px; }
 /* Lines that are not shown. The row stays in view when long lines scroll. */
-.gap-row { position: sticky; left: 0; border-block: 1px solid #b6d4f0; background: #ddf4ff; color: #0550ae; font-size: 12px; -webkit-user-select: none; user-select: none; }
-.gap-row:first-child, .column-names + .gap-row { border-top: 0; }
-.gap-row:last-child { border-bottom: 0; }
-.gap-content { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 34px; padding: 4px 12px; }
-.gap-count { margin-right: 4px; }
-/* The function of the line below. A long name wraps inside the row. */
-.gap-name { min-width: 0; color: #24292f; }
-.gap-name .function-label { margin-right: 6px; }
-.gap-name.again { color: #57606a; }
-.gap-button { border: 1px solid #54aeff66; border-radius: 6px; padding: 2px 10px; background: #fff; white-space: nowrap; }
-.gap-button:not([aria-disabled=true]):hover { background: #eaf5ff; }
+.gap-row { position: sticky; left: 0; background: #ddf4ff; color: #57606a; font-size: 12px; line-height: 20px; -webkit-user-select: none; user-select: none; }
+.gap-content { display: flex; min-height: 28px; }
+/* As wide as the columns of numbers and signs before the first code. */
+.gap-buttons { display: flex; flex: none; width: 110px; background: #b6e3ff80; }
+.split .gap-buttons { width: 66px; }
+.wide-numbers .gap-buttons { width: 82px; }
+.gap-button { display: flex; flex: 1; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: #0550ae; }
+.gap-button:not([aria-disabled=true]):hover { background: #54aeff66; }
+/* One line, and a note has its own if there is no room beside the name. */
+.gap-text { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 14px; min-width: 0; padding: 4px 12px; }
+.gap-function { display: flex; gap: 14px; min-width: 0; max-width: 100%; }
+/* The function of the line below. */
+.gap-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.whole-function { flex: none; padding: 0; border: 0; background: transparent; color: #0969da; white-space: nowrap; }
+.whole-function:not([aria-disabled=true]):hover { text-decoration: underline; }
 .gap-note { color: #24292f; }
 .gap-row:focus, .diff-row:focus, .split-row:focus { outline: 2px solid #0969da; outline-offset: -2px; }
 /* The names of the columns are only for screen readers. */

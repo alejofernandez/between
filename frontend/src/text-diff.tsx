@@ -2,9 +2,9 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText } from "./contract";
-import { choicesOf, findGaps, type Choice, type Gap, type ShownContext } from "./context";
+import { choicesOf, findGaps, nextLines, type Choice, type Gap, type ShownContext } from "./context";
 import { createMarker, type PageMarks, type Range } from "./marks";
-import { countWords, labelKey, nameGaps, placeLabels, type GapName, type Labels } from "./outline";
+import { countWords, covers, loadedFunctions, nameGaps } from "./outline";
 import { lineNumbers, shownRows, visibleTop } from "./panel";
 import { createUnifiedLayout, type Piece } from "./parts";
 import { contextUnit, createSplitLayout, type Cell, type Unit } from "./split";
@@ -50,34 +50,22 @@ const rowKey = (row: Row) => `${row.old ?? "-"}:${row.new ?? "-"}`;
 
 const functionLabels = { added: "Added", removed: "Removed", changed: "Modified" } as const;
 
+const fullName = (value: ChangedFunction) => `${displayText(value.name)}()${value.container && ` ${displayText(value.container)}`}`;
+
 function FunctionName({ value }: { value: ChangedFunction }) {
   return <span class="function-name">{displayText(value.name)}(){value.container && <> <span class="function-container">{displayText(value.container)}</span></>}</span>;
 }
 
-// The label and the name, as a row in the diff shows them.
-function Labelled({ value }: { value: ChangedFunction }) {
-  return <><span class={`function-label ${value.change}`}>{functionLabels[value.change]}</span> <FunctionName value={value} /></>;
-}
-
-// The functions that begin before a row. They are the targets of the list.
-function functionRows(row: Row | undefined, labels: Labels, functions: ChangedFunction[]) {
-  return ((row && labels.get(row)) ?? []).map(index => <div key={`function-${index}`} role="row" class="function-row" data-function={index} tabIndex={-1}>
-    <span role="cell" aria-colspan={columns.length}><Labelled value={functions[index]} /></span>
-  </div>);
-}
-
 // The rows that stand where one page stands. A loaded page never changes, so it
-// is rendered again only when the order, marks or labels of its rows change.
-function Rows({ rows, marks, labels, functions }: { rows: Row[]; marks?: PageMarks } & Named) {
-  return useMemo(() => <>{rows.flatMap((row, index) => [...functionRows(row, labels, functions), <div key={rowKey(row)} role="row" class={`diff-row ${row.kind}`}>
+// is rendered again only when the order or marks of its rows change.
+function Rows({ rows, marks }: { rows: Row[]; marks?: PageMarks }) {
+  return useMemo(() => <>{rows.map((row, index) => <div key={rowKey(row)} role="row" class={`diff-row ${row.kind}`}>
     <span role="cell" class="line-number old-number">{row.old ?? ""}</span>
     <span role="cell" class="line-number new-number">{row.new ?? ""}</span>
     <span role="cell" class="line-mark" aria-label={row.kind}>{rowMarks[row.kind]}</span>
     <code role="cell" class="line-text"><LineText row={row} marks={marks?.[index]} /></code>
-  </div>])}</>, [rows, marks, labelKey(rows, labels), functions]);
+  </div>)}</>, [rows, marks]);
 }
-
-type Named = { labels: Labels; functions: ChangedFunction[] };
 
 const sides = ["old", "new"] as const;
 type Side = typeof sides[number];
@@ -98,13 +86,12 @@ function SideCells({ side, cell }: { side: Side; cell?: Cell }) {
 
 // Rows of the side by side view that change together. A unit that stays the same
 // is not rendered again.
-function SplitUnit({ unit, labels, functions }: { unit: Unit } & Named) {
-  const key = labelKey(labels.size > 0 ? unit.lines.map(line => line.at) : [], labels);
+function SplitUnit({ unit }: { unit: Unit }) {
   return useMemo(() => <>
-    {unit.lines.flatMap(line => [...functionRows(line.at, labels, functions), line.full ?
+    {unit.lines.map(line => line.full ?
       <div key={rowKey(line.full.row)} role="row" class="split-row full"><SideCells side={line.full.row.kind === "deletion" ? "old" : "new"} cell={line.full} /></div> :
-      <div key={`${line.old ? rowKey(line.old.row) : ""}|${line.new ? rowKey(line.new.row) : ""}`} role="row" class="split-row">{sides.map(side => <SideCells key={side} side={side} cell={line[side]} />)}</div>])}
-  </>, [unit, key, functions]);
+      <div key={`${line.old ? rowKey(line.old.row) : ""}|${line.new ? rowKey(line.new.row) : ""}`} role="row" class="split-row">{sides.map(side => <SideCells key={side} side={side} cell={line[side]} />)}</div>)}
+  </>, [unit]);
 }
 
 const failures: Record<Reason, string> = {
@@ -114,67 +101,99 @@ const failures: Record<Reason, string> = {
 };
 
 // How to show hidden lines. Without the scope there is only their number.
-export type Showing = { allowed: boolean; loading: boolean; wait?: number; show: (gap: number, edge: Edge, count: number) => void };
+// `span` shows all hidden lines between two lines of the new side.
+export type Showing = { allowed: boolean; loading: boolean; wait?: number; show: (gap: number, edge: Edge, count: number) => void; span: (first: number, last: number) => void };
 
 export function unchangedLines(value: number) { return `${count(value)} unchanged ${value === 1 ? "line" : "lines"}`; }
 
 function choiceName({ start, hidden }: Gap, { edge, count: lines, all }: Choice) {
   if (all) return hidden === 1 ? `Show unchanged line ${count(start)}` : `Show all ${unchangedLines(hidden)}, ${count(start)} to ${count(start + hidden - 1)}`;
-  return `Show ${lines} more unchanged lines ${edge === "start" ? `below line ${count(start - 1)}` : `above line ${count(start + hidden)}`}`;
+  return `Show ${lines} more unchanged lines ${edge === "start" ? `below line ${count(start - 1)}` : `above line ${count(start + hidden)}`}, ${count(hidden)} hidden`;
+}
+
+// An arrow away from a dotted line, which stands for the hidden lines.
+const arrows = {
+  start: "M8 5v8M5 10l3 3 3-3M2.5 2h.01M6.2 2h.01M9.8 2h.01M13.5 2h.01",
+  end: "M8 11V3M5 6l3-3 3 3M2.5 14h.01M6.2 14h.01M9.8 14h.01M13.5 14h.01",
+  all: "M8 6.2V1.5M5.8 3.7L8 1.5l2.2 2.2M8 9.8v4.7M5.8 12.3L8 14.5l2.2-2.2M2.5 8h.01M6.2 8h.01M9.8 8h.01M13.5 8h.01",
+} as const;
+
+export function Arrows({ kind }: { kind: keyof typeof arrows }) {
+  return <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d={arrows[kind]} /></svg>;
 }
 
 // Stands for the lines that are hidden between the rows around it. It can name
-// the function of the line below it, and then be the target of the list.
-function GapRow({ gap, name, functions, allowed, loading, wait, show }: { gap: Gap; name?: GapName; functions: ChangedFunction[] } & Showing) {
+// the function of the line below it, and then the list can lead to it. `whole`
+// shows all of that function, if a part of it is hidden.
+function GapRow({ gap, name, value, whole, allowed, loading, wait, show }: { gap: Gap; name?: number; value?: ChangedFunction; whole?: () => void } & Omit<Showing, "span">) {
   const { id, start, hidden, failed } = gap;
   const disabled = loading || wait !== undefined;
-  const value = name && functions[name.index];
-  return <div role="row" class="gap-row" data-gap={id} data-first={start} data-function={name?.label ? name.index : undefined} tabIndex={-1}>
+  const press = (action: () => void) => (event: MouseEvent) => {
+    // Some browsers do not focus a button that is clicked.
+    (event.currentTarget as HTMLElement).focus({ preventScroll: true });
+    if (!disabled) action();
+  };
+  return <div role="row" class="gap-row" title={unchangedLines(hidden)} data-gap={id} data-first={start} data-function={name} tabIndex={-1}>
     <span role="cell" aria-colspan={columns.length} class="gap-content">
-      {allowed && !failed && choicesOf(gap).map(choice => <button key={choice.all ? "all" : choice.edge} type="button" class="gap-button" aria-label={choiceName(gap, choice)} aria-disabled={disabled} onClick={event => {
-        // Some browsers do not focus a button that is clicked.
-        event.currentTarget.focus({ preventScroll: true });
-        if (!disabled) show(id, choice.edge, choice.count);
-      }}>{choice.all ? hidden === 1 ? "Show it" : "Show all" : <><span aria-hidden="true">{choice.edge === "start" ? "↓" : "↑"}</span> Show {choice.count} more</>}</button>)}
-      <span class="gap-count">{unchangedLines(hidden)}</span>
-      {value && <span class={name.label ? "gap-name" : "gap-name again"}>{name.label ? <Labelled value={value} /> : <FunctionName value={value} />}</span>}
-      {failed ? <span class="gap-note">These lines cannot be shown: {failures[failed]}.</span> :
-        allowed && wait !== undefined && <span class="gap-note">Many lines were shown. Wait up to {count(wait)} {wait === 1 ? "second" : "seconds"} to show more.</span>}
+      {allowed && <span class="gap-buttons">{!failed && choicesOf(gap).map(choice => {
+        const label = choiceName(gap, choice);
+        const kind = choice.all ? "all" : choice.edge;
+        return <button key={kind} type="button" class="gap-button" aria-label={label} title={label} aria-disabled={disabled} onClick={press(() => show(id, choice.edge, choice.count))}><Arrows kind={kind} /></button>;
+      })}</span>}
+      <span class="gap-text">
+        {!allowed && <span class="gap-count">{unchangedLines(hidden)}</span>}
+        {value && <span class="gap-function">
+          <span class="gap-name" title={fullName(value)}><FunctionName value={value} /></span>
+          {whole && <button type="button" class="whole-function" aria-label={`Show whole function ${fullName(value)}`} title={`Show whole function ${fullName(value)}`} aria-disabled={disabled} onClick={press(whole)}>Show whole function</button>}
+        </span>}
+        {failed ? <span class="gap-note">These lines cannot be shown: {failures[failed]}.</span> :
+          allowed && wait !== undefined && <span class="gap-note">Many lines were shown. Wait up to {count(wait)} {wait === 1 ? "second" : "seconds"} to show more.</span>}
+      </span>
     </span>
   </div>;
 }
 
 // The rows of the diff with the gaps around its hunks. Every part has a key that
 // stays the same when lines or pages are added, so only new parts are rendered.
-type Gaps = { gaps: (Gap | undefined)[]; names: (GapName | undefined)[]; showing: Showing };
+type Gaps = { gaps: (Gap | undefined)[]; names: (number | undefined)[]; functions: ChangedFunction[]; showing: Omit<Showing, "span"> & { span: (gap: number, first: number, last: number) => void } };
 
-function withGaps({ gaps, names, showing }: Gaps, functions: ChangedFunction[], hunks: ComponentChildren[], lines: (rows: Row[]) => ComponentChildren) {
-  return gaps.map((gap, index) => <>
-    {gap && <>
-      {gap.above.map(lines)}
-      {gap.hidden > 0 && <GapRow key={`gap-${gap.id}`} gap={gap} name={names[index]} functions={functions} {...showing} />}
-      {gap.below.map(lines)}
-    </>}
-    {hunks[index]}
-  </>);
+function withGaps({ gaps, names, functions, showing: { span, ...showing } }: Gaps, hunks: ComponentChildren[], lines: (rows: Row[]) => ComponentChildren) {
+  // What shows the whole function that a row names, on the new side.
+  const whole = (gap: Gap, value?: ChangedFunction) => {
+    if (!showing.allowed || !value?.new) return undefined;
+    const { start, end } = value.new;
+    return nextLines(gaps, start, end) && (() => span(gap.id, start, end));
+  };
+  return gaps.map((gap, index) => {
+    const name = names[index];
+    const value = name === undefined ? undefined : functions[name];
+    return <>
+      {gap && <>
+        {gap.above.map(lines)}
+        {gap.hidden > 0 && <GapRow key={`gap-${gap.id}`} gap={gap} name={name} value={value} whole={whole(gap, value)} {...showing} />}
+        {gap.below.map(lines)}
+      </>}
+      {hunks[index]}
+    </>;
+  });
 }
 
-function UnifiedRows({ gaps, names, pieces, showing, ...named }: { pieces: Piece[][] } & Gaps & Named) {
-  const part = ({ key, rows, marks }: Piece) => <Rows key={rowKey(key)} rows={rows} marks={marks} {...named} />;
+function UnifiedRows({ pieces, ...gaps }: { pieces: Piece[][] } & Gaps) {
+  const part = ({ key, rows, marks }: Piece) => <Rows key={rowKey(key)} rows={rows} marks={marks} />;
   return <div class="diff-table"><div class="diff-rows" role="table" aria-label="Unified diff lines">
-    {withGaps({ gaps, names, showing }, named.functions, pieces.map(pieces => pieces.map(part)), rows => part({ key: rows[0], rows }))}
+    {withGaps(gaps, pieces.map(pieces => pieces.map(part)), rows => part({ key: rows[0], rows }))}
   </div></div>;
 }
 
-function SplitRows({ detail: { hunks, rest }, gaps, names, units, showing, ...named }: { detail: JoinedText; units: Unit[][] } & Gaps & Named) {
+function SplitRows({ detail: { hunks, rest }, units, ...gaps }: { detail: JoinedText; units: Unit[][] } & Gaps) {
   // Numbers from 10,000 need wider columns.
   const last = hunks[hunks.length - 1];
   const wide = Math.max(last.oldStart + last.oldCount, last.newStart + last.newCount) + rest > 10000;
-  const part = (unit: Unit) => <SplitUnit key={rowKey(unit.first)} unit={unit} {...named} />;
+  const part = (unit: Unit) => <SplitUnit key={rowKey(unit.first)} unit={unit} />;
   return <div class={wide ? "diff-table split wide-numbers" : "diff-table split"}>
     <div class="diff-rows" role="table" aria-label="Side by side diff lines" aria-colcount={columns.length}>
       <div role="row" class="column-names">{columns.map(name => <span key={name} role="columnheader">{name}</span>)}</div>
-      {withGaps({ gaps, names, showing }, named.functions, units.map(units => units.map(part)), rows => part(contextUnit(rows)))}
+      {withGaps(gaps, units.map(units => units.map(part)), rows => part(contextUnit(rows)))}
     </div>
   </div>;
 }
@@ -189,19 +208,25 @@ export function ViewSwitch({ split, choose }: { split: boolean; choose: (split: 
   return <div class="view-switch" role="group" aria-label="Diff view">{button(true, "Side by side")}{button(false, "Unified")}</div>;
 }
 
-// Moves to the label of a function of the same card. Only the panel is scrolled,
-// and the code back to its beginning.
-function showFunction(button: Element, index: number) {
+// Moves to a function in the same card: to its first shown line, or to the row of
+// hidden lines directly above that names it. Only the panel is scrolled, and the
+// code back to its beginning.
+function showFunction(button: Element, value: ChangedFunction, index: number) {
   const scroller = button.closest(".file-detail")!;
-  const label = button.closest(".card")!.querySelector<HTMLElement>(`[data-function="${index}"]`);
-  if (!label) return;
-  label.parentElement!.scrollLeft = 0;
-  label.focus({ preventScroll: true });
-  scroller.scrollTop += label.getBoundingClientRect().top - visibleTop(scroller);
+  const line = [...button.closest(".card")!.querySelectorAll<HTMLElement>(shownRows)].find(row => {
+    const [old, next] = lineNumbers(row).map(Number);
+    return covers(value, old, next);
+  });
+  if (!line) return;
+  const above = line.previousElementSibling as HTMLElement | null;
+  const target = above?.matches(`.gap-row[data-function="${index}"]`) ? above : line;
+  target.tabIndex = -1;
+  target.parentElement!.scrollLeft = 0;
+  target.focus({ preventScroll: true });
+  scroller.scrollTop += target.getBoundingClientRect().top - visibleTop(scroller);
 }
 
-function FunctionList({ outline: { functions, other }, labels }: { outline: Outline; labels: Labels }) {
-  const loaded = new Set([...labels.values()].flat());
+function FunctionList({ outline: { functions, other }, loaded }: { outline: Outline; loaded: Set<number> }) {
   // A long list shows its start until all of it is asked for.
   const [all, setAll] = useState(false);
   const list = useRef<HTMLUListElement>(null);
@@ -218,7 +243,7 @@ function FunctionList({ outline: { functions, other }, labels }: { outline: Outl
         <span class="function-counts">{countWords(value, count)}{!loaded.has(index) && ", further down, not loaded yet"}</span>{" "}
         <span class="function-line">{value.new ? `line ${count(value.new.start)}` : `was line ${count(value.old!.start)}`}</span>
       </>;
-      return <li key={index}>{loaded.has(index) ? <button type="button" class="function-entry" onClick={event => showFunction(event.currentTarget, index)}>{content}</button> : <div class="function-entry" tabIndex={all && index === shownFunctions ? -1 : undefined}>{content}</div>}</li>;
+      return <li key={index}>{loaded.has(index) ? <button type="button" class="function-entry" onClick={event => showFunction(event.currentTarget, value, index)}>{content}</button> : <div class="function-entry" tabIndex={all && index === shownFunctions ? -1 : undefined}>{content}</div>}</li>;
     })}
     {long && !all && <li key="all"><button type="button" class="all-functions" onClick={() => setAll(true)}>Show all {count(functions.length)} functions</button></li>}
     {other.deletions + other.additions > 0 && <li key="other"><div class="function-entry">
@@ -236,26 +261,35 @@ const noFunctions: ChangedFunction[] = [];
 
 // After lines were shown, the button that was used can be gone. The focus then
 // goes to another one of its gap, or to the first new line. It stays where a
-// person moved it meanwhile.
-function useGapFocus(gaps: (Gap | undefined)[], show: Showing["show"]) {
+// person moved it meanwhile. A span can need several replies, and each can remove
+// a button, so this lasts until its last one.
+function useGapFocus(gaps: (Gap | undefined)[], loading: boolean, { show, span }: Pick<Showing, "show" | "span">) {
   const content = useRef<HTMLDivElement>(null);
-  const asked = useRef<{ id: number; gaps: typeof gaps; first: number } | undefined>(undefined);
+  const asked = useRef<{ id: number; first: number } | undefined>(undefined);
   useLayoutEffect(() => {
     const before = asked.current;
-    if (!before || before.gaps === gaps) return;
-    asked.current = undefined;
+    if (!before) return;
+    if (!loading) asked.current = undefined;
     if (document.activeElement !== document.body) return;
     const row = content.current!.querySelector<HTMLElement>(`[data-gap="${before.id}"]`);
     const line = row ?? [...content.current!.querySelectorAll<HTMLElement>(shownRows)].find(line => lineNumbers(line)[1] === String(before.first));
     if (line) line.tabIndex = -1;
     (row?.querySelector("button") ?? line)?.focus({ preventScroll: true });
-  }, [gaps]);
-  const ask: Showing["show"] = (id, edge, count) => {
-    const gap = gaps.find(gap => gap?.id === id)!;
-    asked.current = { id, gaps, first: edge === "start" ? gap.start : gap.start + gap.hidden - Math.min(count, gap.hidden) };
-    show(id, edge, count);
+  }, [gaps, loading]);
+  const gapOf = (id: number) => gaps.find(gap => gap?.id === id)!;
+  return {
+    content,
+    show: ((id, edge, count) => {
+      const gap = gapOf(id);
+      asked.current = { id, first: edge === "start" ? gap.start : gap.start + gap.hidden - Math.min(count, gap.hidden) };
+      show(id, edge, count);
+    }) as Showing["show"],
+    // The first new line of this gap, if all of it is shown.
+    span: (id: number, first: number, last: number) => {
+      asked.current = { id, first: gapOf(id).start };
+      span(first, last);
+    },
   };
-  return { content, ask };
 }
 
 // `whole` is for an added or deleted file.
@@ -263,7 +297,7 @@ type Props = { id: string; detail: JoinedText; context?: ShownContext; loading: 
 
 // The shown unchanged lines are only joined here. Everything that belongs to the
 // diff, such as its marks and counts, comes from the diff alone.
-export function TextDiff({ id, detail, context, loading, more, split, whole, allowed, wait, show }: Props) {
+export function TextDiff({ id, detail, context, loading, more, split, whole, allowed, wait, show, span }: Props) {
   const marker = useMemo(createMarker, []);
   const layout = useMemo(createSplitLayout, []);
   const marks = useMemo(() => marker(detail), [detail]);
@@ -271,20 +305,13 @@ export function TextDiff({ id, detail, context, loading, more, split, whole, all
   const pieces = useMemo(() => split ? undefined : unified(detail, marks, marker.pairs), [marks, split]);
   const units = useMemo(() => split ? layout(detail, marks, marker.pairs, whole) : undefined, [marks, split, whole]);
   const gaps = useMemo(() => findGaps(detail, context), [detail, context]);
-  // `placed` has every label, also those that rows of hidden lines then take.
-  const { placed, rows: labels, names } = useMemo(() => {
-    const placed = placeLabels({
-      outline: detail.outline,
-      hunks: gaps.flatMap((gap, index) => [{ pieces: gap ? [...gap.above, ...gap.below] : [] }, ...detail.hunks.slice(index, index + 1)]),
-    }, marker.pairs);
-    return { placed, ...nameGaps(detail, gaps, placed) };
-  }, [detail, gaps]);
-  const { content, ask } = useGapFocus(gaps, show);
+  const { names, loaded } = useMemo(() => ({ names: nameGaps(detail, gaps), loaded: loadedFunctions(detail, gaps) }), [detail, gaps]);
+  const { content, ...asking } = useGapFocus(gaps, loading, { show, span });
   if (detail.hunks.length === 0) return <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div>;
-  const shared = { detail, gaps, names, labels, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, show: ask } };
+  const shared = { gaps, names, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, ...asking } };
   return <>
-    {detail.outline && <FunctionList outline={detail.outline} labels={placed} />}
-    <div ref={content}>{units ? <SplitRows units={units} {...shared} /> : <UnifiedRows pieces={pieces!} {...shared} />}</div>
+    {detail.outline && <FunctionList outline={detail.outline} loaded={loaded} />}
+    <div ref={content}>{units ? <SplitRows detail={detail} units={units} {...shared} /> : <UnifiedRows pieces={pieces!} {...shared} />}</div>
     {detail.received < detail.total && <div class="more-rows">
       <p class="rows-shown" id={`rows-shown-${id}`}>Showing {count(detail.received)} of {count(detail.total)} rows</p>
       <button class="read-button show-more" type="button" aria-describedby={`rows-shown-${id}`} aria-disabled={loading} onClick={more}>Show more</button>

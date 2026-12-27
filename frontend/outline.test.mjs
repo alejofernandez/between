@@ -6,8 +6,8 @@ import { setFlagsFromString } from "node:v8";
 import vm from "node:vm";
 import { build } from "esbuild";
 
-const built = await build({ stdin: { contents: 'export * from "./src/outline.ts"; export * from "./src/contract.ts"; export { findGaps, addLines } from "./src/context.ts"; export { createMarker } from "./src/marks.ts"; export { TextDiff } from "./src/text-diff.tsx"; export { h, render } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
-const { createMarker, placeLabels, nameGaps, findGaps, addLines, labelKey, countWords, validDetail, createDetailAssembly, joinPage, limits, TextDiff, h, render } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const built = await build({ stdin: { contents: 'export * from "./src/outline.ts"; export * from "./src/contract.ts"; export { findGaps, addLines, failLines } from "./src/context.ts"; export { TextDiff } from "./src/text-diff.tsx"; export { h, render } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
+const { nameGaps, loadedFunctions, findGaps, addLines, failLines, countWords, validDetail, createDetailAssembly, joinPage, limits, TextDiff, h, render } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 
 const file = { id: "f1", change: "modified", oldPath: "61", newPath: "61", oldMode: "100644", newMode: "100644", closed: null };
 const span = (start, end) => ({ start, end });
@@ -171,33 +171,25 @@ test("an outline has at most 200 functions and 64 KiB", () => {
 
 const loaded = (...sizes) => pages(script, outline(), ...sizes);
 const join = (list, count = list.length) => list.slice(0, count).reduce((detail, page) => joinPage(detail, page), undefined);
-const labelled = detail => { const marker = createMarker(); marker(detail); return placeLabels(detail, marker.pairs); };
-const placed = detail => [...labelled(detail)].map(([row, indexes]) => `${indexes.join()} before ${row.text.trim()}`);
-
-test("labels stand before the first row, or before a block with both kinds", () => {
-  assert.deepEqual(placed(join(loaded())), ["0,1 before use a", "2 before fn edit {", "3 before fn far {"]);
-  assert.deepEqual(placed(join(pages(script, null))), []);
-  // While only deletions of the block are loaded, the label is at its row.
-  assert.deepEqual(placed(join(loaded(2), 1)), []);
-  assert.deepEqual(placed(join(loaded(5), 1)), ["0 before fn gone {"]);
-  assert.deepEqual(placed(join(loaded(6), 1)), ["0 before use a"]);
-  // A hunk can begin in the middle of a function, and a block of one kind can
-  // have more than one.
-  const functions = [named("changed", "a", [1, 21], [1, 22], 0, 1), named("added", "b", null, [23, 23], 0, 1), named("added", "c", null, [25, 25], 0, 1)];
-  const list = pages([14, " x", "+y", " z", 4, " }", "+fn b", "+", "+fn c"], { functions, other: { deletions: 0, additions: 1 } });
-  assert.ok(good(list));
-  assert.deepEqual(placed(join(list)), ["0 before x", "1 before fn b", "2 before fn c"]);
-  // The outline of the first page stays.
-  assert.equal(join(loaded(3, 3)).outline.functions.length, 4);
-});
-
-test("a label key changes only with the labels of its rows", () => {
-  const detail = join(loaded());
-  const rows = detail.hunks[0].pieces[0];
-  const labels = labelled(detail);
-  assert.equal(labelKey(rows.slice(2, 5), labels), "");
-  assert.notEqual(labelKey(rows, labels), "");
-  assert.equal(labelKey(rows, new Map()), "");
+// US-053: the list has a button for a function that has a line to jump to.
+test("a function is loaded with the first of its lines, on either side", () => {
+  const found = (detail, context) => [...loadedFunctions(detail, findGaps(detail, context))];
+  assert.deepEqual(found(join(loaded())), [0, 1, 2, 3]);
+  assert.deepEqual(found(join(pages(script, null))), []);
+  assert.deepEqual([2, 3, 5, 6, 7, 9, 10, 14, 15].map(size => found(join(loaded(size), 1)).join()), ["", "0", "0", "0", "0,1", "0,1", "0,1,2", "0,1,2", "0,1,2,3"]);
+  // Its first lines are in a gap, and its change is on a later page.
+  const functions = [named("changed", "a", [2, 30], [2, 30], 1, 1)];
+  const list = pages(["-x", "+y", 10, "-x", "+y", 10, " z", "-x", "+y"], { functions, other: { deletions: 2, additions: 2 } }, 4);
+  list[0].outline.functions[0].old = list[0].outline.functions[0].new = span(5, 30);
+  assert.deepEqual(found(join(list, 1)), [0]);
+  list[0].outline.functions[0].old = list[0].outline.functions[0].new = span(13, 30);
+  assert.deepEqual(found(join(list, 1)), []);
+  const start = join(list, 1);
+  start.outline.functions[0].old = start.outline.functions[0].new = span(5, 11);
+  assert.deepEqual(found(start), []);
+  assert.deepEqual(found(start, addLines(undefined, 2, "end", [at(10, 10), at(11, 11)])), [0]);
+  assert.deepEqual(found(start, addLines(undefined, 2, "start", [at(2, 2), at(3, 3)])), []);
+  assert.deepEqual(found(start, addLines(undefined, 2, "start", [2, 3, 4, 5].map(line => at(line, line)))), [0]);
 });
 
 test("counts are words", () => {
@@ -236,10 +228,10 @@ globalThis.document = {
   removeEventListener() {},
 };
 const show = (detail, split, root = new Node(1, "main")) => { render(h(TextDiff, { detail, loading: false, more() {}, split, whole: false, choose() {} }), root); return root; };
-// A row of hidden lines counts here only with a name, which is in the place of a
-// row of labels. A name without a label is the name of a function above.
-const order = root => root.all("function-row", "gap-row", "diff-row", "split-row").flatMap(node => {
-  if (node.classes.includes("function-row")) return [`# ${node.textContent}`];
+// Everything in the diff, so that nothing can stand between the lines. A row of
+// hidden lines counts only with a name.
+const order = root => root.all("diff-rows")[0].childNodes.flatMap(node => {
+  if (node.nodeType !== 1 || node.classes.includes("column-names")) return [];
   if (node.classes.includes("gap-row")) return node.all("gap-name").map(name => `# ${name.textContent}`);
   return [node.all("line-text").map(cell => cell.textContent.trim()).join("|")];
 });
@@ -262,77 +254,72 @@ test("the list has a button for each loaded function", () => {
   assert.equal(show({ ...join(list), outline: all }, true).all("function-entry").length, 4);
 });
 
-test("labels are rows of both views, and the other rows stay the same", () => {
+test("no label stands in the code, which is the same without an outline", () => {
   const plain = join(pages(script, null));
   for (const split of [false, true]) {
     const root = show(join(loaded()), split);
     const lines = order(root);
-    const code = lines.filter(line => !line.startsWith("#"));
-    assert.deepEqual(code, order(show(plain, split)));
-    assert.equal(lines.indexOf("# Removed gone()"), 1);
-    assert.equal(lines.indexOf("# Added fresh()"), 2);
-    assert.equal(lines[lines.indexOf("# Modified edit() impl A") + 1], split ? "fn edit {|fn edit {" : "fn edit {");
-    assert.equal(lines[lines.indexOf("# Modified far()") + 1], split ? "fn far {|fn far {" : "fn far {");
-    assert.equal(show(plain, split).all("function-list", "function-row").length, 0);
+    assert.deepEqual(lines.filter(line => !line.startsWith("#")), order(show(plain, split)));
+    // Only the row of hidden lines has a name.
+    assert.deepEqual(lines.filter(line => line.startsWith("#")), ["# far()"]);
+    assert.equal(lines[lines.indexOf("# far()") + 1], split ? "fn far {|fn far {" : "fn far {");
+    assert.equal(/Added|Removed|Modified/.test(root.all("diff-rows")[0].textContent), false);
+    assert.equal(show(plain, split).all("function-list", "gap-name").length, 0);
   }
-});
-
-test("a function label stands inside a block of added code", () => {
-  const block = ["+fn b", "+x", "+}", "+"];
-  const at = (start, lines) => pages([" a", ...lines, " z"], { functions: [named("added", "b", null, [start, start + 2], 0, 3)], other: { deletions: 0, additions: lines.length - 3 } });
-  const first = at(2, block);
-  const later = at(3, ["+use", ...block]);
-  assert.ok(good(first) && good(later));
-  assert.deepEqual(order(show(join(first), true)), ["a|a", "# Added b()", "|fn b", "|x", "|}", "|", "z|z"]);
-  assert.deepEqual(order(show(join(later), true)), ["a|a", "|use", "# Added b()", "|fn b", "|x", "|}", "|", "z|z"]);
 });
 
 test("names are shown as text, without raw control characters", () => {
   const value = outline();
-  value.functions[2].name = "e\u202ed\u200dit";
-  value.functions[2].container = "impl <img src=x> \u2066 \\ A";
+  for (const index of [2, 3]) {
+    value.functions[index].name = index === 2 ? "e\u202ed\u200dit" : "e\u202ed\u200dit2";
+    value.functions[index].container = "impl <img src=x> \u2066 \\ A";
+  }
   const list = pages(script, value);
   assert.ok(good(list));
   for (const split of [false, true]) {
     const root = show(join(list), split);
-    const shown = "e\\u{202e}d\\u{200d}it() impl <img src=x> \\u{2066} \\\\ A";
-    assert.deepEqual(root.all("function-name").map(node => node.textContent).filter(text => text.startsWith("e")), [shown, shown]);
+    const shown = number => `e\\u{202e}d\\u{200d}it${number}() impl <img src=x> \\u{2066} \\\\ A`;
+    // Both in the list, and the second one also in the row of hidden lines.
+    assert.deepEqual(root.all("function-name").map(node => node.textContent).filter(text => text.startsWith("e")), ["", 2, 2].map(shown));
+    const [name] = root.all("gap-name");
+    assert.equal(name.title ?? name.attributes.find(({ name }) => name === "title").value, shown(2));
+    assert.ok(root.all("whole-function").every(button => !/[\p{Cc}\p{Cf}]/u.test(JSON.stringify(button.attributes))));
     assert.equal(/[\p{Cc}\p{Cf}]/u.test(root.textContent), false);
   }
 });
 
-// US-047: in a divided block, each part has its labels.
+// US-047: the order of a divided block. No label shows where a part begins (US-053).
 const divided = [
   ["an added function above a changed one",
     [" top", "-fn view(a) {", "+fn details() {", "+  a", "+}", "+fn view(a, b) {", " body"],
     [named("added", "details", null, [2, 4], 0, 3), named("changed", "view", [2, 3], [5, 6], 1, 1)],
-    ["top", "# Added details()", "fn details() {", "a", "}", "# Modified view()", "fn view(a) {", "fn view(a, b) {", "body"],
-    ["top|top", "# Added details()", "|fn details() {", "|a", "|}", "# Modified view()", "fn view(a) {|fn view(a, b) {", "body|body"]],
+    ["top", "fn details() {", "a", "}", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "|fn details() {", "|a", "|}", "fn view(a) {|fn view(a, b) {", "body|body"]],
   ["a removed function above a changed one",
     [" top", "-fn gone() {", "-  a", "-}", "-fn view(a) {", "+fn view(a, b) {", " body"],
     [named("removed", "gone", [2, 4], null, 3, 0), named("changed", "view", [5, 6], [2, 3], 1, 1)],
-    ["top", "# Removed gone()", "fn gone() {", "a", "}", "# Modified view()", "fn view(a) {", "fn view(a, b) {", "body"],
-    ["top|top", "# Removed gone()", "fn gone() {|", "a|", "}|", "# Modified view()", "fn view(a) {|fn view(a, b) {", "body|body"]],
+    ["top", "fn gone() {", "a", "}", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "fn gone() {|", "a|", "}|", "fn view(a) {|fn view(a, b) {", "body|body"]],
   ["two added functions around a changed one",
     [" top", "-fn view(a) {", "+fn one() {", "+  x", "+}", "+fn view(a, b) {", "+fn two() {", "+  y", "+}", " body"],
     [named("added", "one", null, [2, 4], 0, 3), named("changed", "view", [2, 3], [5, 5], 1, 1), named("added", "two", null, [6, 8], 0, 3)],
-    ["top", "# Added one()", "fn one() {", "x", "}", "# Modified view()", "fn view(a) {", "fn view(a, b) {", "# Added two()", "fn two() {", "y", "}", "body"],
-    ["top|top", "# Added one()", "|fn one() {", "|x", "|}", "# Modified view()", "fn view(a) {|fn view(a, b) {", "# Added two()", "|fn two() {", "|y", "|}", "body|body"]],
+    ["top", "fn one() {", "x", "}", "fn view(a) {", "fn view(a, b) {", "fn two() {", "y", "}", "body"],
+    ["top|top", "|fn one() {", "|x", "|}", "fn view(a) {|fn view(a, b) {", "|fn two() {", "|y", "|}", "body|body"]],
   ["a rewritten function stays one part",
     [" top", "-fn calc(a) {", "-  let x = a;", "-  x", "+fn calc(b) {", "+  other();", "+  more();", "+  again();", " }"],
     [named("changed", "calc", [2, 5], [2, 6], 3, 4)],
-    ["top", "# Modified calc()", "fn calc(a) {", "let x = a;", "x", "fn calc(b) {", "other();", "more();", "again();", "}"],
-    ["top|top", "# Modified calc()", "fn calc(a) {|fn calc(b) {", "let x = a;|other();", "x|more();", "|again();", "}|}"]],
+    ["top", "fn calc(a) {", "let x = a;", "x", "fn calc(b) {", "other();", "more();", "again();", "}"],
+    ["top|top", "fn calc(a) {|fn calc(b) {", "let x = a;|other();", "x|more();", "|again();", "}|}"]],
   ["comments added above a changed function start it",
     [" top", "-fn view(a) {", "+// about", "+// the", "+// view", "+fn view(a, b) {", " body"],
     [named("changed", "view", [2, 3], [2, 6], 1, 4)],
-    ["top", "# Modified view()", "// about", "// the", "// view", "fn view(a) {", "fn view(a, b) {", "body"],
-    ["top|top", "# Modified view()", "|// about", "|// the", "|// view", "fn view(a) {|fn view(a, b) {", "body|body"]],
+    ["top", "// about", "// the", "// view", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "|// about", "|// the", "|// view", "fn view(a) {|fn view(a, b) {", "body|body"]],
   ["a part with both kinds that begins with added lines",
     [" top", "-fn view(a) {", "+// about", "+fn view(a, b) {", "+fn more() {", "+  x", "+}", " body"],
     [named("changed", "view", [2, 3], [2, 3], 1, 2), named("added", "more", null, [4, 6], 0, 3)],
-    ["top", "# Modified view()", "fn view(a) {", "// about", "fn view(a, b) {", "# Added more()", "fn more() {", "x", "}", "body"],
-    ["top|top", "# Modified view()", "|// about", "fn view(a) {|fn view(a, b) {", "# Added more()", "|fn more() {", "|x", "|}", "body|body"]],
+    ["top", "fn view(a) {", "// about", "fn view(a, b) {", "fn more() {", "x", "}", "body"],
+    ["top|top", "|// about", "fn view(a) {|fn view(a, b) {", "|fn more() {", "|x", "|}", "body|body"]],
 ];
 
 // US-049: one line each, and no line of the changed function stayed.
@@ -340,13 +327,13 @@ const short = [" top", "-const placed = d => place(d);", "+const labelled = d =>
 const shortFunctions = [named("added", "labelled", null, [2, 2], 0, 1), named("changed", "placed", [2, 2], [3, 3], 1, 1)];
 divided.push(
   ["a short added function above a short changed one", short, shortFunctions,
-    ["top", "# Added labelled()", "const labelled = d => place(d, pairs);", "# Modified placed()", "const placed = d => place(d);", "const placed = d => labelled(d);", "body"],
-    ["top|top", "# Added labelled()", "|const labelled = d => place(d, pairs);", "# Modified placed()", "const placed = d => place(d);|const placed = d => labelled(d);", "body|body"]],
+    ["top", "const labelled = d => place(d, pairs);", "const placed = d => place(d);", "const placed = d => labelled(d);", "body"],
+    ["top|top", "|const labelled = d => place(d, pairs);", "const placed = d => place(d);|const placed = d => labelled(d);", "body|body"]],
   ["a short removed function above a short changed one",
     [" top", "-const old = d => place(d, pairs);", "-const placed = d => old(d);", "+const placed = d => place(d);", " body"],
     [named("removed", "old", [2, 2], null, 1, 0), named("changed", "placed", [3, 3], [2, 2], 1, 1)],
-    ["top", "# Removed old()", "const old = d => place(d, pairs);", "# Modified placed()", "const placed = d => old(d);", "const placed = d => place(d);", "body"],
-    ["top|top", "# Removed old()", "const old = d => place(d, pairs);|", "# Modified placed()", "const placed = d => old(d);|const placed = d => place(d);", "body|body"]]);
+    ["top", "const old = d => place(d, pairs);", "const placed = d => old(d);", "const placed = d => place(d);", "body"],
+    ["top|top", "const old = d => place(d, pairs);|", "const placed = d => old(d);|const placed = d => place(d);", "body|body"]]);
 
 test("an outline with a rewritten function is accepted with every division into pages", () => {
   const outline = { functions: shortFunctions, other: { deletions: 0, additions: 0 } };
@@ -354,14 +341,14 @@ test("an outline with a rewritten function is accepted with every division into 
   assert.ok(good(pages(short, outline)));
 });
 
-test("each part of a divided block has its labels, in both views", () => {
+test("a whole added or removed function stays together, in both views", () => {
   for (const [name, lines, functions, unified, sides] of divided) {
     const detail = join(pages(lines, { functions, other: { deletions: 0, additions: 0 } }));
     for (const [split, expected] of [[false, unified], [true, sides]]) assert.deepEqual(order(show(detail, split)), expected, `${name}, ${split ? "side by side" : "unified"}`);
   }
 });
 
-test("the labels of a divided block do not depend on the pages", () => {
+test("the order of a divided block does not depend on the pages", () => {
   for (const [name, lines, functions, unified, sides] of [divided[2], divided.at(-2)]) boundaries(name, lines, functions, unified, sides);
 });
 
@@ -383,26 +370,19 @@ const at = (old, next) => ({ kind: old === null ? "addition" : next === null ? "
 const work = named("changed", "work", [10, 20], [30, 40], 1, 1);
 const rest = named("changed", "rest", [21, 29], [41, 49], 1, 1);
 // One gap with `hidden` lines before one hunk that begins with `first`.
-function gapName(first, { labelled = [], hidden = 5, below = [], functions = [work, rest] } = {}) {
-  const shown = below[0]?.[0] ?? first;
-  const labels = new Map(labelled.length && shown ? [[shown, labelled]] : []);
-  const before = JSON.stringify([...labels]);
+function gapName(first, { hidden = 5, below = [], functions = [work, rest] } = {}) {
   const hunks = first ? [{ pieces: [[first]] }] : [];
-  const result = nameGaps({ hunks, outline: functions && { functions, other: { deletions: 0, additions: 0 } } }, [{ hidden, below }], labels);
-  assert.equal(JSON.stringify([...labels]), before, "the labels given are not changed");
-  return { name: result.names[0], left: result.rows.get(shown) ?? [] };
+  return nameGaps({ hunks, outline: functions && { functions, other: { deletions: 0, additions: 0 } } }, [{ hidden, below }])[0];
 }
 
-test("a row of hidden lines takes the label that would stand below it", () => {
-  assert.deepEqual(gapName(at(10, 30), { labelled: [0] }), { name: { index: 0, label: true }, left: [] }, "a function that begins at the next line");
-  assert.deepEqual(gapName(at(15, 35), { labelled: [0] }), { name: { index: 0, label: true }, left: [] });
-  assert.deepEqual(gapName(at(15, 35), { labelled: [1, 0] }), { name: { index: 0, label: true }, left: [1] }, "another label stays");
-  assert.deepEqual(gapName(at(25, 45), { labelled: [1] }), { name: { index: 1, label: true }, left: [] });
-  // Labeled further up: the name without a label.
-  assert.deepEqual(gapName(at(15, 35)), { name: { index: 0, label: false }, left: [] });
+test("a row of hidden lines names the function that the next line is in", () => {
+  assert.equal(gapName(at(10, 30)), 0, "a function that begins at the next line");
+  assert.equal(gapName(at(15, 35)), 0);
+  assert.equal(gapName(at(20, 40)), 0, "its last line");
+  assert.equal(gapName(at(25, 45)), 1);
   // Lines shown on request are the next line.
-  assert.deepEqual(gapName(at(25, 45), { below: [[at(15, 35)]], labelled: [0] }), { name: { index: 0, label: true }, left: [] });
-  assert.equal(gapName(at(15, 35), { below: [[at(9, 29)]] }).name, undefined);
+  assert.equal(gapName(at(25, 45), { below: [[at(15, 35)]] }), 0);
+  assert.equal(gapName(at(15, 35), { below: [[at(9, 29)]] }), undefined);
 });
 
 test("a row of hidden lines has no name when it is not clear", () => {
@@ -419,8 +399,8 @@ test("a row of hidden lines has no name when it is not clear", () => {
     ["no next line", undefined, {}],
     ["no hidden line", at(15, 35), { hidden: 0 }],
     ["no outline", at(15, 35), { functions: null }],
-  ]) assert.deepEqual(gapName(first, { labelled: [0], ...options }), { name: undefined, left: first ? [0] : [] }, why);
-  assert.deepEqual(nameGaps({ hunks: [], outline: { functions: [work] } }, [undefined], new Map()).names, [undefined]);
+  ]) assert.equal(gapName(first, options), undefined, why);
+  assert.deepEqual(nameGaps({ hunks: [], outline: { functions: [work] } }, [undefined]), [undefined]);
 });
 
 // Changes at the lines 50 and 77 of `work`, lines 30 to 90, and at line 214 of
@@ -429,67 +409,68 @@ const gapped = [46, " a", " b", " c", "-x", "+y", " d", " e", " f", 20, " g", " 
 const twoFunctions = (start = 30) => ({ functions: [named("changed", "work", [start, 90], [start, 90], 2, 2), named("changed", "tail", [200, 230], [200, 230], 1, 1)], other: { deletions: 0, additions: 0 } });
 const unchanged = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => ({ ...at(from + index, from + index), text: `line ${from + index}` }));
 
-// The rows with labels and names, the first and last line between them, and the
-// targets of the list.
+// The rows of hidden lines, with the function that they name and whether they can
+// show all of it, and the first line below each.
 function state(root) {
-  const rows = root.all("function-row", "gap-row", "diff-row", "split-row").map(node => {
-    if (node.classes.includes("function-row")) return `row ${node.textContent}`;
-    if (node.classes.includes("gap-row")) return ["gap", ...node.all("gap-name").map(name => `${name.classes.includes("again") ? "again " : ""}${name.textContent}`)].join(" ");
-    return Number(node.all("new-number")[0].textContent || node.all("old-number")[0].textContent);
+  const rows = root.all("gap-row", "diff-row", "split-row").map(node => {
+    if (!node.classes.includes("gap-row")) return Number(node.all("new-number")[0].textContent || node.all("old-number")[0].textContent);
+    const [name] = node.all("gap-name");
+    const index = node.attributes.find(({ name }) => name === "data-function")?.value;
+    assert.equal(index, name && String(["work()", "tail()"].indexOf(name.textContent)), "the list finds the row by its function");
+    return ["gap", ...name ? [name.textContent] : [], ...node.all("whole-function").map(button => button.textContent)].join(" ");
   });
-  const targets = root.all("function-row", "gap-row").flatMap(node => node.attributes.filter(({ name }) => name === "data-function").map(({ value }) => `${value} ${node.classes[0]}`));
-  // What stands below each row of a label or of hidden lines.
-  return { rows: rows.flatMap((row, index) => typeof row === "string" ? [row, ...typeof rows[index + 1] === "number" ? [rows[index + 1]] : []] : []), targets: targets.sort() };
+  return rows.flatMap((row, index) => typeof row === "string" ? [row, ...typeof rows[index + 1] === "number" ? [rows[index + 1]] : []] : []);
 }
-const view = (detail, context, split, root) => { render(h(TextDiff, { detail, context, loading: false, more() {}, split, whole: false, allowed: true, show() {} }), root); return root; };
+const view = (detail, context, split, root, extra = {}) => { render(h(TextDiff, { detail, context, loading: false, more() {}, split, whole: false, allowed: true, show() {}, span() {}, ...extra }), root); return root; };
 
-test("shown lines move the name, and each function keeps one label and one target", () => {
+test("shown lines move the name, and the whole function is offered while a part of it is hidden", () => {
   const detail = join(pages(gapped, twoFunctions()));
+  const all = " Show whole function";
   const steps = [
-    [context => context, ["gap Modified work()", 47, "gap again work()", 74, "gap Modified tail()", 211], ["gap", "gap"]],
+    [context => context, [`gap work()${all}`, 47, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
     // Lines below the first row of hidden lines, then above the second.
-    [context => addLines(context, 1, "end", unchanged(40, 46)), ["gap Modified work()", 40, "gap again work()", 74, "gap Modified tail()", 211], ["gap", "gap"]],
-    [context => addLines(context, 54, "start", unchanged(54, 58)), ["gap Modified work()", 40, "gap again work()", 74, "gap Modified tail()", 211], ["gap", "gap"]],
-    // The function begins above the next line.
-    [context => addLines(context, 1, "end", unchanged(29, 39)), ["gap", 29, "row Modified work()", 30, "gap again work()", 74, "gap Modified tail()", 211], ["function-row", "gap"]],
-    [context => addLines(context, 81, "start", unchanged(81, 90)), ["gap", 29, "row Modified work()", 30, "gap again work()", 74, "gap Modified tail()", 211], ["function-row", "gap"]],
-    [context => addLines(context, 81, "end", unchanged(200, 210)), ["gap", 29, "row Modified work()", 30, "gap again work()", 74, "gap Modified tail()", 200], ["function-row", "gap"]],
-    [context => addLines(context, 81, "end", unchanged(196, 199)), ["gap", 29, "row Modified work()", 30, "gap again work()", 74, "gap", 196, "row Modified tail()", 200], ["function-row", "function-row"]],
+    [context => addLines(context, 1, "end", unchanged(40, 46)), [`gap work()${all}`, 40, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
+    [context => addLines(context, 54, "start", unchanged(54, 58)), [`gap work()${all}`, 40, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
+    // The function begins above the next line. Other gaps still hide some of it.
+    [context => addLines(context, 1, "end", unchanged(29, 39)), ["gap", 29, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
+    [context => addLines(context, 81, "start", unchanged(81, 90)), ["gap", 29, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
+    // It begins at the next line, so nothing of it is hidden.
+    [context => addLines(context, 81, "end", unchanged(200, 210)), ["gap", 29, `gap work()${all}`, 74, "gap tail()", 200]],
+    [context => addLines(context, 81, "end", unchanged(196, 199)), ["gap", 29, `gap work()${all}`, 74, "gap", 196]],
     // Every gap closed.
-    [context => addLines(context, 54, "end", unchanged(59, 73)), ["gap", 29, "row Modified work()", 30, "gap", 196, "row Modified tail()", 200], ["function-row", "function-row"]],
-    [context => addLines(context, 1, "start", unchanged(1, 28)), ["row Modified work()", 30, "gap", 196, "row Modified tail()", 200], ["function-row", "function-row"]],
-    [context => addLines(context, 81, "start", unchanged(91, 195)), ["row Modified work()", 30, "row Modified tail()", 200], ["function-row", "function-row"]],
+    [context => addLines(context, 54, "end", unchanged(59, 73)), ["gap", 29, "gap", 196]],
+    [context => addLines(context, 1, "start", unchanged(1, 28)), ["gap", 196]],
+    [context => addLines(context, 81, "start", unchanged(91, 195)), []],
   ];
   for (const split of [false, true]) {
     const root = new Node(1, "main");
     let context;
-    for (const [index, [show, rows, targets]] of steps.entries()) {
+    for (const [index, [show, rows]] of steps.entries()) {
       context = show(context);
-      const found = state(view(detail, context, split, root));
-      assert.deepEqual(found, { rows, targets: targets.map((target, number) => `${number} ${target === "gap" ? "gap-row" : target}`) }, `step ${index}, ${split}`);
+      assert.deepEqual(state(view(detail, context, split, root)), rows, `step ${index}, ${split}`);
       assert.equal(root.all("function-entry").filter(node => node.localName === "button").length, 2, "both functions are buttons");
     }
   }
 });
 
-test("a closed gap gives the label a row before the first line of the hunk", () => {
+test("the row of one gap offers what another gap hides of its function, but not what cannot be shown", () => {
   const detail = join(pages(gapped, twoFunctions(47)));
-  for (const split of [false, true]) {
-    const root = view(detail, undefined, split, new Node(1, "main"));
-    assert.deepEqual(state(root).rows.slice(0, 2), ["gap Modified work()", 47]);
-    view(detail, addLines(undefined, 1, "start", unchanged(1, 46)), split, root);
-    assert.deepEqual(state(root).rows.slice(0, 2), ["row Modified work()", 47]);
-    assert.equal(root.all("function-row").length, 1);
-  }
+  const offered = (context, extra) => state(view(detail, context, false, new Node(1, "main"), extra)).filter(row => typeof row === "string");
+  const all = " Show whole function";
+  assert.deepEqual(offered(), [`gap work()${all}`, `gap work()${all}`, `gap tail()${all}`], "it begins at the next line, and goes on in two other gaps");
+  assert.deepEqual(offered(failLines(undefined, 54, "limit")), [`gap work()${all}`, `gap work()${all}`, `gap tail()${all}`]);
+  assert.deepEqual(offered(failLines(failLines(undefined, 54, "limit"), 81, "limit")), ["gap work()", "gap work()", "gap tail()"]);
+  assert.deepEqual(offered(undefined, { allowed: false }), ["gap work()", "gap work()", "gap tail()"], "without the scope");
 });
 
 test("a next page names the row before its hunk, and the last row has no name", () => {
   const list = pages(gapped, twoFunctions(), 8);
+  const all = " Show whole function";
   for (const split of [false, true]) {
     const root = view(join(list, 1), undefined, split, new Node(1, "main"));
-    assert.deepEqual(state(root).rows, ["gap Modified work()", 47]);
+    assert.deepEqual(state(root), [`gap work()${all}`, 47]);
     view({ ...join(list), rest: 3 }, undefined, split, root);
-    assert.deepEqual(state(root).rows, ["gap Modified work()", 47, "gap again work()", 74, "gap Modified tail()", 211, "gap"]);
+    assert.deepEqual(state(root), [`gap work()${all}`, 47, `gap work()${all}`, 74, `gap tail()${all}`, 211, "gap"]);
   }
 });
 
