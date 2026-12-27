@@ -59,7 +59,7 @@ function Contents({ old, next }: { old: Content | null; next: Content | null }) 
   return <dl class="reference-values"><dt>Old</dt>{value(old)}<dt>New</dt>{value(next)}</dl>;
 }
 
-function ClosedFile({ detail, loading, load }: { detail: Extract<Detail, { kind: "closed" }>; loading: boolean; load: () => void }) {
+function ClosedFile({ detail, loading, load }: { detail: Extract<Detail, { kind: "closed" }>; loading: boolean; load: (event: MouseEvent) => void }) {
   return <div class="notice closed-file">
     <h3>Diff not loaded</h3>
     <p>{closedReasons[detail.reason]}</p>
@@ -70,44 +70,48 @@ function ClosedFile({ detail, loading, load }: { detail: Extract<Detail, { kind:
   </div>;
 }
 
-export type CardActions = { load: () => void; more: () => void } & Pick<Showing, "show" | "wait">;
+export type CardActions = {
+  fold: (fileId: string) => void;
+  load: (fileId: string) => void;
+  more: (fileId: string) => void;
+  show: (fileId: string, ...lines: Parameters<Showing["show"]>) => void;
+};
 
-type Props = { file: FileChange; shown?: ShownDetail; collapsed: boolean; fold: () => void; loading: boolean; split: boolean } & CardActions & Pick<Showing, "allowed">;
+/** `loading` is while the buttons of this card must wait for a reply. */
+type Props = { file: FileChange; shown?: ShownDetail; collapsed: boolean; loading: boolean; split: boolean } & CardActions & Pick<Showing, "allowed" | "wait">;
 
-// It is one of the cards of the panel that scrolls, and looks only inside itself
-// and at that panel.
-export function FileDetail({ file, shown, collapsed, fold, loading, load, more, split, ...showing }: Props) {
+// Whether the detail of this file is known to be a few lines of text, so that its
+// place is about as high before it is loaded.
+function isShort({ change, closed, oldMode, newMode }: FileChange) {
+  return closed !== null || change === "mode-changed" || change === "type-changed" || ["120000", "160000"].includes((newMode ?? oldMode)!);
+}
+
+// It is one of the cards of the panel that scrolls, and looks only inside itself.
+export function FileDetail({ file, shown, collapsed, fold, loading, load, more, show, split, ...showing }: Props) {
   const detail = shown?.detail;
   const path = filePath(file);
-  const card = useRef<HTMLElement>(null);
-  // With a docked header the reader is inside the file. Collapsing it then keeps
-  // the card at the top, so that the reader does not land somewhere else.
-  const docked = useRef(false);
-  const foldHere = (event: MouseEvent) => {
+  const content = useRef<HTMLDivElement>(null);
+  // "Load diff" and "Show more" keep the focus until the reply removes them. It
+  // then goes to the code in their place.
+  const asked = useRef(false);
+  const ask = (action: (fileId: string) => void) => (event: MouseEvent) => {
     // Some browsers do not focus a button that is clicked.
     (event.currentTarget as HTMLElement).focus({ preventScroll: true });
-    docked.current = !collapsed && card.current!.getBoundingClientRect().top < card.current!.closest(".file-detail")!.getBoundingClientRect().top;
-    fold();
+    if (loading) return;
+    asked.current = true;
+    action(file.id);
   };
-  useLayoutEffect(() => {
-    if (!docked.current) return;
-    docked.current = false;
-    const panel = card.current!.closest(".file-detail")!;
-    panel.scrollTop += card.current!.getBoundingClientRect().top - panel.getBoundingClientRect().top;
-  }, [collapsed]);
-  const content = useRef<HTMLDivElement>(null);
-  // The button disappears while the diff is read, so keep the focus in its place.
-  const loadHere = () => { if (loading) return; content.current?.focus(); load(); };
-  // "Show more" keeps the focus until the last page arrives and removes it.
-  const asked = useRef(false);
-  const moreHere = () => { if (loading) return; asked.current = true; more(); };
   useLayoutEffect(() => {
     if (asked.current && document.activeElement === document.body) content.current?.focus({ preventScroll: true });
     asked.current = false;
   }, [detail]);
-  return <article class={collapsed ? "card collapsed" : "card"} aria-label="Selected file detail" ref={card}>
+  return <article class={collapsed ? "card collapsed" : "card"} aria-label={path} data-file-id={file.id}>
     <div class="detail-bar">
-      <button type="button" class="fold" aria-label={`${collapsed ? "Expand" : "Collapse"} ${path}`} aria-expanded={!collapsed} onClick={foldHere} />
+      <button type="button" class="fold" aria-label={`${collapsed ? "Expand" : "Collapse"} ${path}`} aria-expanded={!collapsed} onClick={event => {
+        // Some browsers do not focus a button that is clicked.
+        event.currentTarget.focus({ preventScroll: true });
+        fold(file.id);
+      }} />
       <span class={`change-label ${file.change}`}>{changeLabels[file.change]}</span>
       <PathHeading path={path} />
     </div>
@@ -115,11 +119,11 @@ export function FileDetail({ file, shown, collapsed, fold, loading, load, more, 
     <div class="card-body" hidden={collapsed}>
     <Facts file={file} />
     <div class="detail-content" ref={content} tabIndex={-1}>
-      {!detail ? <div class="notice"><h3>Loading file detail…</h3></div> : detail.kind === "text" ? <TextDiff id={file.id} detail={detail} context={shown?.context} {...showing} loading={loading} more={moreHere} split={split} whole={file.change === "added" || file.change === "deleted"} /> :
+      {!detail ? <p class={isShort(file) ? "loading short" : "loading"}>Loading…</p> : detail.kind === "text" ? <TextDiff id={file.id} detail={detail} context={shown?.context} {...showing} show={(...lines) => show(file.id, ...lines)} loading={loading} more={ask(more)} split={split} whole={file.change === "added" || file.change === "deleted"} /> :
         detail.kind === "symlink" || detail.kind === "gitlink" ? <div class="notice">
           <h3>{detail.kind === "symlink" ? "Symbolic link targets" : "Submodule references"}</h3>
           <dl class="reference-values"><dt>Old</dt><Reference kind={detail.kind} value={detail.old} /><dt>New</dt><Reference kind={detail.kind} value={detail.new} /></dl>
-        </div> : detail.kind === "closed" ? <ClosedFile detail={detail} loading={loading} load={loadHere} /> :
+        </div> : detail.kind === "closed" ? <ClosedFile detail={detail} loading={loading} load={ask(load)} /> :
         detail.kind === "binary" ? <div class="notice"><h3>Binary file</h3><p>No text diff is available for binary content.</p><Contents old={detail.old} next={detail.new} /></div> :
         <div class="notice"><h3>{detail.kind === "unavailable" ? "Diff unavailable" : "Metadata change"}</h3>
           <p>{detail.kind === "unavailable" ? unavailableReasons[detail.reason] : metadataNote(file.change)}</p></div>}

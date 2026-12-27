@@ -29,6 +29,7 @@ const namesDirectory = new URL("../../test-results/us-045/", import.meta.url);
 const editsDirectory = new URL("../../test-results/us-047/", import.meta.url);
 const namedDirectory = new URL("../../test-results/us-048/", import.meta.url);
 const cardDirectory = new URL("../../test-results/us-050/", import.meta.url);
+const panelDirectory = new URL("../../test-results/us-052/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -117,14 +118,58 @@ async function context(browser, callback) {
 
 const demoComparison = { id: /^demo-a$/, text: "Synthetic comparison A: added greeting" };
 
+// US-052 shows every file in one panel. Most scenarios are about one file, so they
+// look at the card of the current file alone: the other cards are moved far above
+// and below, in their order, and take no room. The scenarios of US-052 do not use this.
+async function showAlone(page) {
+  await page.addInitScript(() => {
+    if (parent === window) return;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+      html[data-isolated] .cards:has([data-alone]) .card:not([data-alone]) { position: fixed; visibility: hidden; left: 0; top: -1000000px; width: 800px; }
+      html[data-isolated] .cards [data-alone] ~ .card:not([data-alone]) { top: 1000000px; }`);
+    document.adoptedStyleSheets = [sheet];
+    let path;
+    const mark = fileId => {
+      const root = document.documentElement;
+      if (!root) return;
+      const alone = !root.hasAttribute("data-neighbors");
+      const again = alone !== root.hasAttribute("data-isolated");
+      if (again) root.toggleAttribute("data-isolated", alone);
+      // The same card as before, when the neighbors go.
+      if (!alone || (again && document.querySelector("[data-alone]"))) return;
+      const cards = [...document.querySelectorAll(".card")];
+      const wanted = fileId ?? document.querySelector(".file-button[aria-current=true]")?.dataset.fileId;
+      // The button of the current file can be in a closed folder.
+      const card = cards.find(card => card.dataset.fileId === wanted) ?? cards.find(card => card.getAttribute("aria-label") === path) ?? cards[0];
+      if (!card || card.hasAttribute("data-alone")) return;
+      for (const other of cards) other.toggleAttribute("data-alone", other === card);
+      path = card.getAttribute("aria-label");
+    };
+    document.addEventListener("click", event => {
+      const button = event.target.closest?.(".file-button");
+      if (button) mark(button.dataset.fileId);
+    }, true);
+    new MutationObserver(() => mark()).observe(document, { subtree: true, childList: true, attributeFilter: ["aria-current", "data-neighbors"] });
+  });
+}
+// What is inside a card. The other cards have the same elements.
+const inCard = /^(code|button|h2)?(\.|\[data-(function|gap|side))(card|detail-bar|detail-content|fold\b|file-path|facts?|fact-path|function|other|gap|diff|split|line|mark|hidden-char|tab\b|notice|closed-file|load|reference|show-more|rows-shown|more-rows|new-number|old-number|again|all-functions|=|\])/;
+const aloneIn = frame => ({
+  locator: (selector, options) => frame.locator(inCard.test(selector) ? selector.startsWith(".card") ? selector.replace(".card", ".card[data-alone]") : `.card[data-alone] :is(${selector})` : selector, options),
+  getByRole: (...args) => frame.getByRole(...args),
+  getByTitle: (...args) => frame.getByTitle(...args),
+});
+
 async function ready(page, launch, comparison = demoComparison) {
+  if (!comparison.panel) await showAlone(page);
   await page.goto(launch, { waitUntil: "domcontentloaded" });
   await page.locator("#status").filter({ hasText: "Session connected" }).waitFor();
   const iframe = page.locator("iframe");
   check(await iframe.count() === 1, "one iframe");
   check(await iframe.getAttribute("sandbox") === "allow-scripts", "opaque sandbox");
   check(await page.evaluate(() => location.hash === ""), "launch fragment removed");
-  const frame = page.frameLocator("iframe");
+  const frame = comparison.panel ? page.frameLocator("iframe") : aloneIn(page.frameLocator("iframe"));
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   check(comparison.id.test(await frame.locator("#comparison").textContent()), "comparison id");
   const refreshes = comparison.refreshes === true;
@@ -134,6 +179,8 @@ async function ready(page, launch, comparison = demoComparison) {
   const child = page.frames().find(candidate => candidate !== page.mainFrame());
   check(child && await child.evaluate(() => self.origin === "null"), "opaque origin");
   check(await frame.locator(".workspace").evaluate(node => getComputedStyle(node).display === "grid"), "embedded viewer stylesheet applied");
+  // The first three files load before anything else is measured.
+  await frame.locator(".workspace:not(:has(.card:nth-child(-n + 3) .loading))").waitFor();
   return frame;
 }
 
@@ -146,13 +193,23 @@ const kindOf = button => {
   return name.startsWith(`${title}, `) ? name.slice(title.length + 2).split(", ").join(" · ") : `unexpected name ${name}`;
 };
 
+// The chosen file is the current one, and its detail is there.
+async function fileShown(frame, button) {
+  await button.and(frame.locator("[aria-current=true]")).waitFor();
+  await frame.locator(`.card[data-file-id="${await button.getAttribute("data-file-id")}"]:not(:has(.loading))`).waitFor();
+}
+
 async function selectFile(frame, path, keyboard = false) {
   const button = fileButton(frame, path);
   check(await button.count() === 1, "unique changed file");
   if (keyboard) await button.press("Enter"); else await button.click();
-  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
-  check(await button.getAttribute("aria-pressed") === "true", "file selection");
+  await fileShown(frame, button);
   return await button.getAttribute("data-file-id");
+}
+
+async function refreshed(frame) {
+  await frame.locator("#refresh").click();
+  await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
 }
 
 // The notable facts of the selected file, one after another. Empty without the row.
@@ -232,7 +289,7 @@ async function closedFiles(page, launch, engine) {
   const shot = name => visual && engine === "chromium" ? capture(page, name, closedDirectory) : undefined;
   const kind = path => fileButton(frame, path).evaluate(kindOf);
   const load = frame.locator(".load-diff");
-  check(await frame.locator(".file-path").textContent() === "assets/icon.bin", "first file that is not closed selected");
+  check(await frame.locator(".file-path").textContent() === "assets/icon.bin", "the first file is the current one");
   check(await kind("package-lock.json") === "Modified · Lockfile", "lockfile reason listed");
   check(await kind("data/records.csv") === "Modified · Large file" && await kind("data/archive.csv") === "Modified · Large file", "large reason listed");
   check(await kind("src/greeting.ts") === "Modified", "other files have no reason");
@@ -264,7 +321,7 @@ async function closedFiles(page, launch, engine) {
   await selectFile(frame, "data/archive.csv");
   check((await frame.locator(".closed-file").textContent()).includes("above the 4 MiB limit") && await load.count() === 0, "too large to load");
   await shot("closed-above-limit");
-  check(details.join(",") === "false,false,true,false,false,true,false", "only a load opens a file");
+  check(details.join(",") === "false,false,false,false,true,false,false,true,false", `only a load opens a file: ${details}`);
 }
 
 // A diff with two pages in the real demo: 2,048 rows, then 12 that start inside
@@ -275,7 +332,7 @@ async function longDiff(page, launch, engine) {
   await page.route("**/api/rpc", async route => {
     const call = route.request().postDataJSON();
     if (call.op !== "diff:detail") return route.continue();
-    details.push(`${call.open}:${call.after}`);
+    details.push(`${call.fileId}:${call.open}:${call.after}`);
     return call.after > 0 ? backend(route, call) : route.continue();
   });
   const frame = await ready(page, launch);
@@ -285,7 +342,7 @@ async function longDiff(page, launch, engine) {
   const scroller = frame.locator(".file-detail");
   const focused = () => frame.locator("body").evaluate(() => document.activeElement?.className);
   // The scroll position, and where the last row of the first page is on screen.
-  const position = () => scroller.evaluate(node => [node.scrollTop, node.querySelectorAll(".diff-row")[2047].getBoundingClientRect().top].join());
+  const position = () => scroller.evaluate(node => [node.scrollTop, node.querySelectorAll("[data-alone] .diff-row")[2047].getBoundingClientRect().top].join());
   const hidden = async () => (await frame.locator(".gap-row").allTextContents()).join();
   const firstPage = async () => {
     await frame.locator(".load-diff").click();
@@ -326,7 +383,7 @@ async function longDiff(page, launch, engine) {
   await frame.getByRole("button", { name: "Side by side", exact: true }).click();
   check(await fits(frame) && await frame.locator(".split .line-number").evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)),
     "numbers of five digits fit side by side");
-  check(details.join() === "false:0,false:0,true:0,true:2048", "one page for each request");
+  check(details.join() === "f1:false:0,f2:false:0,f3:false:0,f5:false:0,f5:true:0,f5:true:2048", `one page for each request: ${details}`);
 
   // With the mouse, after the file was closed by reading again.
   backend = async route => route.continue();
@@ -381,7 +438,8 @@ async function repositoryComparison(browser, engine, args, title, scenario, prep
       page.on("pageerror", () => problems.push("pageerror"));
       page.on("dialog", dialog => { problems.push("dialog"); void dialog.dismiss(); });
       page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) problems.push("CSP"); });
-      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, repository: true, refreshes: args.includes("INDEX") || args.includes("WORK") });
+      await scenario.before?.(page);
+      const frame = await ready(page, session.launch, { id: /^[0-9a-f]{32}$/, text: `${shownFolder}: ${title}`, repository: true, panel: scenario.panel, refreshes: args.includes("INDEX") || args.includes("WORK") });
       await scenario({ page, frame, repository, engine });
       check(await frame.locator("img, script[src='x'], #diff *, .file-name :not(.path-part), .folder-name :not(.path-part), .path-part *, .line-text b, .line-text img").count() === 0, "repository text created no elements");
       check(problems.length === 0, "no script, page error or policy report");
@@ -482,7 +540,7 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   const status = text => frame.locator("#status").filter({ hasText: text }).waitFor();
   const refresh = async text => { await button.click(); await status(text); };
   const focused = () => frame.locator("body").evaluate(() => document.activeElement?.id);
-  const pressed = () => frame.locator(".file-button[aria-pressed=true]").getAttribute("title");
+  const pressed = () => frame.locator(".file-button[aria-current=true]").getAttribute("title");
   const added = () => frame.locator(".diff-row.addition .line-text").first().textContent();
   const shot = name => visual && engine === "chromium" ? capture(page, name, refreshDirectory) : undefined;
   const first = ["edited.txt|Modified", "Cargo.lock|Modified · Lockfile"];
@@ -515,8 +573,6 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
     check(await added() === "staged" && await pressed() === "edited.txt", "earlier comparison visible");
     check(await button.getAttribute("aria-disabled") === "true" && await focused() === "refresh", "inactive button keeps the focus");
     await page.keyboard.press("Enter");
-    await frame.locator(".file-button").first().click({ force: true });
-    await button.focus();
   };
   await within(held.waiting, 8000);
   await waiting();
@@ -526,7 +582,7 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   relisted.release();
   await status("Comparison refreshed");
   hold = undefined;
-  check(calls.map(call => `${call.op}:${call.generation}`).join() === "diff:refresh:1,diff:manifest:2,diff:detail:2", "one refresh");
+  check(calls.map(call => `${call.op}:${call.generation}`).join() === "diff:refresh:1,diff:manifest:2,diff:detail:2", "one refresh, and the file at the top first");
   const second = ["a new.txt|Added", "edited.txt|Modified", "long.txt|Modified"];
   await listed(frame, second);
   check(await pressed() === "edited.txt" && await added() === "staged later", "same path selected, with its new content");
@@ -553,7 +609,7 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   git("add", "--all");
   await refresh("Comparison refreshed");
   await listed(frame, first);
-  check(await pressed() === "edited.txt", "first file that is not closed");
+  check(await pressed() === "Cargo.lock", "the first file, because the current one is gone");
   await selectFile(frame, "Cargo.lock");
   await frame.locator(".load-diff").click();
   await frame.locator(".diff-table").waitFor();
@@ -794,7 +850,7 @@ function prepareSides({ git, write, remove }) {
 function visualRows(frame) {
   return frame.locator(".split-row, .function-row").evaluateAll(nodes => nodes.map(node => {
     if (node.matches(".function-row")) return node.textContent;
-    const cells = [...node.querySelectorAll(".line-text")];
+    const cells = [...node.querySelectorAll("[data-alone] .line-text")];
     if (node.classList.contains("full")) return [cells[0].textContent];
     return cells.map(cell => cell.classList.contains("empty") ? null : cell.textContent);
   }));
@@ -806,19 +862,19 @@ function sideLines(rows, side) {
     const number = node.querySelector(`.${side}-number:not(.empty)`);
     if (!number?.textContent) return [];
     // The text follows the number and the change mark.
-    return [`${number.textContent} ${number.nextElementSibling.matches(".line-mark") ? number.nextElementSibling.nextElementSibling.textContent : node.querySelector(".line-text").textContent}`];
+    return [`${number.textContent} ${number.nextElementSibling.matches(".line-mark") ? number.nextElementSibling.nextElementSibling.textContent : node.querySelector("[data-alone] .line-text").textContent}`];
   }), side);
 }
 
 // Every cell is as high as its row, and nothing is wider than its place.
 function fits(frame) {
   return frame.locator(".file-detail").evaluate(detail => {
-    const wide = [detail, ...detail.querySelectorAll(".diff-rows, .line-text:not(.empty)")].filter(node => node.scrollWidth > node.clientWidth);
-    const uneven = [...detail.querySelectorAll(".split-row")].filter(row => {
+    const wide = [detail, ...detail.querySelectorAll("[data-alone] .diff-rows, [data-alone] .line-text:not(.empty)")].filter(node => node.scrollWidth > node.clientWidth);
+    const uneven = [...detail.querySelectorAll("[data-alone] .split-row")].filter(row => {
       const { top, height } = row.getBoundingClientRect();
       return [...row.children].some(cell => { const box = cell.getBoundingClientRect(); return Math.abs(box.top - top) > 0.5 || Math.abs(box.height - height) > 0.5; });
     });
-    const halves = [...detail.querySelectorAll(".split-row:not(.full)")].filter(row => Math.abs(row.children[3].getBoundingClientRect().left - row.getBoundingClientRect().left - row.clientWidth / 2) > 1);
+    const halves = [...detail.querySelectorAll("[data-alone] .split-row:not(.full)")].filter(row => Math.abs(row.children[3].getBoundingClientRect().left - row.getBoundingClientRect().left - row.clientWidth / 2) > 1);
     return wide.length === 0 && uneven.length === 0 && halves.length === 0 && document.documentElement.scrollWidth <= innerWidth;
   });
 }
@@ -968,14 +1024,14 @@ async function sideBySideComparison({ page, frame, engine }) {
   const scroller = frame.locator(".file-detail");
   // The first line below the bar, by its numbers.
   const firstLine = () => scroller.evaluate(node => {
-    const edge = node.querySelector(".detail-bar").getBoundingClientRect().bottom;
-    const line = [...node.querySelectorAll(".diff-row, .split-row")].find(row => row.getBoundingClientRect().bottom > edge + 1);
+    const edge = node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
+    const line = [...node.querySelectorAll("[data-alone] .diff-row, [data-alone] .split-row")].find(row => row.getBoundingClientRect().bottom > edge + 1);
     return ["old", "new"].map(side => line.querySelector(`.${side}-number`)?.textContent ?? "");
   });
   const visible = ([old, next]) => scroller.evaluate((node, [old, next]) => {
     const box = node.getBoundingClientRect();
-    const edge = node.querySelector(".detail-bar").getBoundingClientRect().bottom;
-    return [...node.querySelectorAll(".diff-row, .split-row")].some(row => {
+    const edge = node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
+    return [...node.querySelectorAll("[data-alone] .diff-row, [data-alone] .split-row")].some(row => {
       const found = [["old", old], ["new", next]].some(([side, number]) => number && row.querySelector(`.${side}-number`)?.textContent === number);
       const { top, bottom } = row.getBoundingClientRect();
       return found && top >= edge - 1 && bottom <= box.bottom + 1;
@@ -990,7 +1046,7 @@ async function sideBySideComparison({ page, frame, engine }) {
       const shown = state === "false true" ? ".split-row" : ".diff-row";
       await scroller.evaluate((node, [shown, number]) => {
         const row = [...node.querySelectorAll(shown)].find(row => row.querySelector(".new-number")?.textContent === String(number) || row.querySelector(".old-number")?.textContent === String(number));
-        node.scrollTop += row.getBoundingClientRect().top - node.querySelector(".detail-bar").getBoundingClientRect().bottom + 4;
+        node.scrollTop += row.getBoundingClientRect().top - node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom + 4;
       }, [shown, number]);
       const line = await firstLine();
       await button.evaluate(node => node.focus({ preventScroll: true }));
@@ -1003,7 +1059,7 @@ async function sideBySideComparison({ page, frame, engine }) {
   }
   check(await page.evaluate(() => scrollY) === 0 && await frame.locator("body").evaluate(() => document.scrollingElement.scrollTop) === 0, "only the file detail scrolls");
   // With the pointer, with the first line partly below the bar.
-  await scroller.evaluate(node => { node.scrollTop = node.querySelector(".split-row").offsetHeight * 40 + 8; });
+  await scroller.evaluate(node => { node.scrollTop = node.querySelector("[data-alone] .split-row").offsetHeight * 40 + 8; });
   const near = await firstLine();
   const scrolled = await scroller.evaluate(node => node.scrollTop);
   await unifiedButton.evaluate(node => node.focus());
@@ -1168,7 +1224,7 @@ async function outlineComparison({ page, frame, engine }) {
   const jumped = async index => {
     const found = await frame.locator(`[data-function="${index}"]`).evaluate(node => {
       const box = node.closest(".file-detail").getBoundingClientRect();
-      const edge = node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom;
+      const edge = node.closest(".file-detail").querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
       const { top, bottom } = node.getBoundingClientRect();
       const end = node.closest(".file-detail");
       return { focused: document.activeElement === node, visible: top >= edge - 1 && bottom <= box.bottom + 1,
@@ -1328,7 +1384,7 @@ async function namedRows({ page, frame, engine }) {
         else await entry.click();
         check(await frame.locator(`.gap-row[data-function="${index}"]`).evaluate(node => {
           const scroller = node.closest(".file-detail");
-          const edge = scroller.querySelector(".detail-bar").getBoundingClientRect().bottom;
+          const edge = scroller.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
           const { top, bottom } = node.getBoundingClientRect();
           // The last rows of a file cannot reach the top.
           const atTop = Math.abs(top - edge) <= 1 || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
@@ -1374,6 +1430,8 @@ async function namedRows({ page, frame, engine }) {
     check(copied.includes("step(43);") && copied.includes("step(98);") && !/unchanged|Show|Modified|arrange/.test(copied), `copied code without the row: ${JSON.stringify(copied)}`);
     await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
     await selectFile(frame, "other.txt");
+    // Only a refresh hides them again.
+    await refreshed(frame);
   }
 }
 
@@ -1420,7 +1478,7 @@ async function editedLines({ page, frame, engine }) {
   const labels = ["Added Details()", "Modified Viewer()"];
   // The labels and code of the unified view, from top to bottom.
   const unifiedRows = () => frame.locator(".diff-row, .function-row").evaluateAll(nodes => nodes.map(node =>
-    node.matches(".function-row") ? node.textContent : node.querySelector(".line-text").textContent));
+    node.matches(".function-row") ? node.textContent : node.querySelector("[data-alone] .line-text").textContent));
   await listed(frame, ["paged.js|Modified", "placed.js|Modified", "viewer.js|Modified"]);
 
   await selectFile(frame, "viewer.js");
@@ -1484,7 +1542,7 @@ check(await count() === 2048, "one page");
   const oldLine = frame.locator(".diff-row.deletion").filter({ hasText: viewerOld });
   const topOfOld = () => oldLine.evaluate(node => node.getBoundingClientRect().top);
   // The old line is the first visible one.
-  await oldLine.evaluate(node => { const scroller = node.closest(".file-detail"); scroller.scrollTop += node.getBoundingClientRect().top - scroller.querySelector(".detail-bar").getBoundingClientRect().bottom; });
+  await oldLine.evaluate(node => { const scroller = node.closest(".file-detail"); scroller.scrollTop += node.getBoundingClientRect().top - scroller.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom; });
   const before = await topOfOld();
   // A click of the pointer would first scroll to the button.
   await frame.locator(".show-more").evaluate(node => node.click());
@@ -1500,7 +1558,7 @@ check(await count() === 2048, "one page");
   const visible = () => frame.locator(".diff-row, .split-row").filter({ hasText: viewerOld }).evaluate(node => {
     const scroller = node.closest(".file-detail");
     const { top, bottom } = node.getBoundingClientRect();
-    return top >= scroller.querySelector(".detail-bar").getBoundingClientRect().bottom - 1 && bottom <= scroller.getBoundingClientRect().bottom + 1;
+    return top >= scroller.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom - 1 && bottom <= scroller.getBoundingClientRect().bottom + 1;
   });
   for (const button of [sideButton, unifiedButton]) {
     await button.click();
@@ -1594,7 +1652,7 @@ const selectAll = frame => frame.locator(".diff-rows").evaluate(node => {
 
 // Where the bar and what it shows are.
 const barState = frame => frame.locator(".file-detail").evaluate(detail => {
-  const bar = detail.querySelector(".detail-bar");
+  const bar = detail.querySelector("[data-alone] .detail-bar");
   const box = bar.getBoundingClientRect();
   const middle = box.top + box.height / 2;
   const cut = node => node !== null && node.scrollWidth > node.clientWidth;
@@ -1743,7 +1801,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
 
   // Heading, view, outline, diff.
   check(await frame.locator(".file-detail").evaluate(detail => {
-    const parts = ["h2", ".function-list", ".diff-rows"].map(selector => detail.querySelector(selector));
+    const parts = ["h2", ".function-list", ".diff-rows"].map(selector => detail.querySelector(`[data-alone] ${selector}`));
     return parts.every((part, index) => index === 0 || parts[index - 1].compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), "the order of the parts");
 
@@ -1759,7 +1817,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
     }, above);
     const hiddenBefore = await target.evaluate(node => node.getBoundingClientRect().top) < await barBottom(frame);
     await target.evaluate(node => node.focus());
-    const clear = await target.evaluate(node => document.activeElement === node && node.getBoundingClientRect().top >= node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom - 1.5);
+    const clear = await target.evaluate(node => document.activeElement === node && node.getBoundingClientRect().top >= node.closest(".file-detail").querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom - 1.5);
     check(!hiddenBefore || clear, `focus behind the bar: ${selector}, ${above}`);
     check(hiddenBefore, `it was behind the bar before: ${selector}, ${above}`);
   };
@@ -1776,7 +1834,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
     const found = await frame.locator("body").evaluate(() => {
       const node = document.activeElement;
       const detail = node?.closest(".detail-content");
-      return detail && node !== detail ? node.getBoundingClientRect().top - node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom : null;
+      return detail && node !== detail ? node.getBoundingClientRect().top - node.closest(".file-detail").querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom : null;
     });
     if (found === null) break;
     check(found >= -1.5, `focus behind the bar with the keyboard, ${found}`);
@@ -1926,7 +1984,7 @@ const writeStatus = (frame, text) => frame.locator("#status").evaluate((node, te
 const panelState = frame => frame.locator(".details-panel").evaluate(panel => {
   const box = panel.getBoundingClientRect();
   const front = (x, y) => panel.contains(document.elementFromPoint(x, y));
-  const bar = document.querySelector(".detail-bar")?.getBoundingClientRect();
+  const bar = document.querySelector("[data-alone] .detail-bar")?.getBoundingClientRect();
   const overlaps = Boolean(bar) && box.top < bar.bottom && box.bottom > bar.top && box.left < bar.right && box.right > bar.left;
   return {
     inside: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight && panel.scrollHeight <= panel.clientHeight,
@@ -1969,9 +2027,9 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
     await page.setViewportSize({ width, height: 720 });
     // An inline span has no own scroll size, so its lines are measured.
     check(await frame.locator(".file-detail").evaluate(node => {
-      const right = node.querySelector(".facts").getBoundingClientRect().right;
-      return node.scrollWidth <= node.clientWidth && [...node.querySelectorAll(".facts p, .facts span")].every(part => [...part.getClientRects()].every(line => line.right <= right + 0.5)) &&
-        [...node.querySelectorAll(".facts, .facts p")].every(part => part.scrollWidth <= part.clientWidth);
+      const right = node.querySelector("[data-alone] .facts").getBoundingClientRect().right;
+      return node.scrollWidth <= node.clientWidth && [...node.querySelectorAll("[data-alone] .facts p, [data-alone] .facts span")].every(part => [...part.getClientRects()].every(line => line.right <= right + 0.5)) &&
+        [...node.querySelectorAll("[data-alone] .facts, [data-alone] .facts p")].every(part => part.scrollWidth <= part.clientWidth);
     }), `the old path wraps at ${width}`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -1983,7 +2041,7 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
   // The facts scroll away with the content.
   const scroller = frame.locator(".file-detail");
   await scroller.evaluate(node => { node.scrollTop = 600; });
-  check(await frame.locator(".facts").evaluate(node => node.getBoundingClientRect().bottom <= node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom), "the facts scroll away");
+  check(await frame.locator(".facts").evaluate(node => node.getBoundingClientRect().bottom <= node.closest(".file-detail").querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom), "the facts scroll away");
   await scroller.evaluate(node => { node.scrollTop = 0; });
 
   // The result to reach, for a modified file without an outline.
@@ -1995,8 +2053,8 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
   check((await headerState(frame)).height <= 48, "one row");
   check(top <= 145, `the first row at ${top}`);
   const space = await scroller.evaluate(node => {
-    const table = node.querySelector(".diff-table").getBoundingClientRect();
-    return [table.top - node.querySelector(".detail-bar").getBoundingClientRect().bottom, table.left - node.getBoundingClientRect().left, node.getBoundingClientRect().right - table.right].map(Math.round).join();
+    const table = node.querySelector("[data-alone] .diff-table").getBoundingClientRect();
+    return [table.top - node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom, table.left - node.getBoundingClientRect().left, node.getBoundingClientRect().right - table.right].map(Math.round).join();
   });
   // US-050: the margin and border of the card, and nothing between its parts.
   check(space === "0,17,17", `space around the diff: ${space}`);
@@ -2172,7 +2230,7 @@ function prepareMarks({ git, write }) {
 function geometry(rows) {
   return rows.evaluateAll(nodes => nodes.map(node => {
     const box = element => { const { x, y, width, height } = element.getBoundingClientRect(); return [x, y, width, height]; };
-    const cell = node.querySelector(".line-text");
+    const cell = node.querySelector("[data-alone] .line-text");
     const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
     const characters = [];
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
@@ -2211,8 +2269,8 @@ async function marksComparison({ page, frame, engine }) {
   const rows = frame.locator(".diff-row");
   const shown = () => rows.evaluateAll(nodes => nodes.filter(node => !node.classList.contains("context")).map(node => [
     node.classList.contains("deletion") ? "-" : "+",
-    node.querySelector(".line-text").textContent,
-    [...node.querySelectorAll(".line-text .mark")].map(mark => mark.textContent),
+    node.querySelector("[data-alone] .line-text").textContent,
+    [...node.querySelectorAll("[data-alone] .line-text .mark")].map(mark => mark.textContent),
   ]));
   const expected = [
     ...marked.flatMap(([old, next, oldMarks, newMarks]) => [["-", shownLine(old), oldMarks], ["+", shownLine(next), newMarks]]),
@@ -2244,7 +2302,7 @@ async function marksComparison({ page, frame, engine }) {
   const withMarks = await geometry(rows);
   await rows.evaluateAll(nodes => {
     for (const node of nodes) {
-      const cell = node.querySelector(".line-text");
+      const cell = node.querySelector("[data-alone] .line-text");
       for (const mark of cell.querySelectorAll(".mark")) mark.replaceWith(...mark.childNodes);
       cell.normalize();
     }
@@ -2336,8 +2394,8 @@ const contextFiles = ["long.txt|Modified", "many.txt|Modified", "shop.js|Modifie
 const gapsOf = frame => frame.locator(".gap-row").evaluateAll(nodes => nodes.map(node => [node.querySelector(".gap-count").textContent, ...[...node.querySelectorAll("button")].map(button => button.textContent)].join("|")));
 const focusedOn = frame => frame.locator("body").evaluate(() => { const node = document.activeElement; return node.getAttribute("aria-label") ?? (node.matches(".gap-row") ? "gap" : node.querySelector(".new-number")?.textContent ?? node.id); });
 const scrollTo = (frame, selector, number, below) => frame.locator(".file-detail").evaluate((node, [selector, number, below]) => {
-  const row = [...node.querySelectorAll(selector)].find(row => number === null || row.querySelector(".new-number")?.textContent === String(number));
-  node.scrollTop += row.getBoundingClientRect().top - node.querySelector(".detail-bar").getBoundingClientRect().bottom - below;
+  const row = [...node.querySelectorAll(selector)].find(row => row.closest("[data-alone]") && (number === null || row.querySelector(".new-number")?.textContent === String(number)));
+  node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top - 44 - below;
 }, [selector, number, below]);
 const rowTop = (frame, number) => frame.locator(".diff-row, .split-row").evaluateAll((nodes, number) => nodes.find(node => node.querySelector(".new-number")?.textContent === String(number))?.getBoundingClientRect().top, number);
 
@@ -2368,10 +2426,11 @@ async function contextComparison({ page, frame, engine }) {
     await button("Show 20 more unchanged lines above line 38").evaluate(node => node.focus({ preventScroll: true }));
     await page.keyboard.press("Enter");
     await status("Showing 20 unchanged lines, 18 to 37");
-    same({ ...calls.at(-1), id: 0, resource: "" }, { v: 9, id: 0, op: "context:read", resource: "", generation: 1, fileId: calls.at(-1).fileId, open: false, start: 18, count: 20, edge: "end" }, "one exact request");
+    const sent = calls.findLast(call => call.op === "context:read");
+    same({ ...sent, id: 0, resource: "" }, { v: 9, id: 0, op: "context:read", resource: "", generation: split ? 1 : 2, fileId: sent.fileId, open: false, start: 18, count: 20, edge: "end" }, "one exact request");
     same((await gapsOf(frame))[0], "17 unchanged lines|Show all", "a shorter gap");
     check(await focusedOn(frame) === "Show all 17 unchanged lines, 1 to 17", "focus on another button of the gap");
-    check(await scrollerTop(frame) > 0 && Math.abs(await gapTop() - top) < 1, "the row of the gap stays");
+    check(await scrollerTop(frame) > 0 && Math.abs(await gapTop() - top) < 1, `the row of the gap stays: ${await scrollerTop(frame)}, ${top} and ${await gapTop()}`);
 
     // The last lines above the change: lines before the visible part.
     await scrollTo(frame, ".diff-row, .split-row", 25, 0);
@@ -2417,9 +2476,9 @@ async function contextComparison({ page, frame, engine }) {
     }
 
     // The other view shows the same lines, without a request.
-    const sent = calls.length;
+    const requests = calls.length;
     await button(split ? "Unified" : "Side by side").click();
-    same([await gapsOf(frame), calls.length], [[], sent], "the other view keeps the lines");
+    same([await gapsOf(frame), calls.length], [[], requests], "the other view keeps the lines");
     await button(split ? "Side by side" : "Unified").click();
 
     // Copied code is the file itself.
@@ -2430,10 +2489,13 @@ async function contextComparison({ page, frame, engine }) {
     else check(["story 86", "story 89", "second change", "story 98"].every(text => copied.includes(text)) && !copied.includes("unchanged"), "copied unified code across shown lines");
     await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
 
-    // Another file drops them.
+    // Another file does not hide them, and a refresh does.
     await selectFile(frame, "shop.js");
     await selectFile(frame, "story.txt");
-    same(await gapsOf(frame), whole, "a file starts closed");
+    same(await gapsOf(frame), [], "a file keeps its lines");
+    await refreshed(frame);
+    await fileShown(frame, fileButton(frame, "story.txt"));
+    same(await gapsOf(frame), whole, "a file starts closed after a refresh");
   }
 
   // Copied code beside a gap has nothing of its row.
@@ -2454,7 +2516,7 @@ async function contextComparison({ page, frame, engine }) {
     }
     same(await frame.locator(".function-row").evaluateAll(nodes => nodes.map(node => [node.textContent, node.nextElementSibling.querySelector(".new-number").textContent])), [["Modified wide()", "42"]], "the label above the first line");
     await frame.locator("button.function-entry").press("Enter");
-    check(await frame.locator("[data-function='0']").evaluate(node => document.activeElement === node && Math.abs(node.getBoundingClientRect().top - node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom) <= 1), "the jump leads to the label");
+    check(await frame.locator("[data-function='0']").evaluate(node => document.activeElement === node && Math.abs(node.getBoundingClientRect().top - node.closest(".file-detail").querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom) <= 1), "the jump leads to the label");
   }
 
   // The next page keeps shown lines. There is no gap after the last loaded row.
@@ -2555,8 +2617,9 @@ async function largeList(page, launch, engine) {
   const backend = await generatedBackend(page, 2000, true);
   const last = gate(call => call.op === "diff:manifest" && call.after === 2 * pageFiles);
   backend.hold = last.hold;
+  await showAlone(page);
   await page.goto(launch, { waitUntil: "domcontentloaded" });
-  const frame = page.frameLocator("iframe");
+  const frame = aloneIn(page.frameLocator("iframe"));
   await within(last.waiting, 8000);
   await frame.locator("#status").filter({ hasText: "Reading changed files… 1,400 of 2,000" }).waitFor();
   check(await frame.locator(".file-button").count() === 0 && await frame.locator(".file-panel").count() === 0, "no partial list");
@@ -2581,11 +2644,11 @@ async function largeList(page, launch, engine) {
   const panel = frame.locator(".file-panel");
   const scrollTop = () => panel.evaluate(node => node.scrollTop);
   const focused = () => frame.locator("body").evaluate(() => document.activeElement?.getAttribute("data-file-id"));
-  const button = id => frame.locator(`[data-file-id="${id}"]`);
+  const button = id => frame.locator(`.file-button[data-file-id="${id}"]`);
   const shown = async id => {
     await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
     await frame.locator(".line-text").filter({ hasText: `generated line for ${id}` }).waitFor();
-    check(await button(id).getAttribute("aria-pressed") === "true", "selection shown");
+    check(await button(id).getAttribute("aria-current") === "true", "selection shown");
   };
 
   // Keyboard: focus and scroll position stay while the detail is read and shown.
@@ -2596,7 +2659,8 @@ async function largeList(page, launch, engine) {
   backend.hold = detail.hold;
   await page.keyboard.press("Enter");
   await within(detail.waiting, 8000);
-  await frame.locator("#status").filter({ hasText: "Reading file detail" }).waitFor();
+  await frame.locator(".card .loading").waitFor();
+  check(await frame.locator("#status").textContent() === "Comparison ready", "a file that loads does not change the status");
   check(await focused() === "f1500" && await scrollTop() === before, "focus and scroll kept while reading");
   detail.release();
   await shown("f1500");
@@ -2618,7 +2682,7 @@ async function largeList(page, launch, engine) {
     node.addEventListener("click", () => {
       const started = performance.now();
       const observer = new MutationObserver(() => {
-        if (!document.querySelector(".line-text")?.textContent.includes("generated line for f2000")) return;
+        if (!document.querySelector("[data-alone] .line-text")?.textContent.includes("generated line for f2000")) return;
         observer.disconnect();
         requestAnimationFrame(() => setTimeout(() => { window.detailTime = performance.now() - started; }));
       });
@@ -2736,7 +2800,7 @@ const listHead = frame => frame.locator(".file-head").evaluate(head => {
 });
 // Whether the selected file, or the marked folder, is inside the visible part of the list.
 const inView = frame => frame.locator(".file-panel").evaluate(panel => {
-  const row = panel.querySelector(".file-button[aria-pressed=true], .folder-button.marked").getBoundingClientRect();
+  const row = panel.querySelector(".file-button[aria-current=true], .folder-button.marked").getBoundingClientRect();
   return row.top >= panel.querySelector(".file-head").getBoundingClientRect().bottom - 0.5 && row.bottom <= panel.getBoundingClientRect().bottom + 0.5;
 });
 
@@ -2882,8 +2946,8 @@ async function hidingList({ page, frame, engine, repository: { git } }) {
   const focused = () => toggle.evaluate(node => node === document.activeElement);
   // The first line below the bar, and how far it is from the bar.
   const place = () => frame.locator(".file-detail").evaluate(scroller => {
-    const top = scroller.querySelector(".detail-bar").getBoundingClientRect().bottom;
-    const row = [...scroller.querySelectorAll(".diff-row, .split-row")].find(row => row.getBoundingClientRect().bottom > top + 1);
+    const top = scroller.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
+    const row = [...scroller.querySelectorAll("[data-alone] .diff-row, [data-alone] .split-row")].find(row => row.getBoundingClientRect().bottom > top + 1);
     return [row.querySelector(".new-number").textContent || row.querySelector(".old-number").textContent, Math.round(row.getBoundingClientRect().top - top), Math.round(row.getBoundingClientRect().height)];
   });
   check(await toggle.getAttribute("aria-expanded") === "true" && await frame.locator(".viewer-toolbar > *").first().getAttribute("class") === "list-button", "at the start of the header");
@@ -2897,8 +2961,8 @@ async function hidingList({ page, frame, engine, repository: { git } }) {
       // In the middle of the diff, and a few pixels into a line.
       await scroller.evaluate(node => {
         node.scrollTop = 0;
-        const bar = node.querySelector(".detail-bar").getBoundingClientRect().bottom;
-        const rows = node.querySelectorAll(".diff-row, .split-row");
+        const bar = node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
+        const rows = node.querySelectorAll("[data-alone] .diff-row, [data-alone] .split-row");
         node.scrollTop = rows[Math.floor(rows.length / 2)].getBoundingClientRect().top - bar + 7;
       });
       const before = await place();
@@ -3067,7 +3131,7 @@ const copyOf = (frame, how) => frame.locator(".file-path").evaluate((heading, ho
   }
   if (how === "name") range.selectNodeContents(heading.querySelector(".path-name"));
   if (how === "beyond") range.setEndAfter(heading);
-  if (how === "code") range.selectNodeContents(document.querySelector(".line-text"));
+  if (how === "code") range.selectNodeContents(document.querySelector("[data-alone] .line-text"));
   getSelection().removeAllRanges();
   getSelection().addRange(range);
   const written = [], event = new Event("copy", { bubbles: true, cancelable: true });
@@ -3118,7 +3182,7 @@ async function spacedNames({ page, frame, engine }) {
   const choose = async path => {
     await frame.locator(`.file-button[title="${path}"]`).click();
     await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
-    await frame.locator(`.file-button[title="${path}"][aria-pressed=true]`).waitFor();
+    await frame.locator(`.file-button[title="${path}"][aria-current=true]`).waitFor();
   };
   for (const path of spacedPaths) {
     await choose(path);
@@ -3404,7 +3468,7 @@ async function cardComparison({ page, frame, engine }) {
   page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/api/rpc")) requests.push(request.postDataJSON().op); });
   const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
   const button = name => frame.getByRole("button", { name, exact: true });
-  const card = frame.locator(".card:not([data-decoy])");
+  const card = frame.locator(".card");
   const panel = frame.locator(".file-detail");
   const fold = card.locator(".fold");
   const rows = card.locator(".diff-row, .split-row");
@@ -3413,18 +3477,12 @@ async function cardComparison({ page, frame, engine }) {
   // Where the card and its header are, from the top of the panel.
   const place = () => card.evaluate(node => {
     const from = node.closest(".file-detail").getBoundingClientRect().top;
-    const header = node.querySelector(".detail-bar").getBoundingClientRect();
+    const header = node.querySelector("[data-alone] .detail-bar").getBoundingClientRect();
     return { card: Math.round(node.getBoundingClientRect().top - from), header: Math.round(header.top - from), height: Math.round(header.height), cardHeight: Math.round(node.getBoundingClientRect().height) };
   });
-  // Copies of the card before and after it, as other files would be.
-  const surround = () => card.evaluate(node => {
-    for (const where of ["before", "after"]) {
-      const copy = node.cloneNode(true);
-      copy.setAttribute("data-decoy", "");
-      node[where](copy);
-    }
-  });
-  const alone = () => frame.locator("[data-decoy]").evaluateAll(nodes => nodes.forEach(node => node.remove()));
+  // With the cards of the other files before and after it, or alone.
+  const surround = () => frame.locator("html").evaluate(node => node.setAttribute("data-neighbors", ""));
+  const alone = () => frame.locator("html").evaluate(node => node.removeAttribute("data-neighbors"));
   const uniqueIds = () => frame.locator("[id]").evaluateAll(nodes => new Set(nodes.map(node => node.id)).size === nodes.length);
 
   await selectFile(frame, "seven.js");
@@ -3433,7 +3491,7 @@ async function cardComparison({ page, frame, engine }) {
   const look = await card.evaluate(node => {
     const style = element => getComputedStyle(element);
     const framed = [...node.querySelectorAll(".function-list, .diff-table, .notice")].filter(part => style(part).borderLeftWidth !== "0px" || style(part).borderRadius !== "0px");
-    return [style(node).borderTopWidth, style(node).borderTopLeftRadius, style(node).overflowX, style(node).overflowY, style(node.querySelector(".detail-bar")).backgroundColor, framed.length];
+    return [style(node).borderTopWidth, style(node).borderTopLeftRadius, style(node).overflowX, style(node).overflowY, style(node.querySelector("[data-alone] .detail-bar")).backgroundColor, framed.length];
   });
   same(look, ["1px", "6px", "clip", "clip", "rgb(246, 248, 250)", 0], "the card");
   same((await place()).height, 44, "the height of the header");
@@ -3476,13 +3534,13 @@ async function cardComparison({ page, frame, engine }) {
 
   // A jump to a function that was not shown, in a card after another one.
   await selectFile(frame, "seven.js");
-  await button("Show all 7 functions").click();
+  check(await button("Show all 7 functions").count() === 0, "the file still shows all functions");
   await surround();
   for (const [index, key] of [[6, undefined], [1, "Enter"]]) {
     const entry = card.locator("button.function-entry").nth(index);
     if (key) await entry.press(key); else await entry.evaluate(node => node.click());
     const jumped = await card.locator(`[data-function="${index}"]`).evaluate(node => {
-      const bar = node.closest(".card").querySelector(".detail-bar").getBoundingClientRect();
+      const bar = node.closest(".card").querySelector("[data-alone] .detail-bar").getBoundingClientRect();
       return { focused: document.activeElement === node, under: Math.round(node.getBoundingClientRect().top - bar.bottom) };
     });
     check(jumped.focused && Math.abs(jumped.under) <= 1, `the jump to function ${index} in its own card: ${JSON.stringify(jumped)}`);
@@ -3536,7 +3594,6 @@ async function cardComparison({ page, frame, engine }) {
 
   // Collapsing at the top: only the header, and no request.
   await top();
-  await button("Show all 7 functions").click({ timeout: 500 }).catch(() => {});
   const shown = await rows.count();
   const state = async () => [await rows.count(), await card.locator(".function-list > li").count(), await card.locator(".gap-row").count()];
   const kept = await state();
@@ -3579,20 +3636,6 @@ async function cardComparison({ page, frame, engine }) {
   await fold.evaluate(node => node.click());
   check(above < -10 && Math.abs((await place()).card - above) <= 1, `expanding keeps the place: ${above} and ${(await place()).card}`);
   await alone();
-
-  // While a file is read, the list is not available, and does not expand it.
-  const held = gate(call => call.op === "diff:detail");
-  await page.route("**/api/rpc", async route => { await held.hold(route.request().postDataJSON()); await route.continue(); });
-  await fileButton(frame, "six.js").click();
-  await within(held.waiting, 8000);
-  await fold.click();
-  await fileButton(frame, "six.js").evaluate(node => node.click());
-  same(await fold.getAttribute("aria-expanded"), "false", "collapsed while it is read");
-  held.release();
-  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
-  same(await fold.getAttribute("aria-expanded"), "false", "collapsed after it is read");
-  await page.unroute("**/api/rpc");
-  await selectFile(frame, "seven.js");
 
   // The state belongs to the file. Choosing a file in the list expands it.
   await top();
@@ -3658,6 +3701,860 @@ async function cardComparison({ page, frame, engine }) {
   await page.setViewportSize({ width: 1280, height: 720 });
 }
 
+// US-052: every file in one panel. All code is invented. These scenarios look at
+// the real panel, with all of its cards.
+const areaOf = number => `area-${String(Math.ceil(number / 10)).padStart(2, "0")}`;
+const nameOf = number => number % 10 === 5 ? `${areaOf(number)}/f-${String(number).padStart(3, "0")}/package-lock.json` : `${areaOf(number)}/f-${String(number).padStart(3, "0")}.${number % 10 === 3 ? "bin" : number % 10 === 7 ? "link" : "txt"}`;
+const panelFiles = 100;
+// Files of 20 to 360 lines, with changes far enough apart for hidden lines.
+// Every sixth line wraps side by side.
+const panelLine = (number, line, word) => `file ${number} line ${line} ${word}${line % 6 === 0 ? " and many more words that need a second and a third row side by side".repeat(2) : ""}`;
+const panelText = (number, version) => Array.from({ length: [360, 90, 45, 0, 30, 0, 20, 0, 290, 140][number % 10] }, (_, index) => {
+  const line = index + 1;
+  return panelLine(number, line, version === 1 && (line % 40) > 6 && (line % 40) < 30 ? "after" : "same");
+}).join("\n") + "\n";
+function preparePanel({ git, write, blob, stage }) {
+  git("rm", "--quiet", "-r", "-f", "--cached", ".");
+  // It does not change, so it is not listed.
+  write("edited.txt", "the same\n");
+  git("add", "edited.txt");
+  const links = version => Array.from({ length: panelFiles }, (_, index) => index + 1).filter(number => number % 10 === 7).map(number => ["120000", blob(`target-${version}-${number}`), nameOf(number)]);
+  for (const version of [0, 1]) {
+    for (let number = 1; number <= panelFiles; number++) {
+      if (number % 10 === 7) continue;
+      write(nameOf(number), number % 10 === 3 ? Buffer.from(`\0${version}`) : number % 10 === 5 ? `{"version": ${version}}\n` : panelText(number, version));
+    }
+    git("add", ...Array.from({ length: 10 }, (_, index) => areaOf(index * 10 + 1)));
+    stage(links(version));
+    if (version === 0) git("commit", "--quiet", "-m", "panel");
+  }
+}
+
+// What the scenarios do and measure inside the viewer.
+async function panelTools(page) {
+  const child = page.frames().find(candidate => candidate !== page.mainFrame());
+  await child.evaluate(() => {
+    const panel = () => document.querySelector(".file-detail");
+    const cards = () => [...document.querySelectorAll(".card")];
+    const from = node => node.getBoundingClientRect().top - panel().getBoundingClientRect().top;
+    const tools = window.tools = {
+      panel, cards, from,
+      card: fileId => document.querySelector(`.card[data-file-id="${fileId}"]`),
+      // The first line that can be seen below the docked header, or the first card.
+      first() {
+        const height = panel().clientHeight;
+        const start = panel().getBoundingClientRect().top;
+        const visible = cards().filter(card => { const box = card.getBoundingClientRect(); return box.bottom > start && box.top < start + height; });
+        for (const card of visible) {
+          if (card.classList.contains("collapsed")) continue;
+          const row = [...card.querySelectorAll(".diff-row, .split-row, .gap-row")].find(row => from(row) + row.getBoundingClientRect().height > 45);
+          if (row && from(row) < height) return row;
+        }
+        return visible[0];
+      },
+      // Whether every file near the visible part is loaded.
+      idle: () => {
+        const box = panel().getBoundingClientRect();
+        return [...document.querySelectorAll(".card:not(.collapsed) .loading")].every(node => {
+          const { top, bottom } = node.closest(".card").getBoundingClientRect();
+          return bottom <= box.top - box.height - 2 || top >= box.bottom + box.height;
+        });
+      },
+      current: () => document.querySelector(".file-button[aria-current=true]")?.dataset.fileId,
+      frames: async count => { for (let index = 0; index < count; index++) await new Promise(resolve => requestAnimationFrame(resolve)); },
+      // Looks at the same line in every frame. `pause` is for what a person does.
+      watch() {
+        const moves = [];
+        const waiting = new Map();
+        let last, going = true, list = document.querySelector(".cards");
+        // The header of a chosen file stays at the top, and else the first line stays.
+        const note = () => {
+          // After a refresh, the same file is at the top as if it was chosen.
+          if (list !== document.querySelector(".cards")) { list = document.querySelector(".cards"); watching.chosen = tools.current(); }
+          const card = watching.chosen && tools.card(watching.chosen);
+          const node = card && Math.abs(from(card)) < 1 ? card : tools.first();
+          for (const asked of waiting.keys()) waiting.set(asked, { top: from(asked), visible: from(asked) + asked.offsetHeight > 0 && from(asked) < panel().clientHeight });
+          last = node && { node, top: from(node), end: from(node) + node.offsetHeight, followed: from(node) < 0 && node.nextElementSibling?.matches(".card") && from(node.nextElementSibling) < panel().clientHeight };
+          // It can still get there with its own detail.
+          if (card && node !== card && card.querySelector(".loading")) last = undefined;
+        };
+        const look = () => {
+          if (!going) return;
+          // A person waits for the content that takes the place of a notice. Its
+          // header stays, and only what follows it can move.
+          let asked = false;
+          for (const [card, { top, visible }] of waiting) {
+            if (card.isConnected && card.querySelector(".load-diff")) continue;
+            waiting.delete(card);
+            if (!card.isConnected || !visible) continue;
+            if (Math.abs(from(card) - top) >= 1 && top + card.offsetHeight >= 46) moves.push(`the header of ${card.dataset.fileId}: ${top} to ${from(card)}`);
+            asked ||= Boolean(last && card.compareDocumentPosition(last.node) & Node.DOCUMENT_POSITION_FOLLOWING);
+          }
+          if (last && last.node.isConnected && last.node.getClientRects().length > 0) {
+            const now = from(last.node);
+            // Without a line, a card ends where it ended if it became too short to be
+            // seen, or if its header is above and other cards are visible below it.
+            const height = last.node.offsetHeight;
+            const short = last.node.matches(".card") && Math.abs(now + height - last.end) < 1 && (last.followed || last.top + height < 46);
+            if (Math.abs(now - last.top) >= 1 && !short && !asked) moves.push(`${last.node.textContent.slice(0, 40)}: ${last.top} to ${now}`);
+          }
+          note();
+          requestAnimationFrame(look);
+        };
+        const watching = {
+          chosen: undefined,
+          // Runs what a person does, which can move the code. Its effect is over
+          // when it returns.
+          person(act) { act(); note(); },
+          asked(card) { waiting.set(card, {}); },
+          end() { going = false; return moves; },
+        };
+        look();
+        return watching;
+      },
+    };
+  });
+  const idle = () => child.waitForFunction(() => window.tools.idle());
+  return { child, idle, inside: (action, value) => child.evaluate(action, value) };
+}
+// Every request of the viewer. Replies can be made to wait.
+async function panelRequests(page) {
+  const requests = { calls: [], delay: undefined, details: () => requests.calls.filter(call => call.op === "diff:detail").map(call => call.fileId) };
+  await page.route("**/api/rpc", async route => {
+    const call = route.request().postDataJSON();
+    requests.calls.push(call);
+    await requests.delay?.(call);
+    await route.continue().catch(() => {});
+  });
+  return requests;
+}
+const pause = (least, most) => { let seed = 7; return () => new Promise(resolve => { seed = seed * 1103515245 % 2147483647; setTimeout(resolve, least + seed % (most - least)); }); };
+const connected = async (page, what) => check(await page.locator("#status").textContent() === "Session connected", `the session goes on: ${what}`);
+
+async function panelLoads({ page, frame, engine }) {
+  const { inside, idle } = await panelTools(page);
+  await idle();
+  const requests = await panelRequests(page);
+  // The comparison is read again, now with every request seen.
+  await refreshed(frame);
+  await idle();
+  const list = await frame.locator(".card").evaluateAll(cards => cards.map(card => card.dataset.fileId));
+  same(await frame.locator(".file-button").evaluateAll(buttons => buttons.map(button => button.dataset.fileId)), list, "one card for each file, in the order of the list");
+  check(list.length === panelFiles && await frame.locator(".card h2").count() === panelFiles, "one heading for each file");
+  same(await frame.locator(".card").evaluateAll(cards => cards.every(card => card.getAttribute("aria-label") === card.querySelector("h2").textContent)), true, "a card is named by its path");
+  const start = requests.details();
+  same(start, list.slice(0, start.length), "the first files, in their order");
+  check(start.length >= 3 && start.length <= 8, `only files near the visible part: ${start.length}`);
+  await inside(() => window.tools.frames(30));
+  check(requests.details().length === start.length, "nothing more without scrolling");
+  await connected(page, "start");
+
+  // A jump far down loads the files there, and none on the way.
+  await inside(() => { window.tools.panel().scrollTop = window.tools.panel().scrollHeight * 0.6; });
+  await idle();
+  const jumped = requests.details().slice(start.length).map(fileId => list.indexOf(fileId));
+  check(jumped.length > 0 && jumped.length <= 12 && Math.min(...jumped) > 30, `only the files at the new place: ${jumped}`);
+  check(new Set(requests.details()).size === requests.details().length, "no file is read twice");
+
+  // The end, by the wheel, the keyboard and the scroll bar.
+  const atEnd = () => inside(() => { const node = window.tools.panel(); return node.scrollTop + node.clientHeight >= node.scrollHeight - 1; });
+  const complete = async how => {
+    await idle();
+    check(await inside(() => { const last = window.tools.cards().at(-1), box = last.getBoundingClientRect(); return !last.querySelector(".loading") && box.bottom <= innerHeight && innerHeight - box.bottom < 40; }), `the last file ends the panel, by ${how}`);
+    check(await inside(() => document.querySelector(".room").offsetHeight) === 0, `no empty room at the end, by ${how}`);
+    await connected(page, how);
+  };
+  const reach = async (how, step, frames = 1) => {
+    await inside(() => { window.tools.panel().scrollTop = 0; });
+    await inside(() => window.tools.frames(2));
+    let place = -1, still = 0;
+    for (let index = 0; index < 1500; index++) {
+      await step(index);
+      await inside(count => window.tools.frames(count), frames);
+      if (await atEnd() && await inside(() => window.tools.idle())) {
+        // A file that loaded just now can have moved the end.
+        await inside(() => window.tools.frames(3));
+        if (await atEnd()) break;
+      }
+      // Seldom, WebKit ignores all turns of the wheel in one direction, for a reason
+      // that is not known. A turn the other way ends that. It must not go unseen.
+      const now = await inside(() => window.tools.panel().scrollTop);
+      still = now === place ? still + 1 : 0;
+      place = now;
+      if (engine === "webkit" && how === "the wheel" && still === 60) {
+        console.log(`  NOTE webkit ignored 60 turns of the wheel at ${now}`);
+        await page.mouse.wheel(0, -300);
+        still = 0;
+      }
+    }
+    check(await atEnd(), `the end is reached by ${how}`);
+    await complete(how);
+  };
+  await page.mouse.move(800, 400);
+  await reach("the wheel", () => page.mouse.wheel(0, 1500));
+  await inside(() => { window.tools.panel().scrollTop = 0; });
+  await inside(() => window.tools.frames(2));
+  await frame.locator(".card").first().locator("code.line-text").first().click();
+  // A press during the movement of an earlier one can have no effect.
+  // WebKit stops up to 41 pixels before the end if the content grows while End
+  // scrolls, also on a page without any script that scrolls. A key upwards helps.
+  const again = index => engine === "webkit" && index % 10 === 9;
+  await reach("the keyboard", index => page.keyboard.press(index < 12 ? "Space" : again(index) ? "PageUp" : "End"), 12);
+  await reach("the scroll bar", () => inside(() => { window.tools.panel().scrollTop += 20000; }));
+  check(new Set(requests.details()).size === requests.details().length, "no file is read twice");
+  check(await frame.locator("[id]").evaluateAll(nodes => new Set(nodes.map(node => node.id)).size === nodes.length), "no ID twice");
+  check(await frame.locator(".diff-row, .split-row").count() > 500, "many rows are there");
+  if (engine === "chromium") console.log(`  requests at the start ${start.length}, after the jump ${jumped.length}`);
+}
+panelLoads.panel = true;
+
+// The code does not move by itself: after a jump, and while the reader scrolls up
+// into files that are loaded at that moment. Checked in every frame.
+async function panelStays({ page, frame }) {
+  const { inside, idle } = await panelTools(page);
+  await idle();
+  const requests = await panelRequests(page);
+  for (const [split, least, most] of [[true, 0, 0], [true, 40, 160], [false, 20, 90]]) {
+    await frame.getByRole("button", { name: split ? "Side by side" : "Unified", exact: true }).click();
+    await refreshed(frame);
+    requests.delay = most ? pause(least, most) : undefined;
+    const what = `${split ? "side by side" : "unified"}, replies after ${least} to ${most} ms`;
+    const before = requests.details().length;
+    const result = await inside(async () => {
+      const { tools } = window, panel = tools.panel();
+      panel.scrollTop = panel.scrollHeight * 0.7;
+      const watch = tools.watch();
+      const until = async (test, limit) => { for (let frame = 0; frame < limit && !test(); frame++) await tools.frames(1); return test(); };
+      await until(tools.idle, 900);
+      const jumped = watch.end();
+      // Upwards, a few pixels in each frame, and with short stops.
+      const up = tools.watch(), wrong = [];
+      let steps = 0, seen = new Set();
+      for (; steps < 900 && panel.scrollTop > 0 && seen.size < 16; steps++) {
+        up.person(() => {
+          const node = tools.first(), top = tools.from(node), at = panel.scrollTop;
+          panel.scrollBy(0, -67);
+          const moved = tools.from(node) - top;
+          if (Math.abs(moved - (at - panel.scrollTop)) >= 1) wrong.push([moved, at - panel.scrollTop]);
+        });
+        await tools.frames(steps % 40 === 39 ? 12 : 1);
+        seen.add(tools.current());
+      }
+      return { jumped, moves: up.end(), wrong, steps, seen: seen.size };
+    });
+    same([result.jumped, result.moves, result.wrong], [[], [], []], `nothing moves, ${what}`);
+    check(result.seen >= 10 && requests.details().length - before >= 8, `many files were passed: ${result.seen} in ${result.steps} steps, ${what}`);
+    await connected(page, what);
+  }
+  requests.delay = undefined;
+
+  // The wheel, which scrolls on its own thread. A line moves only with it: down.
+  await refreshed(frame);
+  requests.delay = pause(10, 80);
+  await inside(() => { window.tools.panel().scrollTop = window.tools.panel().scrollHeight * 0.5; });
+  await page.mouse.move(800, 400);
+  await inside(() => {
+    const { tools } = window;
+    let last, going = true;
+    window.back = [];
+    const look = () => {
+      if (!going) return;
+      if (last?.node.isConnected) {
+        // Without a line, a card can keep its end instead of its header.
+        const by = tools.from(last.node) - last.top, ends = by + last.node.offsetHeight - last.height;
+        const far = by => by < -1 || by > 700;
+        if (far(by) && !(last.node.matches(".card") && !far(ends))) window.back.push(`${last.node.className} ${Math.round(by)}, its end ${Math.round(ends)}`);
+      }
+      const node = tools.first();
+      last = { node, top: tools.from(node), height: node.offsetHeight };
+      requestAnimationFrame(look);
+    };
+    look();
+    window.stopLooking = () => { going = false; return window.back; };
+  });
+  for (let turn = 0; turn < 60; turn++) { await page.mouse.wheel(0, -120); await inside(() => window.tools.frames(1)); }
+  await idle();
+  same(await inside(() => window.stopLooking()), [], "no jump back during the wheel");
+  await connected(page, "wheel");
+}
+panelStays.panel = true;
+
+// How the panel keeps its place where the files give it a reason to move.
+async function panelPlaces({ page, frame }) {
+  const { inside, idle } = await panelTools(page);
+  await idle();
+  const requests = await panelRequests(page);
+  const button = number => frame.locator(".file-button").and(frame.getByTitle(nameOf(number), { exact: true }));
+  const idOf = number => button(number).getAttribute("data-file-id");
+  const fold = async number => inside(fileId => window.tools.card(fileId).querySelector(".fold").click(), await idOf(number));
+  const topOf = async number => inside(fileId => window.tools.from(window.tools.card(fileId)), await idOf(number));
+  const isLoaded = async number => inside(fileId => !window.tools.card(fileId).querySelector(".loading"), await idOf(number));
+  const loaded = async number => child(page).waitForFunction(fileId => !window.tools.card(fileId).querySelector(".loading"), await idOf(number));
+  const room = () => inside(() => document.querySelector(".room").offsetHeight);
+  const scroll = async by => { await inside(by => { window.tools.panel().scrollTop += by; }, by); await inside(() => window.tools.frames(2)); await idle(); };
+  // Replies for some files wait until they are released.
+  const holding = async (...numbers) => {
+    const gates = new Map();
+    for (const number of numbers) {
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      gates.set(await idOf(number), { held, release });
+    }
+    requests.delay = call => call.op === "diff:detail" ? gates.get(call.fileId)?.held : undefined;
+    return async number => gates.get(await idOf(number)).release();
+  };
+
+  check(await inside(() => [...document.querySelectorAll(".diff-row, .split-row")].every(row => Number.isInteger(row.getBoundingClientRect().height))), "rows are whole pixels high");
+  check(await inside(() => ["none", undefined].includes(getComputedStyle(window.tools.panel()).overflowAnchor)), "the browser does not move the code too");
+
+  // The last file is collapsed at the end of the panel. Its header comes to the
+  // top, with empty room below, which goes as the reader scrolls away from it.
+  for (let turn = 0; turn < 4; turn++) await scroll(1e7);
+  check(await topOf(100) < -100, "within the last file");
+  await fold(100);
+  check(Math.abs(await topOf(100)) < 1 && await room() > 300, `the collapsed header stays in view: ${[await topOf(100), await room()]}`);
+  await scroll(-200);
+  const less = await room();
+  await scroll(-2000);
+  check(less > 0 && less < 500 && await room() === 0, `the empty room goes: ${[less, await room()]}`);
+
+  // A chosen file is above one that is loaded already, whose lines are visible
+  // while the chosen one still loads.
+  await refreshed(frame);
+  await idle();
+  await fold(61);
+  await button(62).click();
+  await idle();
+  check(await isLoaded(62) && !await isLoaded(61), "only the lower one is loaded");
+  let release = await holding(61);
+  await button(61).click();
+  check(Math.abs(await topOf(61)) < 1 && !await isLoaded(61), "chosen, and still loading");
+  await release(61);
+  await loaded(61);
+  check(Math.abs(await topOf(61)) < 1, `the chosen header stays above loaded lines: ${await topOf(61)}`);
+  requests.delay = undefined;
+
+  // A chosen file near the end, where the panel cannot scroll far enough.
+  const nearEnd = async () => {
+    await inside(() => { window.tools.panel().scrollTop = 0; });
+    await refreshed(frame);
+    await idle();
+    for (const number of [99, 100]) await fold(number);
+    const release = await holding(96, 97, 98);
+    await button(97).click();
+    await inside(() => window.tools.frames(2));
+    const top = await topOf(97);
+    check(top > 5 && !await isLoaded(97), `it cannot get to the top: ${top}`);
+    return { release, top };
+  };
+  let end = await nearEnd();
+  await end.release(97);
+  await loaded(97);
+  const own = await topOf(97);
+  check(own > 5 && !await isLoaded(96) && !await isLoaded(98), `nor with its own detail: ${own}`);
+  // Only the end of the file before it is visible, and no line of code. What
+  // follows that end stays when the file loads.
+  check(await topOf(96) < 0, "the header of the earlier file is above");
+  await end.release(96);
+  await loaded(96);
+  check(Math.abs(await topOf(97) - own) < 1, `an earlier file does not push it down: ${own} to ${await topOf(97)}`);
+  await end.release(98);
+  await loaded(98);
+  check(Math.abs(await topOf(97) - own) < 1, `another file does not take it there later: ${own} to ${await topOf(97)}`);
+  await idle();
+  requests.delay = undefined;
+  // The same after something that the person did in another file.
+  end = await nearEnd();
+  await fold(99);
+  check(Math.abs(await topOf(97) - end.top) < 1, `an action does not take it there: ${end.top} to ${await topOf(97)}`);
+  for (const number of [96, 97, 98]) await end.release(number);
+  await idle();
+  requests.delay = undefined;
+
+  // Hiding the list changes the width of the code. The first line stays where it
+  // is, also at the start of the panel, if something above it changes its height.
+  await inside(() => {
+    window.tools.panel().scrollTop = 0;
+    window.style = new CSSStyleSheet();
+    document.adoptedStyleSheets = [window.style];
+    window.style.replaceSync(".list-hidden .card:first-child .detail-bar { margin-bottom: 30px; }");
+  });
+  await inside(() => window.tools.frames(2));
+  const firstLine = await inside(() => window.tools.from(window.tools.first()));
+  for (let turn = 0; turn < 2; turn++) {
+    await frame.locator(".list-button").click();
+    check(Math.abs(await inside(() => window.tools.from(window.tools.first())) - firstLine) < 1, "the first line stays when the list is hidden or shown");
+  }
+
+  // Heights that are not whole pixels, such as with a zoom: many small roundings
+  // do not add up.
+  await inside(() => window.style.replaceSync(".card:not(.collapsed) { padding-bottom: 10.4px; }"));
+  await button(62).click();
+  await idle();
+  await scroll(200);
+  const drift = await inside(() => {
+    const { tools } = window, node = tools.first(), top = tools.from(node), above = tools.cards().slice(40, 55);
+    for (const card of above) card.querySelector(".fold").click();
+    return tools.from(node) - top;
+  });
+  check(Math.abs(drift) < 1, `small roundings do not add up: ${drift}`);
+  await connected(page, "places");
+}
+panelPlaces.panel = true;
+
+async function panelChoice({ page, frame }) {
+  const { inside, idle } = await panelTools(page);
+  await idle();
+  const requests = await panelRequests(page);
+  const button = number => frame.locator(".file-button").and(frame.getByTitle(nameOf(number), { exact: true }));
+  const idOf = number => button(number).getAttribute("data-file-id");
+  const headerOf = fileId => inside(fileId => Math.round(window.tools.from(window.tools.card(fileId)) * 100) / 100, fileId);
+  const state = fileId => inside(fileId => {
+    const { tools } = window;
+    return { top: Math.abs(tools.from(tools.card(fileId))) < 1, current: tools.current() === fileId, currents: document.querySelectorAll("[aria-current]").length, focus: document.activeElement?.dataset.fileId === fileId, pressed: document.querySelectorAll(".file-button[aria-pressed]").length };
+  }, fileId);
+  const chosen = { top: true, current: true, currents: 1, focus: true, pressed: 0 };
+  // Every frame while the files around the chosen one load.
+  const steady = fileId => inside(async fileId => {
+    const { tools } = window, off = [];
+    for (let frame = 0; frame < 600 && !tools.idle(); frame++) {
+      const top = tools.from(tools.card(fileId));
+      if (Math.abs(top) >= 1 || tools.current() !== fileId) off.push([top, tools.current()]);
+      await tools.frames(1);
+    }
+    return off;
+  }, fileId);
+
+  for (const [what, number] of [["near the end", 90], ["far above", 11], ["next to it", 12], ["a binary file", 63], ["a closed file", 45]]) {
+    requests.delay = pause(20, 80);
+    const fileId = await idOf(number);
+    const sent = requests.calls.length;
+    const loaded = await inside(fileId => !window.tools.card(fileId).querySelector(".loading"), fileId);
+    await button(number).click();
+    same(await state(fileId), chosen, `the chosen file, ${what}`);
+    same(await steady(fileId), [], `its header stays, ${what}`);
+    same(await state(fileId), chosen, `the chosen file after the others, ${what}`);
+    const next = requests.calls.slice(sent).map(call => call.fileId);
+    check(loaded ? !next.includes(fileId) : next.indexOf(fileId) >= 0 && next.indexOf(fileId) <= 1, `it is requested next, ${what}: ${next}`);
+    check(await frame.locator("#status").textContent() === "Comparison ready", "choosing says nothing in the status");
+  }
+
+  // The reader scrolls: then the file at the top is the current one, and in view in the list.
+  await page.mouse.move(800, 400);
+  await page.mouse.wheel(0, 900);
+  await child(page).waitForFunction(fileId => window.tools.current() !== fileId, await idOf(45));
+  for (const share of [0.2, 0.9, 0.5]) {
+    await inside(share => { window.tools.panel().scrollTop = window.tools.panel().scrollHeight * share; }, share);
+    await idle();
+    await inside(() => window.tools.frames(2));
+    const { expected, current, shown } = await inside(() => {
+      const { tools } = window;
+      const row = document.querySelector("[aria-current=true]").getBoundingClientRect(), list = document.querySelector(".file-panel").getBoundingClientRect(), head = document.querySelector(".file-head").getBoundingClientRect();
+      return { expected: tools.cards().find(card => tools.from(card) + card.offsetHeight > 1).dataset.fileId, current: tools.current(), shown: row.top >= head.bottom - 1 && row.bottom <= list.bottom + 1 };
+    });
+    check(expected === current && shown, `the file at the top is the current one: ${[expected, current, shown]}`);
+  }
+
+  // The last file cannot reach the top. It is the current one until the reader scrolls.
+  const last = await idOf(100);
+  await button(100).click();
+  await idle();
+  const end = await state(last);
+  same([end.current, end.currents, end.focus], [true, 1, true], "the last file is the current one");
+  const place = await headerOf(last);
+  await inside(() => window.tools.frames(5));
+  check(await headerOf(last) === place && await inside(() => document.querySelector(".room").offsetHeight) === 0, "it stays, without empty room");
+  await page.mouse.move(800, 400);
+  await page.mouse.wheel(0, -200);
+  await child(page).waitForFunction(fileId => window.tools.current() !== fileId, last);
+
+  // A collapsed file is expanded, and one in a closed folder is chosen before the
+  // folder closes: the folder is marked.
+  const collapsedId = await idOf(21);
+  await button(21).click();
+  await idle();
+  await inside(fileId => window.tools.card(fileId).querySelector(".fold").click(), collapsedId);
+  check(await inside(fileId => window.tools.card(fileId).classList.contains("collapsed"), collapsedId), "collapsed");
+  await button(80).click();
+  await idle();
+  await button(21).click();
+  same(await state(collapsedId), chosen, "a collapsed file");
+  check(!await inside(fileId => window.tools.card(fileId).classList.contains("collapsed"), collapsedId), "it is expanded");
+  const closing = folder(frame, "area-07");
+  await closing.click();
+  await inside(() => { const { tools } = window; const card = tools.cards().find(card => card.getAttribute("aria-label").startsWith("area-07/f-064")); tools.panel().scrollTop += tools.from(card) + 5; });
+  await inside(() => window.tools.frames(2));
+  await idle();
+  check(await closing.evaluate(node => node.classList.contains("marked")) && await frame.locator("[aria-current]").count() === 0, "the closed folder of the current file is marked");
+  await closing.click();
+  await button(66).click();
+  same(await state(await idOf(66)), chosen, "a file of the folder that is open again");
+
+  // Several choices while a reply waits: the present request ends, and then the
+  // last choice is next.
+  await refreshed(frame);
+  await idle();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const reached = gate(call => call.op === "diff:detail");
+  requests.delay = call => { void reached.hold(call); return held; };
+  const sent = requests.calls.length;
+  await button(31).click();
+  await within(reached.waiting, 8000);
+  for (const number of [71, 42, 88, 52]) await button(number).click();
+  const lastId = await idOf(52);
+  same(await state(lastId), chosen, "the last choice is shown at once");
+  check(await frame.locator(`.card[data-file-id="${lastId}"] .loading`).isVisible(), "while it loads, it says so");
+  release();
+  requests.delay = undefined;
+  same(await steady(lastId), [], "it stays");
+  await idle();
+  const order = requests.details().slice(-(requests.calls.length - sent));
+  same(order.slice(0, 2), [await idOf(31), lastId], "the present request, and then the last choice");
+  for (const number of [71, 88]) check(!order.includes(await idOf(number)), "an earlier choice is not read");
+
+  // A choice during a refresh, and the same path after it.
+  const refreshing = gate(call => call.op === "diff:refresh");
+  requests.delay = refreshing.hold;
+  await frame.locator("#refresh").click();
+  await within(refreshing.waiting, 8000);
+  await button(34).click();
+  same(await state(await idOf(34)), chosen, "a file can be chosen during a refresh");
+  refreshing.release();
+  await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+  await idle();
+  const again = await state(await idOf(34));
+  same([again.top, again.current], [true, true], "the same path is at the top after a refresh");
+  await inside(() => { window.tools.panel().scrollTop = 0; });
+  await refreshed(frame);
+  check(await inside(() => window.tools.panel().scrollTop) === 0 && await inside(() => window.tools.current() === window.tools.cards()[0].dataset.fileId), "the beginning stays the beginning");
+  await connected(page, "choices");
+}
+panelChoice.panel = true;
+const child = page => page.frames().find(candidate => candidate !== page.mainFrame());
+
+// What a person asks for, while files load by themselves.
+async function panelActions({ page, frame, repository: { conflict, git } }) {
+  const { inside, idle } = await panelTools(page);
+  await idle();
+  const requests = await panelRequests(page);
+  const button = number => frame.locator(".file-button").and(frame.getByTitle(nameOf(number), { exact: true }));
+  const cardOf = number => frame.locator(`article[aria-label="${nameOf(number)}"]`);
+  const status = text => frame.locator("#status").filter({ hasText: text }).waitFor();
+  const disabled = locator => locator.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-disabled")).join());
+  await button(45).click();
+  await idle();
+  // The reader scrolls, and a file further up waits for its reply.
+  const first = gate(call => call.op === "diff:detail" && !call.open);
+  requests.delay = first.hold;
+  await inside(() => { window.tools.panel().scrollTop -= 900; });
+  await within(first.waiting, 8000);
+  const load = cardOf(45).locator(".load-diff");
+  same([await disabled(load), await disabled(frame.locator("#refresh")), await frame.locator("#status").textContent()], ["false", "false", "Comparison ready"], "a file that loads by itself disables nothing and says nothing");
+  await load.evaluate(node => { node.focus({ preventScroll: true }); node.click(); });
+  await status("Reading file detail…");
+  same([await disabled(load), await disabled(frame.locator("#refresh"))], ["true", "true"], "while an action waits, no other one can be asked for");
+  const waiting = requests.calls.length;
+  await load.evaluate(node => node.click());
+  await frame.locator("#refresh").evaluate(node => node.click());
+  check(requests.calls.length === waiting, "nothing is sent early");
+  requests.delay = undefined;
+  first.release();
+  await cardOf(45).locator(".diff-table").waitFor();
+  await status("Comparison ready");
+  const next = requests.calls[waiting];
+  same([next.op, next.open], ["diff:detail", true], "the action goes before the files that load by themselves");
+  check(await cardOf(45).evaluate(node => document.activeElement === node.querySelector(".detail-content")), "the focus goes to the loaded diff");
+
+  // Hidden lines in one file, while another file has its own.
+  await button(10).click();
+  await idle();
+  const before = await cardOf(10).locator(".diff-row, .split-row").count();
+  await cardOf(10).locator(".gap-button").first().click();
+  await status(/^Showing /);
+  const rows = await cardOf(10).locator(".diff-row, .split-row").count();
+  check(rows > before, "lines shown");
+  await button(20).click();
+  await idle();
+  await button(10).click();
+  check(await cardOf(10).locator(".diff-row, .split-row").count() === rows, "an earlier file keeps its lines");
+
+  // A refresh that fails keeps everything, and files go on loading.
+  conflict("conflicted.txt");
+  await frame.locator("#refresh").click();
+  await status("such as unresolved conflicts");
+  check(await cardOf(10).locator(".diff-row, .split-row").count() === rows, "a failed refresh keeps the lines");
+  await inside(() => { window.tools.panel().scrollTop = window.tools.panel().scrollHeight * 0.8; });
+  await idle();
+  check((await frame.locator("#status").textContent()).includes("such as unresolved conflicts"), "files that load do not replace the message");
+  git("rm", "--quiet", "--cached", "conflicted.txt");
+  await refreshed(frame);
+  await idle();
+  await connected(page, "actions");
+}
+panelActions.panel = true;
+
+// Anything in any order, against the real host, which ends the session after a
+// request that does not follow. The code moves only when a person does something.
+async function panelAnything({ page, frame, engine }) {
+  const { inside, idle } = await panelTools(page);
+  const requests = await panelRequests(page);
+  let seed = 52;
+  requests.delay = () => new Promise(resolve => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; setTimeout(resolve, (seed >>> 0) % 70); });
+  const result = await inside(async () => {
+    const { tools } = window;
+    let seed = 1952;
+    const random = limit => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % limit; };
+    const counts = {};
+    const watch = tools.watch(), lost = [];
+    const visible = selector => [...document.querySelectorAll(selector)].filter(node => { const box = node.getBoundingClientRect(); return box.height > 0 && box.top >= 44 && box.bottom <= innerHeight; });
+    for (let step = 0; step < 500; step++) {
+      const kind = ["scroll", "scroll", "scroll", "far", "choose", "gap-button", "gap-button", "load-diff", "load-diff", "fold", "view", "refresh", "list"][random(13)];
+      if (["refresh", "fold"].includes(kind) && random(3)) continue;
+      watch.person(() => {
+        const panel = tools.panel();
+        const click = (name, nodes) => {
+          const node = nodes[random(nodes.length)];
+          if (!node || node.getAttribute("aria-disabled") === "true") return;
+          counts[name] = (counts[name] ?? 0) + 1;
+          const before = document.querySelector("#status").textContent;
+          const card = node.closest(".card");
+          node.click();
+          if (name === "choose") watch.chosen = node.dataset.fileId;
+          if (name === "load-diff") watch.asked(card);
+          // An enabled button of an action always answers at once.
+          if (["gap-button", "load-diff", "refresh"].includes(name) && !document.querySelector("#status").textContent.startsWith("Re")) lost.push(`${name}: ${before}`);
+        };
+        const place = panel.scrollTop;
+        if (kind === "scroll") panel.scrollBy(0, random(1200) - 600);
+        else if (kind === "far") panel.scrollTop = random(panel.scrollHeight);
+        else if (kind === "choose") click(kind, [...document.querySelectorAll(".file-button")]);
+        else if (kind === "view") click(kind, [...document.querySelectorAll(".view-switch button")]);
+        else if (kind === "refresh") click(kind, [...document.querySelectorAll("#refresh")]);
+        else if (kind === "list") click(kind, [...document.querySelectorAll(".list-button")]);
+        else if (kind === "load-diff") {
+          const [node] = [...document.querySelectorAll(".load-diff")].slice(random(3));
+          if (node) panel.scrollTop += tools.from(node.closest(".card")) - random(200);
+          click(kind, visible(".load-diff"));
+        }
+        else click(kind, visible(`.${kind}`));
+        if (["scroll", "far", "load-diff"].includes(kind) && panel.scrollTop !== place) watch.chosen = undefined;
+      });
+      await tools.frames(random(4) === 0 ? 1 + random(15) : random(3));
+    }
+    return { counts, moves: watch.end(), lost };
+  });
+  same([result.moves, result.lost], [[], []], "nothing moves by itself, and no click is lost");
+  requests.delay = undefined;
+  await idle();
+  await connected(page, "anything");
+  if (engine === "chromium") console.log(`  ${requests.calls.length} requests, ${JSON.stringify(result.counts)}`);
+}
+panelAnything.panel = true;
+
+// Every kind of detail between others, and one copy from two files.
+async function panelKinds({ page, frame, repository: { git } }) {
+  const { inside, idle } = await panelTools(page);
+  await idle();
+  const button = path => frame.locator(".file-button").and(frame.getByTitle(path, { exact: true }));
+  const cardOf = path => frame.locator(`article[aria-label="${path}"]`);
+  // One file cannot be shown.
+  const failing = await button("six.js").getAttribute("data-file-id");
+  await page.route("**/api/rpc", async route => {
+    const call = route.request().postDataJSON();
+    if (call.op !== "diff:detail" || call.fileId !== failing) return route.fallback();
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 9, id: call.id, result: { id: call.resource, generation: call.generation, fileId: call.fileId, detail: { kind: "unavailable", reason: "limit" } } }) });
+  });
+  await refreshed(frame);
+  await idle();
+  const expected = [["empty.txt", null, ""], ["moved here.txt", "Metadata change", "Renamed from moved.txt|Mode changed from Regular file (100644) to Executable file (100755)"], ["package-lock.json", "Diff not loaded", ""],
+    ["points", "Symbolic link targets", ""], ["vendor", "Submodule references", ""], ["six.js", "Diff unavailable", ""]];
+  for (const [path, heading, said] of expected) {
+    await button(path).click();
+    await idle();
+    const card = cardOf(path);
+    same([await card.locator(".notice h3").allTextContents(), (await card.locator(".facts p").allTextContents()).join("|")], [heading ? [heading] : [], said], `the detail and facts of ${path}`);
+    check(await card.locator("h2").count() === 1 && await card.locator(".loading").count() === 0, `one loaded card: ${path}`);
+  }
+  // The reader goes through all of them.
+  for (const fileId of await inside(() => window.tools.cards().map(card => card.dataset.fileId))) {
+    await inside(fileId => { window.tools.panel().scrollTop += window.tools.from(window.tools.card(fileId)); }, fileId);
+    await inside(() => window.tools.frames(2));
+    await idle();
+  }
+  check(await cardOf("seven.js").locator(".diff-row, .split-row").count() > 0, "a file next to one that cannot be shown");
+  check(await frame.locator(".loading").count() === 0, "all of them are loaded");
+  check(await frame.locator("[id]").evaluateAll(nodes => new Set(nodes.map(node => node.id)).size === nodes.length), "no ID twice");
+  await connected(page, "kinds");
+
+  // One file is a panel too.
+  await page.unroute("**/api/rpc");
+  git("reset", "--quiet", "HEAD");
+  git("add", "seven.js");
+  await refreshed(frame);
+  await idle();
+  same([await frame.locator(".card").count(), await inside(() => window.tools.panel().scrollTop), await inside(() => window.tools.current())], [1, 0, "f1"], "one file");
+}
+panelKinds.panel = true;
+
+async function panelCopies({ page, frame }) {
+  const { inside, idle } = await panelTools(page);
+  await idle();
+  const lineOf = number => (line, word) => panelLine(number, line, word);
+  const first = lineOf(41), second = lineOf(42);
+  for (const split of [true, false]) {
+    await frame.getByRole("button", { name: split ? "Side by side" : "Unified", exact: true }).click();
+    await frame.locator(".file-button").and(frame.getByTitle(nameOf(42), { exact: true })).click();
+    await idle();
+    for (const side of ["new", "old"]) {
+      const word = side === "new" ? "after" : "same";
+      const cell = text => frame.locator(split ? `code.line-text[data-side=${side}]` : `.diff-row.${side === "new" ? "addition" : "deletion"} code.line-text`).filter({ hasText: text });
+      const copied = await dragged(page, frame, cell(first(88, word)).first(), split ? cell(second(8, word)).first() : frame.locator(".diff-row.context code.line-text").filter({ hasText: second(5, "same") }));
+      const lines = copied.split("\n").filter(Boolean);
+      if (split) same(lines, [first(88, word), first(89, word), first(90, word), ...[4, 5, 6].map(line => second(line, "same")), second(7, word), second(8, word)], `the ${side} side of two files`);
+      else {
+        check(lines.every(line => /^file 4[12] line \d+ (same|after)/.test(line)), `only code, unified, ${side}: ${JSON.stringify(lines)}`);
+        check([first(88, word), first(90, word), second(4, "same"), second(5, "same")].every(line => lines.includes(line)), `the lines of both files, unified, ${side}`);
+      }
+      await inside(() => getSelection().removeAllRanges());
+    }
+  }
+}
+panelCopies.panel = true;
+
+// The times are from the viewer itself, up to the next frame.
+async function measured(page, what) {
+  const { inside, idle } = await panelTools(page);
+  await inside(() => {
+    window.timed = async (act, done) => {
+      const started = performance.now();
+      act();
+      while (!done()) await new Promise(resolve => { const observer = new MutationObserver(() => { observer.disconnect(); resolve(); }); observer.observe(document.body, { subtree: true, childList: true, attributes: true }); });
+      await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+      return Math.round(performance.now() - started);
+    };
+  });
+  const first = await inside(() => Math.round(window.firstFileAt));
+  await idle();
+  const one = await inside(() => {
+    const { tools } = window, id = tools.cards().at(-9).dataset.fileId;
+    return window.timed(() => document.querySelector(`.file-button[data-file-id="${id}"]`).click(), () => !tools.card(id).querySelector(".loading"));
+  });
+  await idle();
+  // Down through the whole panel. In each frame, less than the files that load ahead.
+  const scrolling = await inside(async () => {
+    const { tools } = window, panel = tools.panel(), tasks = [];
+    const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(entry => entry.duration)));
+    if (PerformanceObserver.supportedEntryTypes.includes("longtask")) observer.observe({ type: "longtask" });
+    panel.scrollTop = 0;
+    let longest = 0, frames = 0, last = await new Promise(requestAnimationFrame);
+    while (frames < 6000 && (panel.scrollTop + panel.clientHeight < panel.scrollHeight - 1 || !tools.idle())) {
+      panel.scrollBy(0, 250);
+      const now = await new Promise(requestAnimationFrame);
+      longest = Math.max(longest, now - last);
+      last = now;
+      frames++;
+    }
+    await new Promise(resolve => setTimeout(resolve));
+    observer.disconnect();
+    return { longest: Math.round(longest), frames, task: tasks.length ? Math.round(Math.max(...tasks)) : undefined };
+  });
+  // The rest, which a fast reader passed.
+  await inside(async () => {
+    const { tools } = window;
+    for (let rounds = 0; rounds < 3000; rounds++) {
+      const card = document.querySelector(".loading")?.closest(".card");
+      if (!card) return;
+      tools.panel().scrollTop += tools.from(card);
+      do await tools.frames(1); while (!tools.idle());
+    }
+  });
+  const all = await inside(() => ({ elements: document.querySelectorAll("*").length, rows: document.querySelectorAll(".diff-row, .split-row").length, loading: document.querySelectorAll(".loading").length }));
+  check(all.loading === 0, "every file is loaded");
+  await inside(() => { window.tools.panel().scrollTop = window.tools.panel().scrollHeight / 2; });
+  await inside(() => window.tools.frames(3));
+  const views = [];
+  for (const name of ["Unified", "Side by side"]) views.push(await inside(name => window.timed(() => [...document.querySelectorAll(".view-switch button")].find(button => button.textContent === name).click(), () => true), name));
+  const step = await inside(async () => {
+    const { tools } = window, panel = tools.panel();
+    let longest = 0, last = await new Promise(requestAnimationFrame);
+    for (let index = 0; index < 60; index++) { panel.scrollBy(0, -250); const now = await new Promise(requestAnimationFrame); longest = Math.max(longest, now - last); last = now; }
+    return Math.round(longest);
+  });
+  const folding = await inside(() => window.timed(() => window.tools.cards().find(card => window.tools.from(card) > 0).querySelector(".fold").click(), () => true));
+  console.log(`  MEASURE ${what}: first file ${first} ms after the viewer starts, one more file ${one} ms, longest frame while files load ${scrolling.longest} ms${scrolling.task === undefined ? "" : ` (longest task ${scrolling.task} ms)`} and when all are loaded ${step} ms, unified ${views[0]} ms, side by side ${views[1]} ms, collapsing one ${folding} ms, ${all.rows} rows, ${all.elements} elements`);
+  await connected(page, what);
+}
+// The time when the first file can be seen, from the start of the viewer.
+const markFirstFile = page => page.addInitScript(() => {
+  if (parent === window) return;
+  const observer = new MutationObserver(() => {
+    if (!document.querySelector(".card") || document.querySelector(".card .loading")?.closest(".card") === document.querySelector(".card")) return;
+    observer.disconnect();
+    requestAnimationFrame(() => setTimeout(() => { window.firstFileAt = performance.now(); }));
+  });
+  observer.observe(document, { childList: true, subtree: true });
+});
+async function panelSpeed({ page }) {
+  await child(page).waitForFunction(() => window.firstFileAt);
+  await measured(page, `${panelFiles} files`);
+}
+panelSpeed.panel = true;
+panelSpeed.before = markFirstFile;
+
+async function largePanel(page, launch) {
+  const backend = await generatedBackend(page, 2000, true);
+  await markFirstFile(page);
+  await page.goto(launch, { waitUntil: "domcontentloaded" });
+  const frame = page.frameLocator("iframe");
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  await child(page).waitForFunction(() => window.firstFileAt);
+  check(await frame.locator(".card").count() === 2000 && await frame.locator(".card h2").count() === 2000, "a card for each file");
+  // One change renders only its own card: the others keep their elements, and
+  // Preact does not look at them.
+  await measured(page, "2,000 files of one line");
+  check(new Set(backend.calls.filter(call => call.op === "diff:detail").map(call => call.fileId)).size === 2000 && backend.calls.filter(call => call.op === "diff:detail").length === 2000, "each file is read once");
+}
+
+// The captures of US-052, in both views and widths.
+async function panelCaptures({ page, frame, engine }) {
+  if (!visual || engine !== "chromium") return;
+  const { inside, idle } = await panelTools(page);
+  const requests = await panelRequests(page);
+  await idle();
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    for (const split of [true, false]) {
+      const shot = async name => { await inside(() => window.tools.frames(2)); await capture(page, `${name}-${split ? "side-by-side" : "unified"}-${width}`, panelDirectory); };
+      const scrollToFile = (number, below) => inside(([path, below]) => { const { tools } = window; tools.panel().scrollTop += tools.from(tools.cards().find(card => card.getAttribute("aria-label") === path)) - below; }, [nameOf(number), below]);
+      const place = async (number, below) => { for (let turn = 0; turn < 3; turn++) { await scrollToFile(number, below); await inside(() => window.tools.frames(2)); await idle(); } };
+      await frame.getByRole("button", { name: split ? "Side by side" : "Unified", exact: true }).click();
+      await refreshed(frame);
+      await inside(() => { window.tools.panel().scrollTop = 0; });
+      await idle();
+      await shot("start");
+      await place(2, 24);
+      await shot("next-file");
+      await frame.locator(".file-button").and(frame.getByTitle(nameOf(68), { exact: true })).click();
+      await idle();
+      await shot("jump");
+      await place(3, 200);
+      await shot("binary-between");
+      await place(5, 200);
+      await shot("closed-between");
+      const held = gate(call => call.op === "diff:detail");
+      requests.delay = held.hold;
+      await scrollToFile(81, 150);
+      await within(held.waiting, 8000);
+      await shot("loading");
+      requests.delay = undefined;
+      held.release();
+      await idle();
+    }
+  }
+}
+panelCaptures.panel = true;
+
 async function main() {
   let failed = false;
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {
@@ -3695,15 +4592,15 @@ async function main() {
         page.on("pageerror", () => diagnostics.push("pageerror"));
         page.on("console", message => { if (/content security policy|violates.*policy|refused to (?:load|apply|execute)/i.test(message.text())) diagnostics.push("CSP"); });
         const frame = await ready(page, demo.launch);
-        check(operations.length === 4 && operations.slice(1).map(item=>item.call.op).join(",") === "session:read,diff:manifest,diff:detail", "one initial file detail requested");
-        const initial = operations[3].call.fileId;
+        check(operations.length === 6 && operations.slice(1).map(item=>item.call.op).join(",") === "session:read,diff:manifest,diff:detail,diff:detail,diff:detail", "the first three files requested");
         check(await frame.locator(".list-button[aria-expanded=true]").count() === 1 && await frame.getByRole("searchbox").count() === 1, "the demo has the filter and the button");
         check((await page.locator(".host-bar").boundingBox()).height <= 32 && (await headerState(frame)).height <= 48, "slim headers in the demo");
         const selections = await inspectDetails(frame, visual && name === "chromium" ? () => capture(page,"text-diff") : undefined, visual && name === "chromium" ? () => capture(page, "link-detail") : undefined);
         if (visual && name === "chromium") await capture(page, "binary-detail");
         check(diagnostics.length === 0, "no page errors or CSP diagnostics");
-        check(operations.length === 4 + selections.length && operations.every(item => item.fromHost), "host-only requests");
-        check(operations.slice(3).every((item,i)=>item.call.op === "diff:detail" && item.call.open === false && item.call.after === 0 && item.call.resource === "demo-a" && item.call.generation === 1 && item.call.fileId === [initial,...selections][i]), "one generation-bound detail request per selection");
+        const loaded = [...new Set(["f1", "f2", "f3", ...selections])];
+        check(operations.length === 3 + loaded.length && operations.every(item => item.fromHost), "host-only requests");
+        check(operations.slice(3).every((item,i)=>item.call.op === "diff:detail" && item.call.open === false && item.call.after === 0 && item.call.resource === "demo-a" && item.call.generation === 1 && item.call.fileId === loaded[i]), "one generation-bound detail request for each file");
         check(operations[0].path === "/api/session/redeem" &&
           operations.slice(1).every(item => item.path === "/api/rpc"), "operation order");
         console.log("  PASS " + stage);
@@ -3724,7 +4621,7 @@ async function main() {
       await demo.stop();
       demo = undefined;
 
-      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["unlisted comparison state", unlistedList], ["closed files", closedFiles], ["long diff in pages", longDiff],
+      for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["2,000 files in one panel", largePanel], ["unlisted comparison state", unlistedList], ["closed files", closedFiles], ["long diff in pages", longDiff],
         ["the deepest tree through generated pages", deepTree],
         ["2,000 long Korean names through generated pages", koreanList],
         ["first view at 1099 pixels", firstView(1099)], ["first view at 1100 pixels", firstView(1100)]]) {
@@ -3759,6 +4656,16 @@ async function main() {
         ["international names", ["HEAD", "INDEX"], "HEAD → staged changes", internationalNames, prepareNames],
         ["names with spaces", ["HEAD", "INDEX"], "HEAD → staged changes", spacedNames, prepareSpaces],
         ["a file as one card", ["HEAD", "INDEX"], "HEAD → staged changes", cardComparison, prepareCard],
+        ["files that load near the visible part", ["HEAD", "INDEX"], "HEAD → staged changes", panelLoads, preparePanel],
+        ["code that stays while files load", ["HEAD", "INDEX"], "HEAD → staged changes", panelStays, preparePanel],
+        ["places where the panel has a reason to move", ["HEAD", "INDEX"], "HEAD → staged changes", panelPlaces, preparePanel],
+        ["choosing a file of the panel", ["HEAD", "INDEX"], "HEAD → staged changes", panelChoice, preparePanel],
+        ["actions while files load", ["HEAD", "INDEX"], "HEAD → staged changes", panelActions, preparePanel],
+        ["anything in any order", ["HEAD", "INDEX"], "HEAD → staged changes", panelAnything, preparePanel],
+        ["every kind of detail in one panel", ["HEAD", "INDEX"], "HEAD → staged changes", panelKinds, prepareCard],
+        ["a copy from two files", ["HEAD", "INDEX"], "HEAD → staged changes", panelCopies, preparePanel],
+        ["the times of the panel", ["HEAD", "INDEX"], "HEAD → staged changes", panelSpeed, preparePanel],
+        ...visual ? [["the look of the panel", ["HEAD", "INDEX"], "HEAD → staged changes", panelCaptures, preparePanel]] : [],
         ["hostile names", ["HEAD", "INDEX"], "HEAD → staged changes", hostileInternationalNames, prepareHostileNames],
         ["hostile and deep names in the tree", ["HEAD", "INDEX"], "HEAD → staged changes", hostileTree, prepareHostileTree],
       ]) {
@@ -3803,17 +4710,18 @@ async function main() {
         console.log("  PASS " + stage);
 
         stage = "repeated authorized read";
-        check(operations.length === 3 && operations.every(item=>item.host), "initial RPCs from host");
         const selected = await selectFile(frame,"src/greeting.ts");
+        check(operations.length === 6 && operations.every(item=>item.host), "initial RPCs from host");
         await frame.locator(".fold").click();
         check(await frame.locator(".fold").getAttribute("aria-expanded") === "false", "collapsed before reading again");
         await frame.locator("#read").click();
         await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+        await fileShown(frame, fileButton(frame, "src/greeting.ts"));
         check(await frame.locator(".fold").getAttribute("aria-expanded") === "true", "reading again expands");
-        check(operations.length === 7 && operations.every(item=>item.host), "repeated RPCs from host");
+        check(operations.length === 9 && operations.every(item=>item.host), "repeated RPCs from host");
         check(operations.at(-1).call.fileId === selected, "reread requested previous selected detail");
         check(await frame.locator("#diff").textContent() === "Synthetic comparison A: added greeting", "repeated synthetic text");
-        check(await frame.locator(`[data-file-id="${selected}"]`).getAttribute("aria-pressed") === "true", "same-generation selection preserved");
+        check(await frame.locator(`.file-button[data-file-id="${selected}"]`).getAttribute("aria-current") === "true", "same-generation selection preserved");
         check(await frame.locator(".diff-table").count() === 1, "same-generation detail preserved");
         console.log("  PASS " + stage);
 
@@ -3823,7 +4731,7 @@ async function main() {
         await child.evaluate(() => { setTimeout(() => location.reload(), 0); });
         await page.locator("#status").filter({ hasText: "Viewer changed" }).waitFor();
         check(await page.locator("iframe").count() === 0, "viewer removed after reload");
-        check(operations.length === 7, "no new RPC after ordinary reload");
+        check(operations.length === 9, "no new RPC after ordinary reload");
       });
       console.log("  PASS " + stage);
       await demo.stop();

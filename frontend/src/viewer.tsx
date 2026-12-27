@@ -1,12 +1,14 @@
 // Keep this import first. The build checks its position.
 import "./webrtc";
 import { render } from "preact";
-import { useState } from "preact/hooks";
-import { displayText, limits, type Progress, type Comparison, type Session, type ShownDetail, type ContextReply, type RefreshFailure, type RefreshOutcome } from "./contract";
-import { createViewerChannel } from "./channel";
-import { FileDetail, type CardActions } from "./file-card";
+import { displayText, limits, type Comparison, type Session, type ContextReply, type RefreshFailure, type Edge } from "./contract";
+import { Cards } from "./cards";
+import { createViewerChannel, type Action, type ChannelState, type Ended } from "./channel";
+import type { CardActions } from "./file-card";
 import { FileList, ListButton, type ListState } from "./file-list";
-import { count, keepLine, unchangedLines, ViewSwitch } from "./text-diff";
+import { createPlace } from "./panel";
+import { count, unchangedLines, ViewSwitch } from "./text-diff";
+import { samePath, wantedFiles } from "./wanted";
 
 const refreshFailures: Record<RefreshFailure, string> = {
   changed: "Files changed while they were read, or cannot be read safely, so the earlier comparison is still shown.",
@@ -23,7 +25,7 @@ const scopeWords: Record<Session["scopes"][number], string> = {
   "diff:refresh": "Capture the comparison again",
 };
 
-type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; problem?: boolean; session?: Session; comparison?: Comparison; selected?: string; detail?: ShownDetail };
+type View = { status: "connecting" | "loading" | "ready" | "closed"; message: string; problem?: boolean } & Partial<ChannelState>;
 function waitMessage(seconds: number) { return `Many unchanged lines were shown. Wait ${count(seconds)} ${seconds === 1 ? "second" : "seconds"} to show more`; }
 function contextMessage({ context }: ContextReply) {
   if (context.kind === "wait") return waitMessage(context.seconds);
@@ -31,44 +33,45 @@ function contextMessage({ context }: ContextReply) {
   const [first, last] = [context.rows[0], context.rows[context.rows.length - 1]].map(row => count(row.new!));
   return `Showing ${unchangedLines(context.rows.length)}, ${first === last ? first : `${first} to ${last}`}`;
 }
-function readyMessage({ listed }: Comparison, outcome?: RefreshOutcome, context?: ContextReply) {
+function readyMessage({ listed }: Comparison, { outcome, context }: Omit<Ended, "action">) {
   if (context) return contextMessage(context);
   if (outcome && outcome !== "refreshed") return refreshFailures[outcome];
   if (outcome) return listed ? "Comparison refreshed" : "Comparison refreshed. Changed files not listed";
   return listed ? "Comparison ready" : "Changed files not listed";
 }
-function loadingMessage(comparison?: Comparison, progress?: Progress, detail?: ShownDetail, refreshing?: boolean, context?: boolean) {
-  if (refreshing) return "Refreshing comparison…";
-  if (progress) return `Reading changed files… ${count(progress.received)} of ${count(progress.total)}`;
-  if (context) return "Reading unchanged lines…";
-  if (detail) return "Reading more rows…";
-  return comparison ? "Reading file detail…" : "Reading comparison…";
+const loadingMessages: Record<Action["op"], string> = {
+  read: "Reading comparison…",
+  refresh: "Refreshing comparison…",
+  load: "Reading file detail…",
+  more: "Reading more rows…",
+  lines: "Reading unchanged lines…",
+};
+function loadingMessage({ op }: Action, { progress }: ChannelState) {
+  return op === "read" && progress && progress.total > 0 ? `Reading changed files… ${count(progress.received)} of ${count(progress.total)}` : loadingMessages[op];
 }
-type Actions = { choose: (fileId: string) => void } & CardActions;
+type Actions = { choose: (fileId: string) => void; look: () => void; touch: () => void } & CardActions;
 // The view of text diffs. It lasts as long as the page, for every file.
 type Layout = { split: boolean; chooseView: (split: boolean) => void };
+// What belongs to one list of files: the current file and the collapsed ones.
+type Reading = { current?: string; collapsed: ReadonlySet<string> };
 
-function Workspace({ view, choose, list, ...actions }: { view: View & { comparison: Comparison }; list: ListState; split: boolean } & Actions) {
-  const { comparison, detail, selected } = view;
-  const loading = view.status !== "ready";
-  const active = comparison.files.find(file => file.id === selected);
-  // The collapsed files. It lasts as long as this list of files does.
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const expand = (fileId: string) => setCollapsed(files => new Set([...files].filter(id => id !== fileId)));
-  const chooseAndExpand = (fileId: string) => {
-    if (!loading) expand(fileId);
-    choose(fileId);
-  };
+function Workspace({ view, reading: { current, collapsed }, choose, list, wait, ...shared }: { view: View & { comparison: Comparison }; reading: Reading; list: ListState; split: boolean; wait?: number } & Actions) {
+  const { files } = view.comparison;
   // An empty list has no button to show it again, so it is not hidden.
-  const hidden = list.hidden && comparison.files.length > 0;
-  return <div class={hidden ? "workspace list-hidden" : "workspace"} aria-busy={loading}>
-    <FileList {...list} hidden={hidden} files={comparison.files} active={active} loading={loading} choose={chooseAndExpand} />
-    {active ? <div class="file-detail">
-      <FileDetail key={active.id} file={active} shown={detail?.fileId === active.id ? detail : undefined} collapsed={collapsed.has(active.id)}
-        fold={() => collapsed.has(active.id) ? expand(active.id) : setCollapsed(new Set([...collapsed, active.id]))}
-        loading={loading} allowed={view.session?.scopes.includes("context:read") ?? false} {...actions} />
-    </div> : <div class="notice empty-detail"><h2>No changes to display</h2></div>}
+  const hidden = list.hidden && files.length > 0;
+  return <div class={hidden ? "workspace list-hidden" : "workspace"} aria-busy={view.status !== "ready"}>
+    <FileList {...list} hidden={hidden} files={files} active={files.find(file => file.id === current)} choose={choose} />
+    {files.length > 0 ? <Cards files={files} details={view.details!} collapsed={collapsed} busy={isFull(view)} busyFile={view.running && "fileId" in view.running ? view.running.fileId : undefined}
+      allowed={view.session?.scopes.includes("context:read") ?? false} wait={wait} {...shared} /> :
+      <div class="notice empty-detail"><h2>No changes to display</h2></div>}
   </div>;
+}
+
+// Whether nothing more can be asked for: an action already waits for the present
+// request, or a list is read, which replaces every file. Else a click could be
+// lost. A file that loads by itself is not an action.
+function isFull({ status, running, kept }: View) {
+  return status === "connecting" || status === "closed" || kept !== undefined || running?.op === "read" || running?.op === "refresh";
 }
 
 // An unlisted comparison has changes, so it must not look like an empty one.
@@ -92,7 +95,7 @@ function Details({ view: { session, comparison } }: { view: View }) {
   </details>;
 }
 
-function Viewer({ view, read, refresh, list, toggleList, split, chooseView, ...actions }: { view: View; read: () => void; refresh: () => void; list: ListState; toggleList: () => void } & Actions & Layout) {
+function Viewer({ view, reading, read, refresh, list, toggleList, split, chooseView, wait, ...actions }: { view: View; reading: Reading; read: () => void; refresh: () => void; list: ListState; toggleList: () => void; wait?: number } & Actions & Layout) {
   const title = view.comparison ? displayText(view.comparison.text) : "Comparison";
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
@@ -102,10 +105,10 @@ function Viewer({ view, read, refresh, list, toggleList, split, chooseView, ...a
       {view.comparison?.listed && view.comparison.files.length > 0 && <ViewSwitch key="view" split={split} choose={chooseView} />}
       <Details view={view} />
       {view.session?.scopes.includes("diff:refresh") ?
-        <button key="refresh" id="refresh" class="read-button" type="button" aria-disabled={view.status !== "ready"} onClick={refresh}>Refresh</button> :
-        <button key="read" id="read" class="read-button" type="button" disabled={view.status !== "ready"} onClick={read}>Read again</button>}
+        <button key="refresh" id="refresh" class="read-button" type="button" aria-disabled={isFull(view)} onClick={refresh}>Refresh</button> :
+        <button key="read" id="read" class="read-button" type="button" disabled={isFull(view)} onClick={read}>Read again</button>}
     </header>
-    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} list={list} split={split} {...actions} /> :
+    {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} reading={reading} list={list} split={split} wait={wait} {...actions} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
   </main>;
 }
@@ -114,14 +117,90 @@ const root = document.getElementById("app")!;
 let view: View = { status: "connecting", message: "Connecting to Between…" };
 // Side by side needs room for two columns. A later resize does not change it.
 let split = window.innerWidth >= 1100;
-// A change of view or width keeps the first visible line in place. `whole` is
-// for another view, whose rows have other heights.
-function keeping(change: () => void, whole = false) {
-  const panel = document.querySelector(".file-detail");
-  if (panel) keepLine(panel, change, whole);
-  else change();
+const place = createPlace();
+let reading: Reading = { collapsed: new Set() };
+// The file that was chosen in the list, or that a refresh found again. It is the
+// current one until the reader scrolls. `held` is while its header also comes back
+// to the top whenever the files around it load.
+let chosen: string | undefined;
+let held = false;
+// The reader has not moved since the list appeared.
+let starting = true;
+const files = () => view.comparison?.files ?? [];
+const positionOf = (fileId: string) => files().findIndex(file => file.id === fileId);
+
+function readerMoved() {
+  if (!place.moved()) return;
+  chosen = undefined;
+  held = false;
+  starting = false;
 }
-function chooseView(chosen: boolean) { keeping(() => { split = chosen; update(); }, true); }
+
+// Finds the current file and the files to load, for what the panel now shows.
+function look() {
+  if (files().length === 0) return;
+  readerMoved();
+  const near = place.near();
+  const current = chosen ?? files()[near.first].id;
+  if (current !== reading.current) {
+    reading = { ...reading, current };
+    update();
+  }
+  const missing = (fileId: string) => !view.details!.has(fileId) && !reading.collapsed.has(fileId);
+  channel.want(wantedFiles(files(), near, missing, chosen, starting));
+  if (starting && files().slice(0, 3).every(file => !missing(file.id))) starting = false;
+}
+
+// The header of a chosen file can be below the top, where the panel cannot scroll
+// far enough. It must not go there later under the hands of the reader.
+function touch() {
+  if (held && !place.isAtTop(positionOf(chosen!))) held = false;
+}
+// It can still get there with its own detail. After that it can be read, and
+// other files that load must not move it.
+function settle() {
+  if (held && view.details!.has(chosen!)) touch();
+}
+
+// Every change of the panel is made here, so that the code stays in its place.
+// With `fileId`, a person did something in that file.
+function change(render: () => void, fileId?: string) {
+  if (files().length === 0) return render();
+  readerMoved();
+  if (held) { place.keepAtTop(positionOf(chosen!), render); settle(); }
+  else if (fileId !== undefined) place.keepCard(positionOf(fileId), render);
+  else place.keep(render);
+  look();
+}
+// A change of view or width.
+function relayout(render: () => void, whole: boolean) {
+  readerMoved();
+  if (held) return change(render);
+  place.keep(render, whole);
+  look();
+}
+function chooseView(chosen: boolean) { relayout(() => { split = chosen; update(); }, true); }
+
+function choose(fileId: string) {
+  readerMoved();
+  chosen = fileId;
+  held = true;
+  starting = false;
+  reading = { current: fileId, collapsed: new Set([...reading.collapsed].filter(id => id !== fileId)) };
+  update();
+  place.show(positionOf(fileId));
+  settle();
+  look();
+}
+function fold(fileId: string) {
+  touch();
+  change(() => {
+    const collapsed = new Set(reading.collapsed);
+    if (!collapsed.delete(fileId)) collapsed.add(fileId);
+    reading = { ...reading, collapsed };
+    update();
+  }, fileId);
+}
 // The list of files: its closed folders, its filter and whether it is hidden.
 let closedFolders: ReadonlySet<string> = new Set();
 let fileFilter = "";
@@ -134,25 +213,55 @@ function toggleFolder(key: string) {
 }
 function setFilter(filter: string) { fileFilter = filter; update(); }
 // The code changes its width.
-function toggleList() { keeping(() => { listHidden = !listHidden; update(); }); }
+function toggleList() { relayout(() => { listHidden = !listHidden; update(); }, false); }
 // The seconds of the last wait, while it lasts. It holds for every file.
 let wait: number | undefined;
 const channel = createViewerChannel({
-  loading(session, comparison, selected, progress, detail, refreshing, context) { show({ status: "loading", message: loadingMessage(comparison, progress, detail, refreshing, context), session, comparison, selected, detail }); },
-  ready(session, comparison, selected, detail, outcome, context) { show({ status: "ready", message: readyMessage(comparison, outcome, context), problem: outcome !== undefined && outcome !== "refreshed", session, comparison, selected, detail }); },
+  changed(state, ended) {
+    // The action that was asked for last. A file that loads by itself changes
+    // neither the status nor its message.
+    const action = state.kept ?? state.running;
+    const said: Pick<View, "status" | "message" | "problem"> = action ? { status: "loading", message: loadingMessage(action, state) } :
+      ended && state.comparison ? { status: "ready", message: readyMessage(state.comparison, ended), problem: ended.outcome !== undefined && ended.outcome !== "refreshed" } : view;
+    const next = { ...state, status: said.status, message: said.message, problem: said.problem };
+    if (state.comparison !== view.comparison) showComparison(next);
+    else change(() => { view = next; update(); }, ended && fileOfLoad(ended.action));
+  },
   waiting(seconds) {
     const ended = seconds === undefined && wait !== undefined && view.status === "ready" && view.message === waitMessage(wait);
     wait = seconds;
-    show(ended ? { ...view, message: "More unchanged lines can be shown again" } : view);
+    change(() => { if (ended) view = { ...view, message: "More unchanged lines can be shown again" }; update(); });
   },
-  closed(message) { wait = undefined; show({ status: "closed", message }); },
+  closed(message) { wait = undefined; view = { status: "closed", message }; update(); },
 });
-// The lines of a diff that stays do not move when others are added to it.
-function show(next: View) {
-  const same = view.detail && view.detail.fileId === next.detail?.fileId && view.detail.generation === next.detail.generation;
+// Content that takes the place of a notice begins where that was.
+const fileOfLoad = (action: Action) => action.op === "load" ? action.fileId : undefined;
+
+// A new list is shown at the file that was the current one, if it still has that
+// file, or at its beginning if the panel was there.
+function showComparison(next: View) {
+  readerMoved();
+  const same = chosen === undefined && place.atStart() ? undefined : samePath(next.comparison!.files, files().find(file => file.id === reading.current));
   view = next;
-  if (same) keeping(update);
-  else update();
+  chosen = same?.id;
+  held = same !== undefined;
+  starting = !held;
+  reading = { current: chosen ?? files()[0]?.id, collapsed: new Set() };
+  update();
+  place.reset();
+  if (same) place.show(positionOf(same.id));
+  look();
 }
-function update() { render(<Viewer view={view} list={{ closed: closedFolders, filter: fileFilter, hidden: listHidden, toggleFolder, setFilter }} toggleList={toggleList} read={channel.readComparison} refresh={channel.refresh} choose={channel.selectFile} load={channel.loadSelected} more={channel.loadMore} show={channel.showLines} wait={wait} split={split} chooseView={chooseView} />, root); }
+
+// They are always the same functions, so that no card renders again for them.
+const act = (action: Action) => { touch(); channel.act(action); };
+const actions = {
+  choose, look, touch, fold,
+  load: (fileId: string) => act({ op: "load", fileId }),
+  more: (fileId: string) => act({ op: "more", fileId }),
+  show: (fileId: string, gap: number, edge: Edge, most: number) => act({ op: "lines", fileId, gap, edge, most }),
+};
+const refresh = () => channel.act({ op: "refresh" });
+const read = () => channel.act({ op: "read" });
+function update() { render(<Viewer view={view} reading={reading} list={{ closed: closedFolders, filter: fileFilter, hidden: listHidden, toggleFolder, setFilter }} toggleList={toggleList} read={read} refresh={refresh} wait={wait} split={split} chooseView={chooseView} {...actions} />, root); }
 update();

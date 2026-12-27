@@ -90,7 +90,7 @@ A request has the protocol version `v`, an `id` chosen by the caller (a positive
 
 Each scope allows only its own operations. Every comparison of a repository has the scope `context:read`, and the demo does not. Only a comparison with staged or working copy changes has the scope `diff:refresh`. Two commits cannot change, and neither can the demo, so their sessions do not get `diff:refresh`.
 
-The backend works on one request at a time, and the viewer waits for each reply before sending the next request. The usual order is `session:read`, then `diff:manifest` until the list is complete, then `diff:detail` for each file the user selects, with more pages of a long diff or unchanged lines when the user asks for them.
+The backend works on one request at a time, and the viewer waits for each reply before sending the next request. The usual order is `session:read`, then `diff:manifest` until the list is complete, then `diff:detail` for each file shortly before the reader gets to it, with more pages of a long diff or unchanged lines when the user asks for them.
 
 Shared values:
 
@@ -876,7 +876,7 @@ In addition to checking each message, both sides check the sequence:
 
 - pages must follow each other, with the same `total`, `text` and `generation`, and without repeated paths;
 - a detail can be requested only when the list is complete, and only for a listed file;
-- the host keeps a position for each file: the `open` value and the pages received since its last first page. A first page starts a new position for its file. A later page can be requested only with the same `open` value, and only at the exact next position of that file. Positions of other files stay. The viewer still keeps only the position of the selected file;
+- the host keeps a position for each file: the `open` value and the pages received since its last first page. A first page starts a new position for its file. A later page can be requested only with the same `open` value, and only at the exact next position of that file. Positions of other files stay. The viewer keeps the same for each file that it loaded, with the rows, and checks a reply against the file of its request;
 - a reply of any kind other than `text` removes the position of its file. `session:read`, a `diff:manifest` request and a successful refresh remove all positions;
 - the pages of a detail must follow each other, with the same `total`. Line numbers must continue, `continues` must be correct, nothing can follow a line without a line ending on the same side, and every complete hunk must have a change;
 - the functions of a detail must be in the order of its rows, and no two on one side can overlap. The changed rows received so far must fit the counts of each function and of `other`, and equal them when the detail is complete;

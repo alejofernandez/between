@@ -2,6 +2,8 @@
 // SR-23, SR-31; T-11, T-14.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setFlagsFromString } from "node:v8";
+import vm from "node:vm";
 import { build } from "esbuild";
 
 const built = await build({ stdin: { contents: 'export * from "./src/outline.ts"; export * from "./src/contract.ts"; export { findGaps, addLines } from "./src/context.ts"; export { createMarker } from "./src/marks.ts"; export { TextDiff } from "./src/text-diff.tsx"; export { h, render } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
@@ -489,4 +491,21 @@ test("a next page names the row before its hunk, and the last row has no name", 
     view({ ...join(list), rest: 3 }, undefined, split, root);
     assert.deepEqual(state(root).rows, ["gap Modified work()", 47, "gap again work()", 74, "gap Modified tail()", 211, "gap"]);
   }
+});
+
+// US-052: with 2,000 loaded files, each check that is not needed any more is freed.
+test("the check of the outline is released with the last page, and the ranges stay", async () => {
+  setFlagsFromString("--expose-gc");
+  const collect = vm.runInNewContext("gc");
+  const list = pages(script, outline(), 6);
+  const assembly = createDetailAssembly();
+  const functions = new WeakRef(list[0].outline.functions[0]);
+  const alive = async () => { await new Promise(resolve => setTimeout(resolve)); collect(); return functions.deref() !== undefined; };
+  for (const [index, page] of list.entries()) {
+    assert.ok(assembly.add(page), `page ${index}`);
+    // The page itself is gone, as after a message.
+    list[index] = undefined;
+    assert.equal(await alive(), index < list.length - 1, `after page ${index}`);
+  }
+  assert.deepEqual([assembly.gap(10, 20)?.start, assembly.gap(10, 21)], [10, undefined]);
 });

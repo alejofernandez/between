@@ -46,8 +46,8 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .file-list { padding: 4px; list-style: none; margin: 0; }
 .file-list li { height: 28px; }
 .file-button, .folder-button { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; white-space: nowrap; scroll-margin-top: var(--list-head); }
-.file-button:not([aria-disabled=true]):not([aria-pressed=true]):hover, .folder-button:not([aria-disabled=true]):hover { background: #f1f3f5; }
-.file-button[aria-pressed=true], .folder-button.marked { background: #e7f1ff; }
+.file-button:not([aria-current]):hover, .folder-button:not([aria-disabled=true]):hover { background: #f1f3f5; }
+.file-button[aria-current], .folder-button.marked { background: #e7f1ff; }
 /* A folder stays as readable while a filter keeps it open. */
 .folder-button[aria-disabled=true] { opacity: 1; }
 /* The arrow of a folder, and the same room before a file. */
@@ -76,7 +76,7 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .file-label { flex: none; color: #57606a; font-size: 10px; }
 .no-match { padding: 0 12px; color: #57606a; font-size: 12px; }
 .no-match:not(:empty) { padding-block: 8px; }
-@media (forced-colors: active) { .file-button[aria-pressed=true] { outline: 1px solid; outline-offset: -1px; } }
+@media (forced-colors: active) { .file-button[aria-current] { outline: 1px solid; outline-offset: -1px; } }
 .file-indicator, .change-label { display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 650; border-radius: 4px; background: #fff1d4; color: #805100; }
 .file-indicator { width: 18px; height: 18px; flex-shrink: 0; }
 .change-label { padding: 3px 7px; }
@@ -84,6 +84,8 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .file-indicator.deleted, .change-label.deleted { color: #a40e26; background: #ffebe9; }
 .file-indicator.renamed, .change-label.renamed { color: #0550ae; background: #ddf4ff; }
 .file-detail { overflow-anchor: none; min-width: 0; min-height: 0; overflow: auto; }
+/* Below the cards, only while the code can stay in its place with it. */
+.room { height: 0; }
 /* One file in one frame. `clip` cuts the parts at the round corners and, unlike
    `hidden`, lets the header stay at the top of the panel. A padding of the panel
    would move that top, so the card has a margin. */
@@ -114,7 +116,7 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .detail-content { min-width: 0; }
 .diff-table { background: #fff; }
 .diff-rows { overflow-x: auto; }
-.diff-row { display: grid; grid-template-columns: 44px 44px 22px minmax(max-content, 1fr); min-width: max-content; min-height: 26px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.diff-row { display: grid; grid-template-columns: 44px 44px 22px minmax(max-content, 1fr); min-width: max-content; min-height: 26px; font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .diff-row.addition { background: #dafbe1; }
 .diff-row.deletion { background: #ffebe9; }
 .line-number { text-align: right; padding: 3px 7px; border-right: 1px solid #d0d7de66; color: #57606a; }
@@ -144,7 +146,7 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .view-switch button:focus-visible { outline-offset: 1px; }
 /* Side by side. Each side has half of the width, and long lines wrap inside it. */
 .split .diff-rows { position: relative; }
-.split-row { display: grid; grid-template-columns: 44px 22px minmax(0, 1fr) 44px 22px minmax(0, 1fr); min-height: 26px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.split-row { display: grid; grid-template-columns: 44px 22px minmax(0, 1fr) 44px 22px minmax(0, 1fr); min-height: 26px; font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .split-row.full { grid-template-columns: 44px 22px minmax(0, 1fr); }
 .wide-numbers .split-row { grid-template-columns: 60px 22px minmax(0, 1fr) 60px 22px minmax(0, 1fr); }
 .wide-numbers .split-row.full { grid-template-columns: 60px 22px minmax(0, 1fr); }
@@ -191,11 +193,17 @@ div.function-entry:focus { outline: 2px solid #0969da; outline-offset: -2px; }
 .gap-row:focus, .diff-row:focus, .split-row:focus { outline: 2px solid #0969da; outline-offset: -2px; }
 /* The names of the columns are only for screen readers. */
 .column-names { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; -webkit-user-select: none; user-select: none; }
-.split[data-selecting=old] [data-side=new], .split[data-selecting=new] [data-side=old] { -webkit-user-select: none; user-select: none; }
+/* A selection that starts in code has only code, also across files, and stays on
+   the side where it starts. */
+.file-detail[data-selecting=old] [data-side=new], .file-detail[data-selecting=new] [data-side=old],
+.file-detail[data-selecting] :is(.detail-bar, .facts, .function-list, .notice, .loading, .more-rows) { -webkit-user-select: none; user-select: none; }
 .more-rows { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-top: 1px solid #d0d7de; color: #57606a; }
 .notice { padding: 20px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; }
 .notice h2, .notice h3 { font-size: 15px; margin-bottom: 8px; }
 .notice p, .empty-list { color: #57606a; line-height: 1.5; }
+/* The place of a file that is not loaded yet. */
+.loading { display: flex; align-items: center; justify-content: center; height: 240px; color: #57606a; font-size: 12px; }
+.loading.short { height: 88px; }
 /* The card is the only frame. */
 .card .notice { border: 0; border-radius: 0; }
 .reference-values { margin-top: 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; font-size: 12px; }

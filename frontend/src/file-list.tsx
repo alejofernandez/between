@@ -2,6 +2,7 @@
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { FileChange } from "./contract";
 import { buildTree, matching, namedFiles, treeRows } from "./file-tree";
+import { memo } from "./memo";
 import { PathText } from "./path-text";
 
 export const changeLabels = { added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", "mode-changed": "Mode changed", "type-changed": "Type changed" } as const;
@@ -10,9 +11,41 @@ const closedLabels = { lockfile: "Lockfile", large: "Large file", deferred: "Not
 // What lasts as long as the page, also over a refresh. Nothing is stored.
 export type ListState = { closed: ReadonlySet<string>; filter: string; hidden: boolean; toggleFolder: (key: string) => void; setFilter: (filter: string) => void };
 
-type Props = { files: FileChange[]; active?: FileChange; loading: boolean; choose: (fileId: string) => void } & ListState;
+type Props = { files: FileChange[]; active?: FileChange; choose: (fileId: string) => void } & ListState;
 
-export function FileList({ files, active, loading, choose, closed, filter, hidden, toggleFolder, setFilter }: Props) {
+// Each row has only properties of its own, so another current file renders two
+// rows again, and not up to 2,000.
+const FolderRow = memo(function ({ id, name, depth, open, marked, filtering, toggle }: { id: string; name: string; depth: number; open: boolean; marked: boolean; filtering: boolean; toggle: (key: string) => void }) {
+  return <li>
+    <button type="button" class={`folder-button depth-${depth}${marked ? " marked" : ""}`} aria-expanded={open} aria-disabled={filtering} title={name}
+      aria-label={marked ? `${name}, contains the selected file` : undefined}
+      onClick={event => {
+        // Some browsers do not focus a button that is clicked.
+        event.currentTarget.focus({ preventScroll: true });
+        if (!filtering) toggle(id);
+      }}>
+      <span class="folder-name"><PathText path={name} /></span>
+      {marked && <span class="folder-mark" aria-hidden="true">●</span>}
+    </button>
+  </li>;
+});
+
+const FileRow = memo(function ({ file, name, path, depth, current, choose }: { file: FileChange; name: string; path: string; depth: number; current: boolean; choose: (fileId: string) => void }) {
+  return <li>
+    <button type="button" class={`file-button depth-${depth}`} data-file-id={file.id} title={path} aria-label={[path, changeLabels[file.change], file.closed && closedLabels[file.closed]].filter(Boolean).join(", ")}
+      aria-current={current ? "true" : undefined} onClick={event => {
+        // Some browsers do not focus a button that is clicked.
+        event.currentTarget.focus({ preventScroll: true });
+        choose(file.id);
+      }}>
+      <span class="file-name"><PathText path={name} /></span>
+      {file.closed && <span class="file-label">{closedLabels[file.closed]}</span>}
+      <span class={`file-indicator ${file.change}`} aria-hidden="true">{changeLabels[file.change][0]}</span>
+    </button>
+  </li>;
+});
+
+export const FileList = memo(function ({ files, active, choose, closed, filter, hidden, toggleFolder, setFilter }: Props) {
   // The paths are shown and the tree is built only when the list or the filter changes.
   const named = useMemo(() => namedFiles(files), [files]);
   const found = useMemo(() => matching(named, filter), [named, filter]);
@@ -21,18 +54,18 @@ export function FileList({ files, active, loading, choose, closed, filter, hidde
   const filtering = filter !== "";
   const rows = useMemo(() => treeRows(tree, closed, selected, filtering), [tree, closed, selected, filtering]);
   const panel = useRef<HTMLElement>(null);
-  // When the list appears, at the start, after a refresh and when it is shown
-  // again, the selected file or its closed folder is brought into view.
+  // When the list appears and when another file becomes the current one, that file
+  // or its closed folder is brought into view, with as little scrolling as needed.
   useLayoutEffect(() => {
     const scroller = panel.current!;
-    const row = scroller.querySelector(".file-button[aria-pressed=true], .folder-button.marked");
+    const row = scroller.querySelector(".file-button[aria-current], .folder-button.marked");
     if (hidden || !row) return;
     const box = row.getBoundingClientRect();
     const top = scroller.querySelector(".file-head")!.getBoundingClientRect().bottom;
     const bottom = scroller.getBoundingClientRect().bottom;
     if (box.top < top) scroller.scrollTop += box.top - top;
     else if (box.bottom > bottom) scroller.scrollTop += box.bottom - bottom;
-  }, [hidden]);
+  }, [hidden, active]);
   return <nav class="file-panel" id="file-panel" aria-label="Changed files" ref={panel} hidden={hidden}>
     <div class="file-head">
       <h2>Changed files <span>{filtering ? `${found.length} of ${files.length}` : files.length}</span></h2>
@@ -45,30 +78,12 @@ export function FileList({ files, active, loading, choose, closed, filter, hidde
         }} />}
     </div>
     <ul class="file-list">{rows.map(row => row.kind === "folder" ?
-      <li key={`folder-${row.key}`}>
-        <button type="button" class={`folder-button depth-${row.depth}${row.marked ? " marked" : ""}`} aria-expanded={row.open} aria-disabled={filtering} title={row.name}
-          aria-label={row.marked ? `${row.name}, contains the selected file` : undefined}
-          onClick={event => {
-            // Some browsers do not focus a button that is clicked.
-            event.currentTarget.focus({ preventScroll: true });
-            if (!filtering) toggleFolder(row.key);
-          }}>
-          <span class="folder-name"><PathText path={row.name} /></span>
-          {row.marked && <span class="folder-mark" aria-hidden="true">●</span>}
-        </button>
-      </li> :
-      <li key={row.file.id}>
-        <button type="button" class={`file-button depth-${row.depth}`} data-file-id={row.file.id} title={row.path} aria-label={[row.path, changeLabels[row.file.change], row.file.closed && closedLabels[row.file.closed]].filter(Boolean).join(", ")}
-          aria-pressed={row.file === active} aria-disabled={loading} onClick={() => choose(row.file.id)}>
-          <span class="file-name"><PathText path={row.name} /></span>
-          {row.file.closed && <span class="file-label">{closedLabels[row.file.closed]}</span>}
-          <span class={`file-indicator ${row.file.change}`} aria-hidden="true">{changeLabels[row.file.change][0]}</span>
-        </button>
-      </li>)}</ul>
+      <FolderRow key={`folder-${row.key}`} id={row.key} name={row.name} depth={row.depth} open={row.open} marked={row.marked} filtering={filtering} toggle={toggleFolder} /> :
+      <FileRow key={row.file.id} file={row.file} name={row.name} path={row.path} depth={row.depth} current={row.file === active} choose={choose} />)}</ul>
     {files.length === 0 && <p class="empty-list">No changed files.</p>}
     <p class="no-match" aria-live="polite">{filtering && found.length === 0 ? "No file matches the filter." : ""}</p>
   </nav>;
-}
+});
 
 // The button that hides and shows the list, with a picture of a side panel.
 export function ListButton({ hidden, toggle }: { hidden: boolean; toggle: () => void }) {

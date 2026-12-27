@@ -5,6 +5,7 @@ import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, t
 import { choicesOf, findGaps, type Choice, type Gap, type ShownContext } from "./context";
 import { createMarker, type PageMarks, type Range } from "./marks";
 import { countWords, labelKey, nameGaps, placeLabels, type GapName, type Labels } from "./outline";
+import { lineNumbers, shownRows, visibleTop } from "./panel";
 import { createUnifiedLayout, type Piece } from "./parts";
 import { contextUnit, createSplitLayout, type Cell, type Unit } from "./split";
 
@@ -165,73 +166,17 @@ function UnifiedRows({ gaps, names, pieces, showing, ...named }: { pieces: Piece
   </div></div>;
 }
 
-// A selection that starts on one side stays on it: while the attribute is set,
-// the style keeps the other side out of selections. It is set before the browser
-// begins the selection.
 function SplitRows({ detail: { hunks, rest }, gaps, names, units, showing, ...named }: { detail: JoinedText; units: Unit[][] } & Gaps & Named) {
-  const content = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const start = (event: PointerEvent) => {
-      const node = content.current!;
-      const target = event.target as Element;
-      const side = node.contains(target) ? target.closest("[data-side]")?.getAttribute("data-side") : undefined;
-      const current = node.getAttribute("data-selecting");
-      // Only the main button selects. Shift extends the selection that there is.
-      if (event.button !== 0 || (event.shiftKey && current)) return;
-      if (!side) return node.removeAttribute("data-selecting");
-      // An earlier selection of the other side would disturb the new one.
-      if (current && current !== side) getSelection()?.removeAllRanges();
-      node.setAttribute("data-selecting", side);
-    };
-    document.addEventListener("pointerdown", start, true);
-    return () => document.removeEventListener("pointerdown", start, true);
-  }, []);
   // Numbers from 10,000 need wider columns.
   const last = hunks[hunks.length - 1];
   const wide = Math.max(last.oldStart + last.oldCount, last.newStart + last.newCount) + rest > 10000;
   const part = (unit: Unit) => <SplitUnit key={rowKey(unit.first)} unit={unit} {...named} />;
-  return <div class={wide ? "diff-table split wide-numbers" : "diff-table split"} ref={content}>
+  return <div class={wide ? "diff-table split wide-numbers" : "diff-table split"}>
     <div class="diff-rows" role="table" aria-label="Side by side diff lines" aria-colcount={columns.length}>
       <div role="row" class="column-names">{columns.map(name => <span key={name} role="columnheader">{name}</span>)}</div>
       {withGaps({ gaps, names, showing }, named.functions, units.map(units => units.map(part)), rows => part(contextUnit(rows)))}
     </div>
   </div>;
-}
-
-// The row elements of both views, in the order of reading.
-const shownRows = ".diff-row, .split-row";
-
-const lineNumbers = (row: Element) => sides.map(side => row.querySelector(`.${side}-number`)?.textContent);
-
-// The top of what can be seen of the panel that scrolls. A docked header of a
-// card covers the part above, and every header has the same height.
-const visibleTop = (scroller: Element) => scroller.getBoundingClientRect().top + scroller.querySelector(".detail-bar")!.getBoundingClientRect().height;
-
-// Makes a change and keeps the first visible line of the panel where it is. Only
-// the panel is scrolled. A row of hidden lines counts as a line: lines shown below
-// it are in the visible part, and lines shown above it are not. With `whole`, a
-// line that was partly above the edge moves to it, because the views have rows of
-// different heights. A line that wraps less after a change of width stays in the
-// visible part.
-export function keepLine(scroller: Element, change: () => void, whole = false) {
-  if (scroller.scrollTop === 0) return change();
-  const top = visibleTop(scroller);
-  const line = [...scroller.querySelectorAll(`${shownRows}, .gap-row`)].find(row => row.getBoundingClientRect().bottom > top + 1);
-  if (!line) return change();
-  // Other cards have the same numbers of gaps and lines.
-  const card = line.closest(".card")!;
-  const offset = Math.max(whole ? 0 : -Infinity, line.getBoundingClientRect().top - top);
-  const gap = line.getAttribute("data-gap");
-  // When the gap is closed, its first hidden line takes its place.
-  const numbers = gap ? [undefined, line.getAttribute("data-first")] : lineNumbers(line);
-  change();
-  // Lines of both sides can be apart in the other view. The first one is used.
-  const same = (gap && card.querySelector(`[data-gap="${gap}"]`)) ||
-    [...card.querySelectorAll(shownRows)].find(row => lineNumbers(row).some((number, side) => number && number === numbers[side]));
-  if (!same) return;
-  // The panel itself moves when the list above it is hidden.
-  const box = same.getBoundingClientRect();
-  scroller.scrollTop += box.top - visibleTop(scroller) - Math.max(offset, 2 - box.height);
 }
 
 export function ViewSwitch({ split, choose }: { split: boolean; choose: (split: boolean) => void }) {
@@ -314,7 +259,7 @@ function useGapFocus(gaps: (Gap | undefined)[], show: Showing["show"]) {
 }
 
 // `whole` is for an added or deleted file.
-type Props = { id: string; detail: JoinedText; context?: ShownContext; loading: boolean; more: () => void; split: boolean; whole: boolean } & Omit<Showing, "loading">;
+type Props = { id: string; detail: JoinedText; context?: ShownContext; loading: boolean; more: (event: MouseEvent) => void; split: boolean; whole: boolean } & Omit<Showing, "loading">;
 
 // The shown unchanged lines are only joined here. Everything that belongs to the
 // diff, such as its marks and counts, comes from the diff alone.

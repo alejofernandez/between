@@ -464,7 +464,10 @@ export function createDetailAssembly() {
         outline?.skip(old, next, Infinity);
         hide(rest, true);
       }
-      return !outline || outline.fits(old, next, total - received);
+      const fits = !outline || outline.fits(old, next, total - received);
+      // No later page or range needs the check, and it holds the functions.
+      if (received === total) outline = undefined;
+      return fits;
     },
   };
 }

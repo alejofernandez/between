@@ -110,6 +110,12 @@ async function withViewer(browser, callback) {
       });
       await page.goto(demo.launch, { waitUntil: "domcontentloaded" });
       await page.frameLocator("iframe").locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+      // The files near the visible part load by themselves after that. The host accepts
+      // one request at a time, so a test can use the port only when they are there.
+      await page.frames()[1].waitForFunction(() => {
+        const cards = [...document.querySelectorAll(".card")], panel = document.querySelector(".file-detail")?.getBoundingClientRect();
+        return cards.length > 0 && cards.every((card, index) => !card.querySelector(".loading") || index > 2 && card.getBoundingClientRect().top >= panel.bottom + panel.height);
+      });
       return await callback({ page, viewer: page.frames()[1], demo });
     });
   } finally {

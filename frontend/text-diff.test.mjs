@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 
-const built = await build({ stdin: { contents: 'export * from "./src/text-diff.tsx"; export * from "./src/contract.ts"; export * from "./src/context.ts"; export * from "./src/file-card.tsx"; export { h, render, options } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
-const { FileDetail, TextDiff, ViewSwitch, joinPage, displayText, addLines, failLines, h, render, options } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const built = await build({ stdin: { contents: 'export * from "./src/text-diff.tsx"; export * from "./src/contract.ts"; export * from "./src/context.ts"; export * from "./src/file-card.tsx"; export * from "./src/cards.tsx"; export { h, render, options } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
+const { Cards, FileDetail, TextDiff, ViewSwitch, joinPage, displayText, addLines, failLines, h, render, options } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 
 class Node {
   constructor(type, name, data) { this.nodeType = type; this.localName = name; this.data = data; this.childNodes = []; this.parentNode = null; this.attributes = []; this.namespaceURI = "http://www.w3.org/1999/xhtml"; }
@@ -459,4 +459,55 @@ test("of more than 6 functions the first 5 are shown, and `Other` stays last", (
     });
     assert.deepEqual(items, expected, `${count} functions, other ${other}`);
   }
+});
+
+// US-052: all files in one panel.
+test("a card is named by its path, also before it is loaded, and says that it loads", () => {
+  const root = new Node(1, "main");
+  render(card("f1", "src/a.ts"), root);
+  const [shown] = root.all("card");
+  assert.deepEqual([attribute(shown, "aria-label"), attribute(shown, "data-file-id"), root.all("file-path")[0].textContent], ["src/a.ts", "f1", "src/a.ts"]);
+  assert.equal(root.all("detail-content")[0].textContent, "Loading…");
+  render(card("f1", "src/a.ts", paged()), root);
+  assert.equal(root.all("loading").length, 0);
+  assert.equal(root.all("diff-row").length, 1);
+});
+
+test("the place of a file whose detail is short is lower", () => {
+  for (const [change, short] of [[{}, false], [{ change: "added", oldPath: null, oldMode: null }, false], [{ closed: "lockfile" }, true], [{ closed: "large" }, true], [{ change: "mode-changed" }, true],
+    [{ change: "type-changed" }, true], [{ oldMode: "120000", newMode: "120000" }, true], [{ change: "deleted", newPath: null, oldMode: "160000", newMode: null }, true]]) {
+    const root = new Node(1, "main");
+    render(card("f1", "a.ts", undefined, { file: { ...file("f1", "a.ts"), ...change } }), root);
+    assert.equal(root.all("short").length, Number(short), JSON.stringify(change));
+  }
+});
+
+test("a change in one file renders only its own card", () => {
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  const files = Array.from({ length: 2000 }, (_, index) => file(`f${index + 1}`, `${index + 1}.ts`));
+  const actions = { look() {}, touch() {}, fold() {}, load() {}, more() {}, show() {} };
+  const loaded = (...ids) => new Map(ids.map(id => [id, { fileId: id, generation: 1, detail: paged() }]));
+  let rendered = [];
+  const count = options.vnode;
+  options.vnode = vnode => {
+    if (vnode.type === "article") rendered.push(vnode.props["data-file-id"]);
+    count?.(vnode);
+  };
+  try {
+    const root = new Node(1, "main");
+    const all = { files, details: loaded("f1", "f2"), collapsed: new Set(), busy: false, busyFile: undefined, split: false, allowed: true, wait: undefined, ...actions };
+    const changed = change => { rendered = []; Object.assign(all, change); render(h(Cards, { ...all }), root); return rendered.sort().join(" "); };
+    changed({});
+    assert.equal(rendered.length, 2000);
+    assert.equal(root.all("card").length, 2000);
+    assert.equal(changed({}), "", "nothing changed");
+    assert.equal(changed({ details: new Map([...all.details, ...loaded("f7")]) }), "f7", "a file is loaded");
+    assert.equal(changed({ collapsed: new Set(["f9"]) }), "f9", "a file is collapsed");
+    assert.equal(changed({ busyFile: "f2" }), "f2", "an action in one file");
+    assert.equal(changed({ busyFile: undefined }), "f2");
+    assert.equal(changed({ busy: true }), "f1 f2 f7", "no action is possible: only cards with buttons");
+    assert.equal(changed({ busy: false }), "f1 f2 f7");
+    assert.equal(changed({ wait: 5 }), "f1 f2 f7", "a wait");
+    assert.equal(changed({ split: true }), "f1 f2 f7", "the other view");
+  } finally { options.vnode = count; }
 });

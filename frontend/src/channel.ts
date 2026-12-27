@@ -1,26 +1,40 @@
 // The dedicated viewer channel is independent of Preact and UI state.
-import { exact, validReply, createListAssembly, createDetailAssembly, joinPage, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply, type ShownDetail, type FileChange, type RefreshOutcome, type RefreshReply, type ContextReply, type Edge } from "./contract";
+import { exact, validReply, createListAssembly, createDetailAssembly, joinPage, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply, type ShownDetail, type RefreshOutcome, type RefreshReply, type ContextReply, type Edge } from "./contract";
 import { addLines, failLines, findGaps } from "./context";
 
+/** What a person asks for. It goes before the files that load by themselves. */
+export type Action = { op: "read" } | { op: "refresh" } | { op: "load"; fileId: string } | { op: "more"; fileId: string } |
+  { op: "lines"; fileId: string; gap: number; edge: Edge; most: number };
+const fileOf = (action?: Action) => action && "fileId" in action ? action.fileId : undefined;
+
+export type ChannelState = {
+  session?: Session;
+  /** The last complete list. It stays while another one is read. */
+  comparison?: Comparison;
+  /** What was loaded of each file of the comparison. */
+  details: ReadonlyMap<string, ShownDetail>;
+  /** The action whose reply is missing, and the one that is sent after the
+   * present request. */
+  running?: Action;
+  kept?: Action;
+  /** Of the list that is being read. */
+  progress?: Progress;
+};
+
+/** The action that has ended, and what its reply said. */
+export type Ended = { action: Action; outcome?: RefreshOutcome; context?: ContextReply };
+
 export type ViewerEvents = {
-  /** While `refreshing`, everything else describes the earlier comparison. With
-   * `context`, unchanged lines are read. */
-  loading(session?: Session, comparison?: Comparison, selected?: string, progress?: Progress, detail?: ShownDetail, refreshing?: boolean, context?: boolean): void;
-  /** `outcome` is reported once, when the refresh that was asked for has ended.
-   * `context` is the reply that caused this event, if it was one. */
-  ready(session: Session, comparison: Comparison, selected?: string, detail?: ShownDetail, outcome?: RefreshOutcome, context?: ContextReply): void;
+  /** Without `ended`, a file has loaded by itself or an action is under way. */
+  changed(state: ChannelState, ended?: Ended): void;
   /** No unchanged lines can be shown for so many seconds, in any file, or again. */
   waiting(seconds?: number): void;
   closed(message: string): void;
 };
 
-// IDs are positions in one list, so a file is found again by its path.
-function samePath(files: FileChange[], earlier?: FileChange) {
-  for (const path of [earlier?.newPath, earlier?.oldPath]) {
-    const file = path && (files.find(file => file.newPath === path) ?? files.find(file => file.oldPath === path));
-    if (file) return file;
-  }
-}
+// The value of `open` and the pages of the last first page of a file. A file
+// without pages has no later page and no hidden lines.
+type Position = { open: boolean; pages?: ReturnType<typeof createDetailAssembly> };
 
 export function createViewerChannel(events: ViewerEvents) {
   const hostOrigin = new URL(location.href).origin;
@@ -31,15 +45,13 @@ export function createViewerChannel(events: ViewerEvents) {
   let session: Session | undefined;
   let comparison: Comparison | undefined;
   let list: ReturnType<typeof createListAssembly> | undefined;
-  let selected: string | undefined;
-  let detail: ShownDetail | undefined;
-  let pages: ReturnType<typeof createDetailAssembly> | undefined;
-  let opened = false;
-  // The gap whose lines are being read.
-  let asked = 0;
-  // The new list is being read. The earlier comparison is shown until then.
-  let refreshing = false;
-  let outcome: RefreshOutcome | undefined;
+  // By file ID. Both belong to the comparison, and a new list drops them.
+  let details = new Map<string, ShownDetail>();
+  const positions = new Map<string, Position>();
+  // The files to load by themselves, the most urgent one first.
+  let wanted: readonly string[] = [];
+  let running: Action | undefined;
+  let kept: Action | undefined;
   // While a wait lasts, no unchanged lines are requested: the backend counts
   // early requests. Nothing but its end or the end of the session clears it.
   let wait: number | undefined;
@@ -57,11 +69,11 @@ export function createViewerChannel(events: ViewerEvents) {
     session = undefined;
     comparison = undefined;
     list = undefined;
-    selected = undefined;
-    detail = undefined;
-    pages = undefined;
-    refreshing = false;
-    outcome = undefined;
+    details = new Map();
+    positions.clear();
+    wanted = [];
+    running = undefined;
+    kept = undefined;
     events.closed(message);
   }
 
@@ -80,65 +92,86 @@ export function createViewerChannel(events: ViewerEvents) {
     port.postMessage(pending);
   }
 
-  function readComparison() {
-    if (state !== "connected" || pending) return;
-    detail = undefined;
-    pages = undefined;
-    events.loading();
-    request("session:read");
+  // While a list is read, the host has dropped every position or will do so. No
+  // file is requested until the new list is complete.
+  const relisting = () => running?.op === "read" || running?.op === "refresh";
+
+  function changed(ended?: Ended) {
+    if (state !== "connected") return;
+    events.changed({ session, comparison, details, running, kept, progress: list?.progress() }, ended);
   }
 
-  /** Capture the same comparison again, if this session may do so. */
-  function refresh() {
-    if (state !== "connected" || pending || !session?.scopes.includes("diff:refresh") || !comparison) return;
-    events.loading(session, comparison, selected, undefined, detail, true);
-    request("diff:refresh");
+  // Whether a request can follow from what was received for this file.
+  function possible(action: Action) {
+    if (action.op === "read") return true;
+    if (action.op === "refresh") return session?.scopes.includes("diff:refresh") === true;
+    const detail = details.get(action.fileId)?.detail;
+    if (action.op === "load") return detail?.kind === "closed" && detail.openable;
+    if (action.op === "more") return positions.get(action.fileId)?.pages?.next() !== undefined;
+    return wait === undefined && session?.scopes.includes("context:read") === true && rangeOf(action) !== undefined;
   }
 
-  function ready(context?: ContextReply) {
-    if (!session || !comparison) return;
-    const ended = outcome;
-    outcome = undefined;
-    events.ready(session, comparison, selected, detail, ended, context);
+  // The hidden lines at one edge of a gap.
+  function rangeOf({ fileId, gap: id, edge, most }: Extract<Action, { op: "lines" }>) {
+    const shown = details.get(fileId);
+    const gap = shown?.detail.kind === "text" ? findGaps(shown.detail, shown.context).find(gap => gap?.id === id) : undefined;
+    if (!gap || gap.hidden === 0 || gap.failed) return undefined;
+    const count = Math.min(most, gap.hidden);
+    return { start: edge === "start" ? gap.start : gap.start + gap.hidden - count, count, edge };
   }
 
-  function selectFile(fileId: string) {
-    readDetail(fileId, false);
-  }
-
-  /** Load the content of the selected file, if it is closed and small enough. */
-  function loadSelected() {
-    if (selected && detail?.fileId === selected && detail.detail.kind === "closed" && detail.detail.openable) readDetail(selected, true);
-  }
-
-  function readDetail(fileId: string, open: boolean) {
-    if (state !== "connected" || pending || !session || !comparison || !comparison.files.some(file => file.id === fileId)) return;
-    selected = fileId;
-    opened = open;
-    detail = undefined;
-    pages = createDetailAssembly();
-    events.loading(session, comparison, selected);
+  // A first page starts a new position, here and in the host.
+  function readFile(fileId: string, open: boolean) {
+    positions.set(fileId, { open, pages: createDetailAssembly() });
     request("diff:detail", fileId, open);
   }
 
-  /** Load the next page of the selected diff, if there is one. */
-  function loadMore() {
-    const after = pages?.next();
-    if (state !== "connected" || pending || !session || !comparison || !selected || after === undefined) return;
-    events.loading(session, comparison, selected, undefined, detail);
-    request("diff:detail", selected, opened, after);
+  function start(action: Action) {
+    running = action;
+    if (action.op === "read") request("session:read");
+    else if (action.op === "refresh") request("diff:refresh");
+    else if (action.op === "load") readFile(action.fileId, true);
+    else {
+      const { open, pages } = positions.get(action.fileId)!;
+      if (action.op === "more") request("diff:detail", action.fileId, open, pages!.next());
+      else request("context:read", action.fileId, open, 0, rangeOf(action));
+    }
   }
 
-  /** Show hidden lines at one edge of a gap of the selected diff. */
-  function showLines(id: number, edge: Edge, most: number) {
-    if (state !== "connected" || pending || wait !== undefined || !session?.scopes.includes("context:read") || !comparison || !selected || detail?.detail.kind !== "text") return;
-    const gap = findGaps(detail.detail, detail.context).find(gap => gap?.id === id);
-    if (!gap || gap.hidden === 0 || gap.failed) return;
-    const count = Math.min(most, gap.hidden);
-    const start = edge === "start" ? gap.start : gap.start + gap.hidden - count;
-    asked = id;
-    events.loading(session, comparison, selected, undefined, detail, false, true);
-    request("context:read", selected, opened, 0, { start, count, edge });
+  /** Does what a person asks for, after the present request if there is one. Only
+   * one action can wait, and none during another one for the same file. The
+   * viewer disables the buttons that would be refused here. */
+  function act(action: Action) {
+    if (kept || relisting() || !possible(action)) return;
+    if (running && fileOf(running) === fileOf(action)) return;
+    if (pending) kept = action;
+    else start(action);
+    changed();
+  }
+
+  /** Replaces the files that load by themselves. They change no button. */
+  function want(files: readonly string[]) {
+    if (state !== "connected") return;
+    wanted = files;
+    loadNext();
+  }
+
+  function loadNext() {
+    if (state !== "connected" || pending || kept || !comparison || relisting()) return;
+    const file = comparison.files.find(file => file.id === wanted.find(fileId => !positions.has(fileId)));
+    if (file) readFile(file.id, false);
+  }
+
+  // After each reply that ends a request: first what a person asked for, then
+  // the files that the viewer wants for the place it now shows.
+  function proceed(ended?: Ended) {
+    running = undefined;
+    const action = kept;
+    kept = undefined;
+    // A wait can have begun meanwhile.
+    if (action && possible(action)) start(action);
+    changed(ended);
+    loadNext();
   }
 
   function onReply(event: MessageEvent) {
@@ -148,76 +181,78 @@ export function createViewerChannel(events: ViewerEvents) {
         exact(data, ["v", "kind"]) && data.v === 1 && data.kind === "connected") {
       clearTimeout(timer);
       state = "connected";
-      readComparison();
+      start({ op: "read" });
+      changed();
       return;
     }
-    const file = pending?.op === "diff:detail" ? comparison?.files.find(file => file.id === selected) : undefined;
+    const asked = pending && "fileId" in pending ? pending.fileId : undefined;
+    const file = comparison?.files.find(file => file.id === asked);
+    const position = asked === undefined ? undefined : positions.get(asked);
     if (state !== "connected" || !pending || event.ports.length !== 0 ||
-        !validReply(data, pending, file, pending.op === "context:read" ? pages?.gap(pending.start, pending.count) : undefined)) {
+        !validReply(data, pending, file, pending.op === "context:read" ? position?.pages?.gap(pending.start, pending.count) : undefined)) {
       close("Viewer response invalid.");
       return;
     }
     clearTimeout(timer);
     const operation = pending;
+    const action = running;
     pending = undefined;
     if (operation.op === "session:read") {
       const result = data.result as Session;
       if (!result.scopes.includes("session:read") || !result.scopes.includes("diff:read")) { close("Viewer response invalid."); return; }
-      if (session?.comparison !== result.comparison || session.generation !== result.generation) selected = undefined;
       session = result;
-      comparison = undefined;
       list = createListAssembly();
       request("diff:manifest");
-    } else if (operation.op === "diff:manifest" && session && list) {
+    } else if (operation.op === "diff:manifest" && list && action) {
       if (!list.add(data.result as ListPage)) { close("Viewer response invalid."); return; }
       const complete = list.comparison();
       if (!complete) {
-        if (refreshing) events.loading(session, comparison, selected, list.progress(), detail, true);
-        else events.loading(session, undefined, undefined, list.progress());
+        changed();
         request("diff:manifest");
         return;
       }
-      const same = refreshing ? samePath(complete.files, comparison?.files.find(file => file.id === selected)) :
-        complete.files.find(file => file.id === selected);
-      refreshing = false;
+      list = undefined;
       comparison = complete;
-      const next = same ?? complete.files.find(file => file.closed === null) ?? complete.files[0];
-      if (next) selectFile(next.id);
-      else { selected = undefined; detail = undefined; pages = undefined; ready(); }
-    } else if (operation.op === "diff:refresh" && session && comparison) {
+      details = new Map();
+      positions.clear();
+      wanted = [];
+      proceed({ action, outcome: action.op === "refresh" ? "refreshed" : undefined });
+    } else if (operation.op === "diff:refresh" && session && action) {
       const result = data.result as RefreshReply;
-      outcome = result.outcome;
-      if (result.outcome !== "refreshed") { ready(); return; }
+      if (result.outcome !== "refreshed") { proceed({ action, outcome: result.outcome }); return; }
       session = { ...session, generation: result.generation };
-      refreshing = true;
       list = createListAssembly();
       request("diff:manifest");
-    } else if (operation.op === "diff:detail" && session && comparison && selected === operation.fileId) {
+    } else if (operation.op === "diff:detail" && position) {
       const { fileId, generation, detail: result } = data.result as DetailReply;
+      const shown = operation.after > 0 ? details.get(fileId) : undefined;
       if (result.kind === "text") {
-        if (!pages?.add(result)) { close("Viewer response invalid."); return; }
-        const earlier = operation.after > 0 && detail?.detail.kind === "text" ? detail.detail : undefined;
-        detail = { fileId, generation, detail: joinPage(earlier, result), context: earlier && detail?.context };
+        if (!position.pages?.add(result)) { close("Viewer response invalid."); return; }
+        show({ fileId, generation, detail: joinPage(shown?.detail.kind === "text" ? shown.detail : undefined, result), context: shown?.context });
       } else {
         // Any page can be unavailable. The rows before it are then not shown.
-        pages = undefined;
-        detail = { fileId, generation, detail: result };
+        position.pages = undefined;
+        show({ fileId, generation, detail: result });
       }
-      ready();
-    } else if (operation.op === "context:read" && detail && selected === operation.fileId) {
+      proceed(action && { action });
+    } else if (operation.op === "context:read" && action?.op === "lines" && details.has(operation.fileId)) {
       const reply = data.result as ContextReply;
       const { context } = reply;
-      if (context.kind === "lines") detail = { ...detail, context: addLines(detail.context, asked, operation.edge, context.rows) };
-      else if (context.kind === "unavailable") detail = { ...detail, context: failLines(detail.context, asked, context.reason) };
+      const shown = details.get(operation.fileId)!;
+      if (context.kind === "lines") show({ ...shown, context: addLines(shown.context, action.gap, operation.edge, context.rows) });
+      else if (context.kind === "unavailable") show({ ...shown, context: failLines(shown.context, action.gap, context.reason) });
       else {
         // The backend started to count before it sent the reply, so this timer
         // ends later. A small margin allows for rounding in timers.
         wait = window.setTimeout(() => { wait = undefined; events.waiting(); }, context.seconds * 1000 + 100);
         events.waiting(context.seconds);
       }
-      ready(reply);
+      proceed({ action, context: reply });
     } else close("Viewer response invalid.");
   }
+
+  // The details of the other files stay the same objects.
+  function show(detail: ShownDetail) { details = new Map(details).set(detail.fileId, detail); }
 
   window.addEventListener("message", event => {
     for (const unexpected of event.ports) unexpected.close();
@@ -243,5 +278,5 @@ export function createViewerChannel(events: ViewerEvents) {
     if (event.source === parent) close("Viewer initialization denied.");
   });
   window.addEventListener("pagehide", () => close("Viewer closed."));
-  return { readComparison, refresh, selectFile, loadSelected, loadMore, showLines };
+  return { act, want };
 }
