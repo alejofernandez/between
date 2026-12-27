@@ -1,6 +1,8 @@
 // US-039: where the label of each changed function stands in the diff, and its
-// words. No rendering happens here.
-import type { ChangedFunction, Counts, JoinedHunk, JoinedText, Row } from "./contract";
+// words. US-048: which rows of hidden lines name a function. No rendering
+// happens here.
+import type { Gap } from "./context";
+import type { ChangedFunction, Counts, JoinedHunk, JoinedText, Row, Span } from "./contract";
 import type { Pair } from "./marks";
 import { blockParts } from "./parts";
 
@@ -66,6 +68,37 @@ export function placeLabels({ hunks, outline }: Pick<JoinedText, "outline"> & { 
     finish();
   }
   return labels;
+}
+
+// The function that a row of hidden lines names, by its position in the outline.
+// With `label`, the row has its label and is its target.
+export type GapName = { index: number; label: boolean };
+
+const inside = (span: Span | null, line: number | null) => span !== null && line !== null && line >= span.start && line <= span.end;
+
+// The row of hidden lines names the function that the next shown line is inside,
+// on both sides, so only an unchanged line can give a name. A label that would
+// stand before that line moves into the row, and `rows` is the labels without it.
+// Else the label of the function is further up. `placed` is of placeLabels, and
+// the gaps are those around the hunks, in order.
+export function nameGaps({ hunks, outline }: Parameters<typeof placeLabels>[0], gaps: (Pick<Gap, "hidden" | "below"> | undefined)[], placed: Labels): { rows: Labels; names: (GapName | undefined)[] } {
+  const rows: Labels = new Map(placed);
+  const names = gaps.map((gap, at) => {
+    // A closed gap has no row.
+    const next = gap && gap.hidden > 0 ? gap.below[0]?.[0] ?? hunks[at]?.pieces[0][0] : undefined;
+    if (!next || !outline) return undefined;
+    const index = outline.functions.findIndex(value => inside(value.old, next.old) && inside(value.new, next.new));
+    if (index < 0) return undefined;
+    const before = rows.get(next) ?? [];
+    const label = before.includes(index);
+    if (label) {
+      const others = before.filter(other => other !== index);
+      if (others.length > 0) rows.set(next, others);
+      else rows.delete(next);
+    }
+    return { index, label };
+  });
+  return { rows, names };
 }
 
 /** Changes when the labels of these rows change. */

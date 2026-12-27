@@ -27,6 +27,7 @@ const headerDirectory = new URL("../../test-results/us-043/", import.meta.url);
 const treeDirectory = new URL("../../test-results/us-044/", import.meta.url);
 const namesDirectory = new URL("../../test-results/us-045/", import.meta.url);
 const editsDirectory = new URL("../../test-results/us-047/", import.meta.url);
+const namedDirectory = new URL("../../test-results/us-048/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -1233,6 +1234,144 @@ async function outlineComparison({ page, frame, engine }) {
     check(await frame.locator(".function-list, .function-row").count() === 0 && await frame.locator(".split-row").count() > 0, "a diff without an outline");
     check(await frame.locator("#file-content").evaluate(node => Boolean(node.firstElementChild.querySelector(":scope > .diff-table"))), "nothing above the diff");
     await shot(`without-outline-${name.split(".")[0]}`);
+  }
+}
+
+// US-048: the row of hidden lines names the function of the line below it. All
+// code is invented.
+const longContainer = `Shelf${"OfManyThings".repeat(12)}`, longMethod = `arrange${"EveryThing".repeat(14)}`;
+const fillers = (name, count) => Array.from({ length: count }, (_, index) => `const ${name}_${index + 1} = ${index + 1};`);
+const namedVersion = value => [
+  ...fillers("top", 60),
+  `class ${longContainer} {`, `  ${longMethod}(input) {`,
+  ...Array.from({ length: 120 }, (_, index) => `    step(${index}${index === 40 || index === 100 ? `, ${value}` : ""});`),
+  "  }", "}",
+  ...fillers("middle", 40),
+  "function near(input) {", `  return input + ${value};`, "}",
+  ...fillers("low", 40),
+  "function tail(input) {",
+  ...Array.from({ length: 12 }, (_, index) => `  use(${index}${index === 6 ? `, ${value}` : ""});`),
+  "}",
+  ...fillers("end", 30),
+].join("\n") + "\n";
+
+function prepareNamed({ git, write }) {
+  write("named.js", namedVersion(1));
+  write("other.txt", "old\n");
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "named");
+  write("named.js", namedVersion(2));
+  write("other.txt", "new\n");
+  git("add", "--all");
+}
+
+async function namedRows({ page, frame, engine }) {
+  const capturing = visual && engine === "chromium";
+  const shot = name => capturing ? capture(page, name, namedDirectory) : undefined;
+  const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
+  const button = name => frame.getByRole("button", { name, exact: true });
+  const long = `${longMethod}() ${longContainer}`;
+  const wanted = namedVersion(2).split("\n");
+  const numberOf = text => wanted.indexOf(text) + 1;
+  // The labels and names of the rows that are not code, from top to bottom.
+  const named = () => frame.locator(".gap-row, .function-row").evaluateAll(nodes => nodes.map(node => {
+    if (node.matches(".function-row")) return `row ${node.textContent}`;
+    const name = node.querySelector(".gap-name");
+    return name ? `${name.matches(".again") ? "again " : ""}${name.textContent}` : "";
+  }));
+  // Each function has one label and one target.
+  const targets = () => frame.locator("[data-function]").evaluateAll(nodes => nodes.map(node => `${node.dataset.function} ${node.className}`).sort());
+  const gray = () => frame.locator(".gap-name.again").evaluateAll(nodes => Math.min(...nodes.map(node => {
+    const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(value => value / 255)
+      .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+    const colors = [node, node.querySelector(".function-container") ?? node].map(element => getComputedStyle(element).color);
+    const back = luminance(getComputedStyle(node.closest(".gap-row")).backgroundColor);
+    return Math.min(...colors.map(color => { const [low, high] = [luminance(color), back].sort((a, b) => a - b); return (high + 0.05) / (low + 0.05); }));
+  })));
+  const whole = [`Modified ${long}`, `again ${long}`, "", "row Modified near()", "Modified tail()", ""];
+  await listed(frame, ["named.js|Modified", "other.txt|Modified"]);
+  await selectFile(frame, "named.js");
+
+  for (const split of [true, false]) {
+    const view = split ? "side-by-side" : "unified";
+    await button(split ? "Side by side" : "Unified").click();
+    for (const width of [1280, 600]) {
+      await page.setViewportSize({ width, height: 720 });
+      same(await named(), whole, `the rows of ${view} at ${width}`);
+      same(await targets(), ["0 gap-row", "1 function-row", "2 gap-row"], "one target each");
+      check(await frame.locator("button.function-entry").count() === 3, "every function is a button");
+      check(await gray() >= 4.5, "contrast of the gray name");
+      // Buttons, number and name, and nothing wider than the window.
+      check(await frame.locator(".gap-row").evaluateAll(nodes => nodes.every(node => {
+        const parts = [...node.querySelector(".gap-content").children];
+        const order = parts.map(part => ["gap-button", "gap-count", "gap-name"].findIndex(name => part.classList.contains(name)));
+        const right = node.getBoundingClientRect().right;
+        return order.every((value, index) => index === 0 || value >= order[index - 1]) && node.scrollWidth <= node.clientWidth && parts.every(part => part.getBoundingClientRect().right <= right);
+      })), `the parts of each row at ${width}`);
+      check(await frame.locator("body").evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page does not scroll sideways");
+      if (split) check(await fits(frame), "side by side does not scroll sideways");
+      else check(await frame.locator(".diff-rows").evaluate(node => node.scrollWidth <= node.clientWidth), "the names make no sideways scrolling");
+      // A row with a short name is as high as one without a name.
+      const heights = await frame.locator(".gap-row").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+      if (width === 1280) check(heights[3] === heights[2], `a short name keeps the height: ${heights}`);
+      else check(heights[0] > heights[2], "a long name wraps");
+      await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+      await shot(`${view}-${width}`);
+
+      // The jump leads to the row, and Tab from there to its buttons.
+      for (const [index, key] of [[0, undefined], [2, "Enter"]]) {
+        const entry = frame.locator("button.function-entry").nth(index);
+        if (key) await entry.press(key);
+        else await entry.click();
+        check(await frame.locator(`.gap-row[data-function="${index}"]`).evaluate(node => {
+          const scroller = node.closest(".file-detail");
+          const edge = scroller.querySelector(".detail-bar").getBoundingClientRect().bottom;
+          const { top, bottom } = node.getBoundingClientRect();
+          // The last rows of a file cannot reach the top.
+          const atTop = Math.abs(top - edge) <= 1 || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+          return document.activeElement === node && top >= edge - 1 && bottom <= scroller.getBoundingClientRect().bottom + 1 && atTop;
+        }), `the jump to the row of function ${index}`);
+        await shot(`${view}-${width}-jump-${index}`);
+        await page.keyboard.press(engine === "webkit" ? "Alt+Tab" : "Tab");
+        check(await frame.locator(`.gap-row[data-function="${index}"]`).evaluate(node => document.activeElement.matches(".gap-button") && node.contains(document.activeElement)),
+          "Tab goes to a button of the row");
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+  }
+
+  // Lines shown below the row move the name, and the reading place stays.
+  for (const split of [true, false]) {
+    await selectFile(frame, "named.js");
+    await button(split ? "Side by side" : "Unified").click();
+    const first = numberOf("    step(37);");
+    const top = () => frame.locator(".diff-row, .split-row").filter({ hasText: "step(37);" }).evaluate(node => node.getBoundingClientRect().top);
+    await scrollTo(frame, "[data-gap='1']", null, 0);
+    const before = await frame.locator(".gap-row").first().evaluate(node => node.getBoundingClientRect().top);
+    await button(`Show 20 more unchanged lines above line ${first}`).press("Enter");
+    await frame.locator("#status").filter({ hasText: "Showing 20 unchanged lines" }).waitFor();
+    same((await named()).slice(0, 2), [`Modified ${long}`, `again ${long}`], "the next line is still inside");
+    check(Math.abs(await frame.locator(".gap-row").first().evaluate(node => node.getBoundingClientRect().top) - before) <= 1, "the row stays");
+    await scrollTo(frame, ".diff-row, .split-row", first, 60);
+    const read = await top();
+    await button(`Show 20 more unchanged lines above line ${first - 20}`).evaluate(node => node.click());
+    await frame.locator("#status").filter({ hasText: `Showing 20 unchanged lines, ${first - 40}` }).waitFor();
+    same((await named()).slice(0, 3), ["", `row Modified ${long}`, `again ${long}`], "the function begins above the next line");
+    same(await targets(), ["0 function-row", "1 function-row", "2 gap-row"], "one target each");
+    check(Math.abs(await top() - read) <= 1, `the line that is read stays: ${await top()} and ${read}`);
+    await button(`Show all ${first - 41} unchanged lines, 1 to ${first - 41}`).click();
+    await frame.locator("#status").filter({ hasText: `Showing ${first - 41} unchanged lines` }).waitFor();
+    same((await named()).slice(0, 2), [`row Modified ${long}`, `again ${long}`], "a closed gap has no row");
+    check(await frame.locator("[data-function]").count() === 3, "one target each");
+    await shot(`${split ? "side-by-side" : "unified"}-closed`);
+
+    // Copied code has nothing of the row.
+    const cell = text => frame.locator(`code.line-text${split ? "[data-side=new]" : ""}`).filter({ hasText: text }).first();
+    const copied = await dragged(page, frame, cell("step(43);"), cell("step(98);"));
+    check(copied.includes("step(43);") && copied.includes("step(98);") && !/unchanged|Show|Modified|arrange/.test(copied), `copied code without the row: ${JSON.stringify(copied)}`);
+    await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
+    await selectFile(frame, "other.txt");
   }
 }
 
@@ -3267,6 +3406,7 @@ async function main() {
         ["side by side view", ["HEAD", "INDEX"], "HEAD → staged changes", sideBySideComparison, prepareSides],
         ["functions that changed", ["HEAD", "INDEX"], "HEAD → staged changes", outlineComparison, prepareOutline],
         ["edited lines next to their new version", ["HEAD", "INDEX"], "HEAD → staged changes", editedLines, prepareEdits],
+        ["names in the rows of hidden lines", ["HEAD", "INDEX"], "HEAD → staged changes", namedRows, prepareNamed],
         ["unchanged lines on request", ["HEAD", "INDEX"], "HEAD → staged changes", contextComparison, prepareContext],
         ["the wait after many unchanged lines", ["HEAD", "INDEX"], "HEAD → staged changes", contextWait, prepareContext],
         ["shortened lines side by side", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedSides, prepareShortened],

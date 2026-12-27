@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText } from "./contract";
 import { choicesOf, findGaps, type Choice, type Gap, type ShownContext } from "./context";
 import { createMarker, type PageMarks, type Range } from "./marks";
-import { countWords, labelKey, placeLabels, type Labels } from "./outline";
+import { countWords, labelKey, nameGaps, placeLabels, type GapName, type Labels } from "./outline";
 import { createUnifiedLayout, type Piece } from "./parts";
 import { contextUnit, createSplitLayout, type Cell, type Unit } from "./split";
 
@@ -53,10 +53,15 @@ function FunctionName({ value }: { value: ChangedFunction }) {
   return <span class="function-name">{displayText(value.name)}(){value.container && <> <span class="function-container">{displayText(value.container)}</span></>}</span>;
 }
 
+// The label and the name, as a row in the diff shows them.
+function Labelled({ value }: { value: ChangedFunction }) {
+  return <><span class={`function-label ${value.change}`}>{functionLabels[value.change]}</span> <FunctionName value={value} /></>;
+}
+
 // The functions that begin before a row. They are the targets of the list.
 function functionRows(row: Row | undefined, labels: Labels, functions: ChangedFunction[]) {
   return ((row && labels.get(row)) ?? []).map(index => <div key={`function-${index}`} role="row" class="function-row" data-function={index} tabIndex={-1}>
-    <span role="cell" aria-colspan={columns.length}><span class={`function-label ${functions[index].change}`}>{functionLabels[functions[index].change]}</span> <FunctionName value={functions[index]} /></span>
+    <span role="cell" aria-colspan={columns.length}><Labelled value={functions[index]} /></span>
   </div>);
 }
 
@@ -117,18 +122,21 @@ function choiceName({ start, hidden }: Gap, { edge, count: lines, all }: Choice)
   return `Show ${lines} more unchanged lines ${edge === "start" ? `below line ${count(start - 1)}` : `above line ${count(start + hidden)}`}`;
 }
 
-// Stands for the lines that are hidden between the rows around it.
-function GapRow({ gap, allowed, loading, wait, show }: { gap: Gap } & Showing) {
+// Stands for the lines that are hidden between the rows around it. It can name
+// the function of the line below it, and then be the target of the list.
+function GapRow({ gap, name, functions, allowed, loading, wait, show }: { gap: Gap; name?: GapName; functions: ChangedFunction[] } & Showing) {
   const { id, start, hidden, failed } = gap;
   const disabled = loading || wait !== undefined;
-  return <div role="row" class="gap-row" data-gap={id} data-first={start} tabIndex={-1}>
+  const value = name && functions[name.index];
+  return <div role="row" class="gap-row" data-gap={id} data-first={start} data-function={name?.label ? name.index : undefined} tabIndex={-1}>
     <span role="cell" aria-colspan={columns.length} class="gap-content">
-      <span class="gap-count">{unchangedLines(hidden)}</span>
       {allowed && !failed && choicesOf(gap).map(choice => <button key={choice.all ? "all" : choice.edge} type="button" class="gap-button" aria-label={choiceName(gap, choice)} aria-disabled={disabled} onClick={event => {
         // Some browsers do not focus a button that is clicked.
         event.currentTarget.focus({ preventScroll: true });
         if (!disabled) show(id, choice.edge, choice.count);
       }}>{choice.all ? hidden === 1 ? "Show it" : "Show all" : <><span aria-hidden="true">{choice.edge === "start" ? "↓" : "↑"}</span> Show {choice.count} more</>}</button>)}
+      <span class="gap-count">{unchangedLines(hidden)}</span>
+      {value && <span class={name.label ? "gap-name" : "gap-name again"}>{name.label ? <Labelled value={value} /> : <FunctionName value={value} />}</span>}
       {failed ? <span class="gap-note">These lines cannot be shown: {failures[failed]}.</span> :
         allowed && wait !== undefined && <span class="gap-note">Many lines were shown. Wait up to {count(wait)} {wait === 1 ? "second" : "seconds"} to show more.</span>}
     </span>
@@ -137,28 +145,30 @@ function GapRow({ gap, allowed, loading, wait, show }: { gap: Gap } & Showing) {
 
 // The rows of the diff with the gaps around its hunks. Every part has a key that
 // stays the same when lines or pages are added, so only new parts are rendered.
-function withGaps(gaps: (Gap | undefined)[], hunks: ComponentChildren[], lines: (rows: Row[]) => ComponentChildren, showing: Showing) {
+type Gaps = { gaps: (Gap | undefined)[]; names: (GapName | undefined)[]; showing: Showing };
+
+function withGaps({ gaps, names, showing }: Gaps, functions: ChangedFunction[], hunks: ComponentChildren[], lines: (rows: Row[]) => ComponentChildren) {
   return gaps.map((gap, index) => <>
     {gap && <>
       {gap.above.map(lines)}
-      {gap.hidden > 0 && <GapRow key={`gap-${gap.id}`} gap={gap} {...showing} />}
+      {gap.hidden > 0 && <GapRow key={`gap-${gap.id}`} gap={gap} name={names[index]} functions={functions} {...showing} />}
       {gap.below.map(lines)}
     </>}
     {hunks[index]}
   </>);
 }
 
-function UnifiedRows({ gaps, pieces, showing, ...named }: { gaps: (Gap | undefined)[]; pieces: Piece[][]; showing: Showing } & Named) {
+function UnifiedRows({ gaps, names, pieces, showing, ...named }: { pieces: Piece[][] } & Gaps & Named) {
   const part = ({ key, rows, marks }: Piece) => <Rows key={rowKey(key)} rows={rows} marks={marks} {...named} />;
   return <div class="diff-table"><div class="diff-rows" role="table" aria-label="Unified diff lines">
-    {withGaps(gaps, pieces.map(pieces => pieces.map(part)), rows => part({ key: rows[0], rows }), showing)}
+    {withGaps({ gaps, names, showing }, named.functions, pieces.map(pieces => pieces.map(part)), rows => part({ key: rows[0], rows }))}
   </div></div>;
 }
 
 // A selection that starts on one side stays on it: while the attribute is set,
 // the style keeps the other side out of selections. It is set before the browser
 // begins the selection.
-function SplitRows({ detail: { hunks, rest }, gaps, units, showing, ...named }: { detail: JoinedText; gaps: (Gap | undefined)[]; units: Unit[][]; showing: Showing } & Named) {
+function SplitRows({ detail: { hunks, rest }, gaps, names, units, showing, ...named }: { detail: JoinedText; units: Unit[][] } & Gaps & Named) {
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const start = (event: PointerEvent) => {
@@ -183,7 +193,7 @@ function SplitRows({ detail: { hunks, rest }, gaps, units, showing, ...named }: 
   return <div class={wide ? "diff-table split wide-numbers" : "diff-table split"} ref={content}>
     <div class="diff-rows" role="table" aria-label="Side by side diff lines" aria-colcount={columns.length}>
       <div role="row" class="column-names">{columns.map(name => <span key={name} role="columnheader">{name}</span>)}</div>
-      {withGaps(gaps, units.map(units => units.map(part)), rows => part(contextUnit(rows)), showing)}
+      {withGaps({ gaps, names, showing }, named.functions, units.map(units => units.map(part)), rows => part(contextUnit(rows)))}
     </div>
   </div>;
 }
@@ -301,15 +311,19 @@ export function TextDiff({ detail, context, loading, more, split, whole, allowed
   const pieces = useMemo(() => split ? undefined : unified(detail, marks, marker.pairs), [marks, split]);
   const units = useMemo(() => split ? layout(detail, marks, marker.pairs, whole) : undefined, [marks, split, whole]);
   const gaps = useMemo(() => findGaps(detail, context), [detail, context]);
-  const labels = useMemo(() => placeLabels({
-    outline: detail.outline,
-    hunks: gaps.flatMap((gap, index) => [{ pieces: gap ? [...gap.above, ...gap.below] : [] }, ...detail.hunks.slice(index, index + 1)]),
-  }, marker.pairs), [detail, gaps]);
+  // `placed` has every label, also those that rows of hidden lines then take.
+  const { placed, rows: labels, names } = useMemo(() => {
+    const placed = placeLabels({
+      outline: detail.outline,
+      hunks: gaps.flatMap((gap, index) => [{ pieces: gap ? [...gap.above, ...gap.below] : [] }, ...detail.hunks.slice(index, index + 1)]),
+    }, marker.pairs);
+    return { placed, ...nameGaps(detail, gaps, placed) };
+  }, [detail, gaps]);
   const { content, ask } = useGapFocus(gaps, show);
   if (detail.hunks.length === 0) return <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div>;
-  const shared = { detail, gaps, labels, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, show: ask } };
+  const shared = { detail, gaps, names, labels, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, show: ask } };
   return <>
-    {detail.outline && <FunctionList outline={detail.outline} labels={labels} />}
+    {detail.outline && <FunctionList outline={detail.outline} labels={placed} />}
     <div ref={content}>{units ? <SplitRows units={units} {...shared} /> : <UnifiedRows pieces={pieces!} {...shared} />}</div>
     {detail.received < detail.total && <div class="more-rows">
       <p id="rows-shown">Showing {count(detail.received)} of {count(detail.total)} rows</p>

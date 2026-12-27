@@ -167,6 +167,10 @@ button.function-entry:hover { background: #f1f3f5; }
 .gap-row:last-child { border-bottom: 0; }
 .gap-content { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 34px; padding: 4px 12px; }
 .gap-count { margin-right: 4px; }
+/* The function of the line below. A long name wraps inside the row. */
+.gap-name { min-width: 0; color: #24292f; }
+.gap-name .function-label { margin-right: 6px; }
+.gap-name.again { color: #57606a; }
 .gap-button { border: 1px solid #54aeff66; border-radius: 6px; padding: 2px 10px; background: #fff; white-space: nowrap; }
 .gap-button:not([aria-disabled=true]):hover { background: #eaf5ff; }
 .gap-note { color: #24292f; }

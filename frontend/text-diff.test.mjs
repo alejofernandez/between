@@ -308,7 +308,7 @@ const buttonsOf = root => root.all("gap-button").map(button => [button.textConte
 // The numbers of the shown lines, and the text of the rows between them.
 const order = root => root.all("diff-rows")[0].childNodes.filter(node => node.localName === "div").flatMap(node => {
   const name = node.class ?? node.getAttribute("class");
-  if (name === "gap-row") return [node.all("gap-count")[0].textContent];
+  if (name === "gap-row") return [node.all("gap-count")[0].textContent, ...node.all("gap-name").map(value => value.all("function-name")[0].textContent)];
   if (name === "function-row") return [node.all("function-name")[0].textContent];
   return /^(diff|split)-row/.test(name) ? [Number(node.all("new-number")[0].textContent || node.all("old-number")[0].textContent)] : [];
 });
@@ -384,11 +384,31 @@ test("a function name moves up to the first shown line of the function, once", (
     showContext(detail, undefined, root, { split });
     assert.equal(order(root)[1], "work()");
     showContext(detail, addLines(undefined, 1, "end", lines(36, 5)), root, { split });
+    // The row of the gap has the label now, and no row of its own is needed.
     assert.deepEqual(order(root).slice(0, 3), ["35 unchanged lines", "work()", 36]);
+    assert.equal(root.all("function-row").length, 0);
     showContext(detail, addLines(undefined, 1, "end", lines(21, 20)), root, { split });
     const shown = order(root);
     assert.equal(shown[shown.indexOf("work()") + 1], 30);
     assert.equal(shown.filter(value => value === "work()").length, 1);
     assert.deepEqual(root.all("function-counts").map(node => node.textContent), ["1 line added, 1 removed", "1 line added, 1 removed"]);
   }
+});
+
+// US-048: the row of hidden lines has the buttons, the number and the name.
+test("a row of hidden lines has its parts in order, and only other rows are rendered again", () => {
+  const span = { start: 41, end: 90 };
+  const outline = { functions: [{ change: "changed", name: "work", container: "impl A", old: { start: 30, end: 90 }, new: { start: 30, end: 90 }, deletions: 2, additions: 2 }], other: { deletions: 0, additions: 0 } };
+  const rows = [line(41), line(42, { kind: "deletion", new: null }), line(42, { kind: "addition", old: null }), line(43)];
+  const detail = gapped({ outline, total: 6, hunks: [{ oldStart: 41, oldCount: 3, newStart: 41, newCount: 3, continues: false, rows }, changeAt(81)] });
+  const root = new Node(1, "main");
+  showContext(detail, undefined, root, { wait: 4 });
+  const parts = node => node.all("gap-content")[0].childNodes.map(child => child.class ?? child.getAttribute("class"));
+  assert.deepEqual(parts(root.all("gap-row")[0]), ["gap-button", "gap-button", "gap-count", "gap-name", "gap-note"]);
+  assert.equal(root.all("gap-name")[0].textContent, "Modified work() impl A");
+  assert.equal(attribute(root.all("gap-row")[0], "data-function"), "0");
+  created = [];
+  showContext(detail, addLines(undefined, 1, "start", lines(1, 10)), root);
+  assert.equal(created.length, 10, "only the new lines");
+  assert.equal(root.all("function-row").length, 0);
 });
