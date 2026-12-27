@@ -853,7 +853,7 @@ async function sideBySideComparison({ page, frame, engine }) {
   const hostileNew = escaped(`show('${hostile.line} \u0007');`);
   const same = text => [text, text];
   check(JSON.stringify(await visualRows(frame)) === JSON.stringify([
-    "Changed receipt()", same("export function receipt(order) {"), same(""),
+    "Modified receipt()", same("export function receipt(order) {"), same(""),
     ["  const total = sum(order.items);", "  const total = withTax(sum(order.items), order.country);"],
     [null, "  audit(order.id);"],
     ["  return total;", "  return format(total);"],
@@ -1142,19 +1142,19 @@ async function outlineComparison({ page, frame, engine }) {
 
   await selectFile(frame, "shop.js");
   same(await entries(), [
-    "button: Changed receipt() 2 lines added, 3 removed line 10",
+    "button: Modified receipt() 2 lines added, 3 removed line 10",
     "button: Removed oldDiscount() 4 lines removed was line 15",
     "button: Added withTax() 5 lines added line 15",
     "button: Added clear() 4 lines added line 26",
-    "button: Changed size() Basket static get 1 line added, 1 removed line 32",
-    "button: Changed add() Basket 1 line added, 1 removed line 36",
+    "button: Modified size() Basket static get 1 line added, 1 removed line 32",
+    "button: Modified add() Basket 1 line added, 1 removed line 36",
     "div: Other Outside these functions 2 lines added",
   ], "the list");
   check(await frame.locator(".function-list").evaluate(node => Boolean(node.nextElementSibling.querySelector(":scope > .diff-table"))), "the list is above the diff");
-  const labels = ["Changed receipt()", "Removed oldDiscount()", "Added withTax()", "Added clear()", "Changed size() Basket static get", "Changed add() Basket"];
+  const labels = ["Modified receipt()", "Removed oldDiscount()", "Added withTax()", "Added clear()", "Modified size() Basket static get", "Modified add() Basket"];
   const rows = await visualRows(frame);
   same(rows.filter(row => typeof row === "string"), labels, "labels side by side");
-  same(rows[rows.indexOf("Changed receipt()") + 1], Array(2).fill("export function receipt(order) {"), "the label before the first row");
+  same(rows[rows.indexOf("Modified receipt()") + 1], Array(2).fill("export function receipt(order) {"), "the label before the first row");
   same(rows[rows.indexOf("Added withTax()") + 1], ["// Ten and more.", "// By country."], "both labels before a block with both kinds");
   same(rows[rows.indexOf("Added clear()") + 1], [null, "function clear() {"], "the label of added code, which is on the new side");
   check(await fits(frame), "the labels fit");
@@ -1210,11 +1210,11 @@ async function outlineComparison({ page, frame, engine }) {
   // A function on a later page.
   await selectFile(frame, "far.js");
   const shown = "count\\u{200d}all()";
-  same(await entries(), [`div: Changed ${shown} 1 line added, 1 removed, further down, not loaded yet line 1,401`, "div: Other Outside these functions 1,400 lines added, 1,400 removed"], "a function that is not loaded");
+  same(await entries(), [`div: Modified ${shown} 1 line added, 1 removed, further down, not loaded yet line 1,401`, "div: Other Outside these functions 1,400 lines added, 1,400 removed"], "a function that is not loaded");
   await shot("not-loaded");
   await frame.locator("#more").click();
   await frame.locator("button.function-entry").waitFor();
-  same((await entries())[0], `button: Changed ${shown} 1 line added, 1 removed line 1,401`, "a function that is loaded");
+  same((await entries())[0], `button: Modified ${shown} 1 line added, 1 removed line 1,401`, "a function that is loaded");
   await frame.locator("button.function-entry").press("Enter");
   await jumped(0);
   await shot("later-page");
@@ -1223,7 +1223,7 @@ async function outlineComparison({ page, frame, engine }) {
   await selectFile(frame, "hostile.rs");
   const container = `impl Show<{ name("${escaped(hostile.line)}") }> for Shelf`;
   const names = (await frame.locator(".function-row").allTextContents());
-  same(names, [`Removed one() ${container}`, `Added two() ${container}`, `Changed __proto__() ${container}`], "hostile names");
+  same(names, [`Removed one() ${container}`, `Added two() ${container}`, `Modified __proto__() ${container}`], "hostile names");
   check(await frame.locator(".function-list img, .function-row img").count() === 0, "no markup from a name");
   await shot("hostile");
 
@@ -1268,7 +1268,7 @@ async function editedLines({ page, frame, engine }) {
   const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
   const unifiedButton = frame.getByRole("button", { name: "Unified", exact: true });
   const sideButton = frame.getByRole("button", { name: "Side by side", exact: true });
-  const labels = ["Added Details()", "Changed Viewer()"];
+  const labels = ["Added Details()", "Modified Viewer()"];
   // The labels and code of the unified view, from top to bottom.
   const unifiedRows = () => frame.locator(".diff-row, .function-row").evaluateAll(nodes => nodes.map(node =>
     node.matches(".function-row") ? node.textContent : node.querySelector(".line-text").textContent));
@@ -1278,8 +1278,16 @@ async function editedLines({ page, frame, engine }) {
   const added = shortDetails.map(line => [null, line]);
   const both = line => [line, line];
   same(await visualRows(frame), [both('import { render } from "./render.js";'), both(""), "Added Details()", ...added,
-    "Changed Viewer()", [viewerOld, viewerNew], ...viewerBody.map(both)], "labels side by side");
+    "Modified Viewer()", [viewerOld, viewerNew], ...viewerBody.map(both)], "labels side by side");
   await shot("side-by-side");
+  // The word of each label fits its column of the list, also in a narrow window.
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({ width, height: 720 });
+    check(await frame.locator(".function-entry > :first-child").evaluateAll(cells => cells.every(cell =>
+      cell.firstElementChild.getBoundingClientRect().right <= cell.getBoundingClientRect().left + 74 && cell.firstElementChild.getClientRects().length === 1)), `the labels fit at ${width}`);
+    await shot(`list-${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   // Both jumps lead to their label, and the row after it is the start of the function.
   const jumps = async expected => {
     for (const [index, key] of [[0, undefined], [1, "Enter"]]) {
@@ -1293,7 +1301,7 @@ async function editedLines({ page, frame, engine }) {
   await jumps(["export function Details", viewerOld]);
   await unifiedButton.click();
   same(await unifiedRows(), ['import { render } from "./render.js";', "", "Added Details()", ...shortDetails,
-    "Changed Viewer()", viewerOld, viewerNew, ...viewerBody], "the unified view");
+    "Modified Viewer()", viewerOld, viewerNew, ...viewerBody], "the unified view");
   same(await rowKinds(frame.locator(".diff-row")), "  ++++++-+   ", "the kinds of rows");
   await jumps(["export function Details", viewerOld]);
   await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
@@ -1319,7 +1327,7 @@ check(await count() === 2048, "one page");
   await frame.locator(".diff-row").filter({ hasText: viewerNew }).waitFor();
   check(Math.abs(await topOfOld() - before) <= 1, "the first visible line stays in place");
   const complete = await unifiedRows();
-  same(complete.slice(2016, 2065), ["let earlier_1749 = 0;", "Added Details()", ...longDetails, "Changed Viewer()", viewerOld, viewerNew, ...viewerBody], "the block once complete");
+  same(complete.slice(2016, 2065), ["let earlier_1749 = 0;", "Added Details()", ...longDetails, "Modified Viewer()", viewerOld, viewerNew, ...viewerBody], "the block once complete");
   // The rest of the block and its 3 lines after it, and then the hunk below.
   check(await count() === 2048 + longDetails.length - 30 + 1 + viewerBody.length + 46, "no row lost or doubled");
   await shot("across-pages");
@@ -2274,7 +2282,7 @@ async function contextComparison({ page, frame, engine }) {
       await button("Show 20 more unchanged lines above line 50").click();
       await status("Showing 20 unchanged lines, 30 to 49");
     }
-    same(await frame.locator(".function-row").evaluateAll(nodes => nodes.map(node => [node.textContent, node.nextElementSibling.querySelector(".new-number").textContent])), [["Changed wide()", "42"]], "the label above the first line");
+    same(await frame.locator(".function-row").evaluateAll(nodes => nodes.map(node => [node.textContent, node.nextElementSibling.querySelector(".new-number").textContent])), [["Modified wide()", "42"]], "the label above the first line");
     await frame.locator("button.function-entry").press("Enter");
     check(await frame.locator("[data-function='0']").evaluate(node => document.activeElement === node && Math.abs(node.getBoundingClientRect().top - node.closest(".file-detail").querySelector(".detail-bar").getBoundingClientRect().bottom) <= 1), "the jump leads to the label");
   }

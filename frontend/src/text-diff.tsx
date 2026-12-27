@@ -47,7 +47,7 @@ function LineText({ row, marks }: Cell) {
 
 const rowKey = (row: Row) => `${row.old ?? "-"}:${row.new ?? "-"}`;
 
-const functionLabels = { added: "Added", removed: "Removed", changed: "Changed" } as const;
+const functionLabels = { added: "Added", removed: "Removed", changed: "Modified" } as const;
 
 function FunctionName({ value }: { value: ChangedFunction }) {
   return <span class="function-name">{displayText(value.name)}(){value.container && <> <span class="function-container">{displayText(value.container)}</span></>}</span>;

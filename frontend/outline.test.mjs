@@ -244,12 +244,12 @@ test("the list has a button for each loaded function", () => {
   assert.deepEqual(entries(), [
     "button: Removed gone() 3 lines removed was line 3",
     "button: Added fresh() 3 lines added line 3",
-    "button: Changed edit() impl A 2 lines added, 1 removed line 6",
-    "div: Changed far() 1 line removed, further down, not loaded yet line 30",
+    "button: Modified edit() impl A 2 lines added, 1 removed line 6",
+    "div: Modified far() 1 line removed, further down, not loaded yet line 30",
     "div: Other Outside these functions 1 line added, 1 removed",
   ]);
   show(join(list), true, root);
-  assert.equal(entries()[3], "button: Changed far() 1 line removed line 30");
+  assert.equal(entries()[3], "button: Modified far() 1 line removed line 30");
   const all = outline();
   all.other = { deletions: 0, additions: 0 };
   assert.equal(show({ ...join(list), outline: all }, true).all("function-entry").length, 4);
@@ -264,8 +264,8 @@ test("labels are rows of both views, and the other rows stay the same", () => {
     assert.deepEqual(code, order(show(plain, split)));
     assert.equal(lines.indexOf("# Removed gone()"), 1);
     assert.equal(lines.indexOf("# Added fresh()"), 2);
-    assert.equal(lines[lines.indexOf("# Changed edit() impl A") + 1], split ? "fn edit {|fn edit {" : "fn edit {");
-    assert.equal(lines[lines.indexOf("# Changed far()") + 1], split ? "fn far {|fn far {" : "fn far {");
+    assert.equal(lines[lines.indexOf("# Modified edit() impl A") + 1], split ? "fn edit {|fn edit {" : "fn edit {");
+    assert.equal(lines[lines.indexOf("# Modified far()") + 1], split ? "fn far {|fn far {" : "fn far {");
     assert.equal(show(plain, split).all("function-list", "function-row").length, 0);
   }
 });
@@ -299,33 +299,33 @@ const divided = [
   ["an added function above a changed one",
     [" top", "-fn view(a) {", "+fn details() {", "+  a", "+}", "+fn view(a, b) {", " body"],
     [named("added", "details", null, [2, 4], 0, 3), named("changed", "view", [2, 3], [5, 6], 1, 1)],
-    ["top", "# Added details()", "fn details() {", "a", "}", "# Changed view()", "fn view(a) {", "fn view(a, b) {", "body"],
-    ["top|top", "# Added details()", "|fn details() {", "|a", "|}", "# Changed view()", "fn view(a) {|fn view(a, b) {", "body|body"]],
+    ["top", "# Added details()", "fn details() {", "a", "}", "# Modified view()", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "# Added details()", "|fn details() {", "|a", "|}", "# Modified view()", "fn view(a) {|fn view(a, b) {", "body|body"]],
   ["a removed function above a changed one",
     [" top", "-fn gone() {", "-  a", "-}", "-fn view(a) {", "+fn view(a, b) {", " body"],
     [named("removed", "gone", [2, 4], null, 3, 0), named("changed", "view", [5, 6], [2, 3], 1, 1)],
-    ["top", "# Removed gone()", "fn gone() {", "a", "}", "# Changed view()", "fn view(a) {", "fn view(a, b) {", "body"],
-    ["top|top", "# Removed gone()", "fn gone() {|", "a|", "}|", "# Changed view()", "fn view(a) {|fn view(a, b) {", "body|body"]],
+    ["top", "# Removed gone()", "fn gone() {", "a", "}", "# Modified view()", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "# Removed gone()", "fn gone() {|", "a|", "}|", "# Modified view()", "fn view(a) {|fn view(a, b) {", "body|body"]],
   ["two added functions around a changed one",
     [" top", "-fn view(a) {", "+fn one() {", "+  x", "+}", "+fn view(a, b) {", "+fn two() {", "+  y", "+}", " body"],
     [named("added", "one", null, [2, 4], 0, 3), named("changed", "view", [2, 3], [5, 5], 1, 1), named("added", "two", null, [6, 8], 0, 3)],
-    ["top", "# Added one()", "fn one() {", "x", "}", "# Changed view()", "fn view(a) {", "fn view(a, b) {", "# Added two()", "fn two() {", "y", "}", "body"],
-    ["top|top", "# Added one()", "|fn one() {", "|x", "|}", "# Changed view()", "fn view(a) {|fn view(a, b) {", "# Added two()", "|fn two() {", "|y", "|}", "body|body"]],
+    ["top", "# Added one()", "fn one() {", "x", "}", "# Modified view()", "fn view(a) {", "fn view(a, b) {", "# Added two()", "fn two() {", "y", "}", "body"],
+    ["top|top", "# Added one()", "|fn one() {", "|x", "|}", "# Modified view()", "fn view(a) {|fn view(a, b) {", "# Added two()", "|fn two() {", "|y", "|}", "body|body"]],
   ["a rewritten function stays one part",
     [" top", "-fn calc(a) {", "-  let x = a;", "-  x", "+fn calc(b) {", "+  other();", "+  more();", "+  again();", " }"],
     [named("changed", "calc", [2, 5], [2, 6], 3, 4)],
-    ["top", "# Changed calc()", "fn calc(a) {", "let x = a;", "x", "fn calc(b) {", "other();", "more();", "again();", "}"],
-    ["top|top", "# Changed calc()", "fn calc(a) {|fn calc(b) {", "let x = a;|other();", "x|more();", "|again();", "}|}"]],
+    ["top", "# Modified calc()", "fn calc(a) {", "let x = a;", "x", "fn calc(b) {", "other();", "more();", "again();", "}"],
+    ["top|top", "# Modified calc()", "fn calc(a) {|fn calc(b) {", "let x = a;|other();", "x|more();", "|again();", "}|}"]],
   ["comments added above a changed function start it",
     [" top", "-fn view(a) {", "+// about", "+// the", "+// view", "+fn view(a, b) {", " body"],
     [named("changed", "view", [2, 3], [2, 6], 1, 4)],
-    ["top", "# Changed view()", "// about", "// the", "// view", "fn view(a) {", "fn view(a, b) {", "body"],
-    ["top|top", "# Changed view()", "|// about", "|// the", "|// view", "fn view(a) {|fn view(a, b) {", "body|body"]],
+    ["top", "# Modified view()", "// about", "// the", "// view", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "# Modified view()", "|// about", "|// the", "|// view", "fn view(a) {|fn view(a, b) {", "body|body"]],
   ["a part with both kinds that begins with added lines",
     [" top", "-fn view(a) {", "+// about", "+fn view(a, b) {", "+fn more() {", "+  x", "+}", " body"],
     [named("changed", "view", [2, 3], [2, 3], 1, 2), named("added", "more", null, [4, 6], 0, 3)],
-    ["top", "# Changed view()", "fn view(a) {", "// about", "fn view(a, b) {", "# Added more()", "fn more() {", "x", "}", "body"],
-    ["top|top", "# Changed view()", "|// about", "fn view(a) {|fn view(a, b) {", "# Added more()", "|fn more() {", "|x", "|}", "body|body"]],
+    ["top", "# Modified view()", "fn view(a) {", "// about", "fn view(a, b) {", "# Added more()", "fn more() {", "x", "}", "body"],
+    ["top|top", "# Modified view()", "|// about", "fn view(a) {|fn view(a, b) {", "# Added more()", "|fn more() {", "|x", "|}", "body|body"]],
 ];
 
 test("each part of a divided block has its labels, in both views", () => {
