@@ -197,6 +197,51 @@ test("a later block on a moved page gives it new marks", () => {
   assert.equal(after.rows.length, before.rows.length);
 });
 
+// The second block moves rows of a page that already has moved rows, and marks
+// nothing on it: only words were added to its edited line.
+test("a moved page is made again when a later block moves its rows", () => {
+  const edited = [del("export function viewer(props) {"), add("a();"), add("b();"), add("c();"), add("export function viewer(props, more) {")];
+  const later = [del("export function footer(props) {"), add("d();"), add("e();"), add("f();"), add("export function footer(props, more) {")];
+  const one = [...edited, same("t"), ...later.slice(0, 3)];
+  const two = [...later.slice(3), same("u")];
+  const load = loader();
+  const texts = pieces => pieces[0].map(piece => piece.rows.map(entry => entry.text));
+  const first = texts(load(page(0, 13, [[false, one]])));
+  assert.deepEqual(first, [["a();", "b();", "c();", edited[0].text, edited[4].text, "t", later[0].text, "d();", "e();"]]);
+  assert.deepEqual(texts(load(page(one.length, 13, [[true, two]]))), [
+    ["a();", "b();", "c();", edited[0].text, edited[4].text, "t", "d();", "e();", "f();"],
+    [later[0].text, later[4].text, "u"],
+  ]);
+});
+
+test("every row of generated diffs is shown once after each page", () => {
+  let seed = 3;
+  const random = limit => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % limit; };
+  let moves = 0;
+  for (let run = 0; run < 2000; run++) {
+    // Blocks with an edited line, whose words are only added to it, and with
+    // added lines before and after it.
+    const rows = [same("top")];
+    for (let block = 0, blocks = 1 + random(4); block < blocks; block++) {
+      const lines = () => Array.from({ length: random(6) }, (_, i) => add(`line${run}x${block}x${i}();`));
+      const name = `export function viewer${block}(props`;
+      rows.push(del(`${name}) {`), ...lines(), add(random(2) ? `${name}, more) {` : `${name}) {`), ...lines(), same("between"));
+    }
+    const load = loader();
+    for (let after = 0; after < rows.length;) {
+      const part = rows.slice(after, after + 1 + random(9));
+      const pieces = load(page(after, rows.length, [[after > 0, part]]))[0];
+      after += part.length;
+      const shownRows = pieces.flatMap(piece => piece.rows);
+      assert.equal(shownRows.length, after, `run ${run}`);
+      assert.equal(new Set(shownRows).size, after, `run ${run}: a row is shown twice`);
+      assert.ok(rows.slice(0, after).every(entry => shownRows.includes(entry)), `run ${run}: a row is lost`);
+      if (shownRows.some((entry, i) => entry !== rows[i])) moves++;
+    }
+  }
+  assert.ok(moves > 1000, `${moves} pages with moved rows`);
+});
+
 test("the worst pages that the limits allow are ordered in under 100 ms with their marks", () => {
   const time = (name, pages) => {
     const times = [];
