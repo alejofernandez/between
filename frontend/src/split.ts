@@ -52,7 +52,7 @@ export function createSplitLayout() {
   const made = new WeakMap<Row, Unit>();
   // `marks` and `pairs` are those of one marker, after it has seen this detail.
   // `whole` is for an added or deleted file.
-  return ({ hunks }: JoinedText, marks: (PageMarks | undefined)[][], pairs: (first: Row) => Pair[] | undefined, whole: boolean): Unit[][] => hunks.map((hunk, h) => {
+  return ({ hunks, outline }: JoinedText, marks: (PageMarks | undefined)[][], pairs: (first: Row) => Pair[] | undefined, whole: boolean): Unit[][] => hunks.map((hunk, h) => {
     const units: Unit[] = [];
     let block: Cell[] = [];
     const finish = () => {
@@ -65,7 +65,7 @@ export function createSplitLayout() {
         const places = arrange(rows, paired);
         // A line never has rows of two parts, so the parts follow each other
         // here too. `taken` counts the rows of the current one.
-        const parts = blockParts(rows, paired);
+        const parts = blockParts(rows, paired, outline?.functions);
         let part = 0;
         let taken = 0;
         const cell = (index?: number) => index === undefined ? undefined : block[index];

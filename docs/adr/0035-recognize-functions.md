@@ -13,6 +13,8 @@ The maintainer wants an outline of the functions that a file change added, remov
 - **Only three labels.** `Added`, `Removed` and `Changed`, each only when its conditions in US-039 hold. Everything else is counted as other changes. There is no `Moved` and no `Renamed`. The outline never says that behavior stayed the same.
 - **The diff does not depend on it.** The rows are computed first and stay the same with or without an outline.
 
+2026-12-27, [US-049](../stories/US-049.md): `Changed`, shown as `Modified`, also holds for a function that keeps no line, if no unchanged line is in either declaration and none stands between them in the complete diff. It then cannot have moved past code that stayed. Before, a function of one line, or one that was rewritten completely, had no label. The other conditions are the same.
+
 ## Alternatives
 
 - **Parsing libraries.** Tree-sitter runs generated C code on untrusted files in the process that has all authority. Complete Rust parsers for both languages would add many dependencies.

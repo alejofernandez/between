@@ -192,7 +192,9 @@ pub(super) fn outline(
                 // from the one after it, so the text decides too.
                 let changed = sides[0].changed(old) + sides[1].changed(new) > 0
                     && lines[0][old.first - 1..old.end] != lines[1][new.first - 1..new.end];
-                if !(common && changed) {
+                // Rewritten: the same numbers, without a line in common, mean that
+                // neither has an unchanged line and none stands between them.
+                if !((common || old_kept == new_kept) && changed) {
                     continue;
                 }
                 Change::Changed

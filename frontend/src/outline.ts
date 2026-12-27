@@ -53,7 +53,7 @@ export function placeLabels({ hunks, outline }: Pick<JoinedText, "outline"> & { 
     let block: Row[] = [];
     const finish = () => {
       if (block.length === 0) return;
-      for (const { rows, mixed } of blockParts(block, pairs(block[0]))) {
+      for (const { rows, mixed } of blockParts(block, pairs(block[0]), functions)) {
         if (mixed) rows.flatMap(at => startsAt(block[at])).sort((a, b) => a - b).forEach(index => place(block[rows[0]], index));
         else for (const at of rows) startsAt(block[at]).forEach(index => place(block[at], index));
       }

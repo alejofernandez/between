@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 
-const built = await build({ stdin: { contents: 'export * from "./src/split.ts"; export { createMarker } from "./src/marks.ts"; export { joinPage } from "./src/contract.ts";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
-const { arrange, createSplitLayout, createMarker, joinPage } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const built = await build({ stdin: { contents: 'export * from "./src/split.ts"; export { blockParts } from "./src/parts.ts"; export { createMarker } from "./src/marks.ts"; export { joinPage } from "./src/contract.ts";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
+const { arrange, blockParts, createSplitLayout, createMarker, joinPage } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 
 let number = 0;
 const row = (kind, text = kind) => { number++; return { kind, old: kind === "addition" ? null : number, new: kind === "deletion" ? null : number, text, ending: "lf", cut: null }; };
@@ -59,6 +59,41 @@ test("generated blocks of every shape follow the layout rules", () => {
     }
   }
   assert.ok(checked > 1000);
+});
+
+// US-049: a part can now be one line. A line with rows of two parts would give
+// the labels of a part to the wrong line.
+test("no line of generated blocks has rows of two parts", () => {
+  let seed = 7;
+  const random = limit => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % limit; };
+  let short = 0;
+  for (let run = 0; run < 20000; run++) {
+    const lines = [random(run % 2 ? 4 : 10), random(10)];
+    const text = () => random(8) === 0 ? "}" : "word";
+    const block = lines.flatMap((length, side) => Array.from({ length }, (_, i) => ({ ...(side ? add : del)(text()), ...side ? { new: i + 1 } : { old: i + 1 } })));
+    if (block.length === 0) continue;
+    const pairs = [];
+    for (let a = random(2), b = random(4); a < lines[0] && b < lines[1]; a += 1 + (random(4) === 0), b += 1 + (random(3) === 0 ? random(4) : 0)) pairs.push([a, b]);
+    // Short functions anywhere on each side.
+    const functions = lines.flatMap((length, side) => {
+      const found = [];
+      for (let start = 1 + random(3); start <= length; start += 2 + random(3)) {
+        const span = { start, end: start + random(2) };
+        found.push({ change: side ? "added" : "removed", old: side ? null : span, new: side ? span : null });
+      }
+      return found;
+    });
+    const parts = blockParts(block, pairs, functions);
+    const part = new Map(parts.flatMap(({ rows }, at) => rows.map(row => [row, at])));
+    const order = arrange(block, pairs).map(place => {
+      const found = new Set([place.old, place.new].filter(row => row !== undefined).map(row => part.get(row)));
+      assert.equal(found.size, 1, `run ${run}`);
+      return [...found][0];
+    });
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), `run ${run}: the parts follow each other`);
+    if (parts.length > blockParts(block, pairs).length) short++;
+  }
+  assert.ok(short > 150, `${short} blocks with parts for a function`);
 });
 
 test("a block of one kind stays on its side at any length", () => {

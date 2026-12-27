@@ -333,6 +333,25 @@ const divided = [
     ["top|top", "# Modified view()", "|// about", "fn view(a) {|fn view(a, b) {", "# Added more()", "|fn more() {", "|x", "|}", "body|body"]],
 ];
 
+// US-049: one line each, and no line of the changed function stayed.
+const short = [" top", "-const placed = d => place(d);", "+const labelled = d => place(d, pairs);", "+const placed = d => labelled(d);", " body"];
+const shortFunctions = [named("added", "labelled", null, [2, 2], 0, 1), named("changed", "placed", [2, 2], [3, 3], 1, 1)];
+divided.push(
+  ["a short added function above a short changed one", short, shortFunctions,
+    ["top", "# Added labelled()", "const labelled = d => place(d, pairs);", "# Modified placed()", "const placed = d => place(d);", "const placed = d => labelled(d);", "body"],
+    ["top|top", "# Added labelled()", "|const labelled = d => place(d, pairs);", "# Modified placed()", "const placed = d => place(d);|const placed = d => labelled(d);", "body|body"]],
+  ["a short removed function above a short changed one",
+    [" top", "-const old = d => place(d, pairs);", "-const placed = d => old(d);", "+const placed = d => place(d);", " body"],
+    [named("removed", "old", [2, 2], null, 1, 0), named("changed", "placed", [3, 3], [2, 2], 1, 1)],
+    ["top", "# Removed old()", "const old = d => place(d, pairs);", "# Modified placed()", "const placed = d => old(d);", "const placed = d => place(d);", "body"],
+    ["top|top", "# Removed old()", "const old = d => place(d, pairs);|", "# Modified placed()", "const placed = d => old(d);|const placed = d => place(d);", "body|body"]]);
+
+test("an outline with a rewritten function is accepted with every division into pages", () => {
+  const outline = { functions: shortFunctions, other: { deletions: 0, additions: 0 } };
+  for (let at = 1; at < short.length; at++) assert.ok(good(pages(short, outline, at)), `${at}`);
+  assert.ok(good(pages(short, outline)));
+});
+
 test("each part of a divided block has its labels, in both views", () => {
   for (const [name, lines, functions, unified, sides] of divided) {
     const detail = join(pages(lines, { functions, other: { deletions: 0, additions: 0 } }));
@@ -341,7 +360,10 @@ test("each part of a divided block has its labels, in both views", () => {
 });
 
 test("the labels of a divided block do not depend on the pages", () => {
-  const [, lines, functions, unified, sides] = divided[2];
+  for (const [name, lines, functions, unified, sides] of [divided[2], divided.at(-2)]) boundaries(name, lines, functions, unified, sides);
+});
+
+function boundaries(name, lines, functions, unified, sides) {
   const outline = { functions, other: { deletions: 0, additions: 0 } };
   for (let at = 1; at < lines.length; at++) {
     const list = pages(lines, outline, at);
@@ -349,10 +371,10 @@ test("the labels of a divided block do not depend on the pages", () => {
     for (const [split, expected] of [[false, unified], [true, sides]]) {
       const root = new Node(1, "main");
       for (const count of [1, 2]) show(join(list, count), split, root);
-      assert.deepEqual(order(root), expected, `page boundary at ${at}, ${split ? "side by side" : "unified"}`);
+      assert.deepEqual(order(root), expected, `${name}, page boundary at ${at}, ${split ? "side by side" : "unified"}`);
     }
   }
-});
+}
 
 // US-048: the row of hidden lines names the function of the line below it.
 const at = (old, next) => ({ kind: old === null ? "addition" : next === null ? "deletion" : "context", old, new: next, text: "x", ending: "lf", cut: null });

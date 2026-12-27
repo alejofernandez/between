@@ -1389,14 +1389,22 @@ const earlierLines = value => Array.from({ length: 1750 }, (_, index) => `let ea
 // Edits below the block, so that there is code to scroll to after it.
 const laterLines = value => Array.from({ length: 40 }, (_, index) => `let later_${index} = ${index >= 10 && index < 30 ? value : 0};`);
 const version = (...parts) => `${parts.flat().join("\n")}\n`;
+// US-049: an added function of one line above a changed one, of which no line stayed.
+const useLine = 'import { place, show } from "./place.js";';
+const shownOld = "export const shown = detail => [...place(detail)].map(show);";
+const markedNew = "export const marked = detail => place(detail, pairs);";
+const shownNew = "export const shown = detail => [...marked(detail)].map(show);";
+const shortRest = ["", "export const end = 1;"];
 
 function prepareEdits({ git, write }) {
   const start = ['import { render } from "./render.js";', ""];
   write("viewer.js", version(start, viewerOld, viewerBody));
+  write("placed.js", version(useLine, shownOld, shortRest));
   write("paged.js", version(earlierLines(0), viewerOld, viewerBody, laterLines(0)));
   git("add", "--all");
   git("commit", "--quiet", "-m", "edits");
   write("viewer.js", version(start, shortDetails, viewerNew, viewerBody));
+  write("placed.js", version(useLine, markedNew, shownNew, shortRest));
   write("paged.js", version(earlierLines(1), longDetails, viewerNew, viewerBody, laterLines(1)));
   git("add", "--all");
 }
@@ -1411,7 +1419,7 @@ async function editedLines({ page, frame, engine }) {
   // The labels and code of the unified view, from top to bottom.
   const unifiedRows = () => frame.locator(".diff-row, .function-row").evaluateAll(nodes => nodes.map(node =>
     node.matches(".function-row") ? node.textContent : node.querySelector(".line-text").textContent));
-  await listed(frame, ["paged.js|Modified", "viewer.js|Modified"]);
+  await listed(frame, ["paged.js|Modified", "placed.js|Modified", "viewer.js|Modified"]);
 
   await selectFile(frame, "viewer.js");
   const added = shortDetails.map(line => [null, line]);
@@ -1448,6 +1456,22 @@ async function editedLines({ page, frame, engine }) {
   await shot("unified");
   const line = text => frame.locator(".diff-row code.line-text").filter({ hasText: text }).first();
   same(await dragged(page, frame, line("export function Details"), line(viewerNew)), [...shortDetails, viewerOld, viewerNew].join("\n"), "copied across the parts");
+
+  // US-049: functions of one line, in the view that is shown and then the other.
+  await selectFile(frame, "placed.js");
+  same(await frame.locator(".function-entry").allTextContents(), ["Added marked() 1 line added line 2", "Modified shown() 1 line added, 1 removed line 3"], "the list of short functions");
+  same(await unifiedRows(), [useLine, "Added marked()", markedNew, "Modified shown()", shownOld, shownNew, ...shortRest], "short functions in the unified view");
+  await jumps([markedNew, shownOld]);
+  await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+  await frame.locator("body").evaluate(() => { document.activeElement.blur(); getSelection().removeAllRanges(); });
+  await shot("short-unified");
+  await sideButton.click();
+  same(await visualRows(frame), [both(useLine), "Added marked()", [null, markedNew], "Modified shown()", [shownOld, shownNew], ...shortRest.map(both)], "short functions side by side");
+  await jumps([markedNew, shownNew]);
+  await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+  await frame.locator("body").evaluate(() => { document.activeElement.blur(); getSelection().removeAllRanges(); });
+  await shot("short-side-by-side");
+  await unifiedButton.click();
 
   // A block that the second page completes. Until then it is as received.
   await selectFile(frame, "paged.js");

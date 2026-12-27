@@ -179,13 +179,107 @@ fn a_name_that_appears_twice_has_no_label() {
 }
 
 #[test]
-fn a_rewritten_function_has_no_label() {
-    // Only a bracket is the same.
+fn a_rewritten_function_is_changed_if_it_did_not_move() {
+    // One line.
+    labels(
+        Rust,
+        "fn a() { 1 }\n",
+        "fn a() { 2 }\n",
+        &["changed a 1..1 1..1 -1 +1", "other -0 +0"],
+    );
+    // Several lines, and only a bracket is the same.
     labels(
         Rust,
         "fn a() {\n    one();\n}\n",
         "fn a(b: u8) {\n    two();\n}\n",
+        &["changed a 1..3 1..3 -2 +2", "other -0 +0"],
+    );
+    // A new function before it and after it in the same block of lines.
+    labels(
+        TypeScript,
+        "const placed = d => [...place(d)].map(show);\n",
+        "const labelled = d => place(d, pairs);\nconst placed = d => [...labelled(d)].map(show);\n",
+        &[
+            "added labelled - 1..1 -0 +1",
+            "changed placed 1..1 2..2 -1 +1",
+            "other -0 +0",
+        ],
+    );
+    labels(
+        Rust,
+        "fn a() { 1 }\n",
+        "fn a() { 2 }\nfn b() { 3 }\n",
+        &[
+            "changed a 1..1 1..1 -1 +1",
+            "added b - 2..2 -0 +1",
+            "other -0 +0",
+        ],
+    );
+    // Two beside each other. Only brackets and empty lines are unchanged.
+    labels(
+        Rust,
+        "use x;\nfn a() {\n    1\n}\n\nfn b() {\n    2\n}\n",
+        "use x;\nfn a(n: u8) {\n    3\n}\n\nfn b(n: u8) {\n    4\n}\n",
+        &[
+            "changed a 2..4 2..4 -2 +2",
+            "changed b 6..8 6..8 -2 +2",
+            "other -0 +0",
+        ],
+    );
+}
+
+#[test]
+fn a_rewritten_function_that_passed_an_unchanged_line_has_no_label() {
+    labels(
+        Rust,
+        "fn a() { 1 }\nuse x;\n",
+        "use x;\nfn a() { 2 }\n",
         &[],
+    );
+    labels(
+        Rust,
+        "use x;\nfn a() { 1 }\n",
+        "fn a() { 2 }\nuse x;\n",
+        &[],
+    );
+    // With no unchanged line between them, two that swapped places did not move
+    // past one.
+    labels(
+        Rust,
+        "fn a() { 1 }\nfn b() { 2 }\n",
+        "fn b() { 3 }\nfn a() { 4 }\n",
+        &[
+            "changed b 2..2 1..1 -1 +1",
+            "changed a 1..1 2..2 -1 +1",
+            "other -0 +0",
+        ],
+    );
+}
+
+#[test]
+fn a_function_with_unchanged_lines_in_one_version_only_is_not_rewritten() {
+    // The unchanged line went to another function, and so none is shared.
+    let old = "fn a() {\n    keep();\n}\n";
+    let new = "fn a() { 1 }\nfn b() {\n    keep();\n}\n";
+    labels(Rust, old, new, &[]);
+    labels(Rust, new, old, &[]);
+}
+
+#[test]
+fn a_rewritten_function_keeps_the_other_conditions() {
+    // Twice in one version.
+    labels(Rust, "fn a() { 1 }\n", "fn a() { 2 }\nfn a() { 3 }\n", &[]);
+    labels(Rust, "fn a() { 2 }\nfn a() { 3 }\n", "fn a() { 1 }\n", &[]);
+    // In another container it is another function.
+    labels(
+        Rust,
+        "impl A {\n    fn a() { 1 }\n}\n",
+        "impl B {\n    fn a() { 2 }\n}\n",
+        &[
+            "removed impl A|a 2..2 - -1 +0",
+            "added impl B|a - 2..2 -0 +1",
+            "other -1 +1",
+        ],
     );
 }
 

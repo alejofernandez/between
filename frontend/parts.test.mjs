@@ -67,9 +67,55 @@ test("a part says whether it has both kinds", () => {
   assert.deepEqual(blockParts(block.slice(1), []).map(part => part.mixed), [false]);
 });
 
+// US-049. A function of the outline by its lines on one side.
+const added = (from, to) => ({ change: "added", old: null, new: { start: from, end: to } });
+const removed = (from, to) => ({ change: "removed", old: { start: from, end: to }, new: null });
+// `shape`, for lines numbered from 1 on each side.
+function divided(dels, adds, pairs, functions) {
+  const block = [...Array.from({ length: dels }, (_, i) => ({ ...del("word"), old: i + 1 })), ...Array.from({ length: adds }, (_, i) => ({ ...add("word"), new: i + 1 }))];
+  return blockParts(block, pairs, functions).map(part => part.rows.map(i => i < dels ? `-${i}` : `+${i - dels}`).join(" ")).join(" | ");
+}
+
+test("a whole added or removed function is its own part at any length", () => {
+  // 1 and 2 added lines, before, between and after the anchors. Lines 1 and 2
+  // of a side are the positions 0 and 1.
+  assert.equal(divided(1, 2, [[0, 1]], [added(1, 1)]), "+0 | -0 +1");
+  assert.equal(divided(1, 3, [[0, 2]], [added(1, 2)]), "+0 +1 | -0 +2");
+  assert.equal(divided(2, 3, [[0, 0], [1, 2]], [added(2, 2)]), "-0 +0 | +1 | -1 +2");
+  assert.equal(divided(2, 4, [[0, 0], [1, 3]], [added(2, 3)]), "-0 +0 | +1 +2 | -1 +3");
+  assert.equal(divided(1, 2, [[0, 0]], [added(2, 2)]), "-0 +0 | +1");
+  assert.equal(divided(1, 3, [[0, 0]], [added(2, 3)]), "-0 +0 | +1 +2");
+  // And removed lines.
+  assert.equal(divided(2, 1, [[1, 0]], [removed(1, 1)]), "-0 | -1 +0");
+  assert.equal(divided(3, 1, [[2, 0]], [removed(1, 2)]), "-0 -1 | -2 +0");
+  assert.equal(divided(3, 2, [[0, 0], [2, 1]], [removed(2, 2)]), "-0 +0 | -1 | -2 +1");
+  assert.equal(divided(4, 2, [[0, 0], [3, 1]], [removed(2, 3)]), "-0 +0 | -1 -2 | -3 +1");
+  assert.equal(divided(2, 1, [[0, 0]], [removed(2, 2)]), "-0 +0 | -1");
+  assert.equal(divided(3, 1, [[0, 0]], [removed(2, 3)]), "-0 +0 | -1 -2");
+  // A comment above belongs to the function, so both lines are in its range.
+  assert.equal(divided(1, 3, [[0, 2]], [added(1, 2), added(9, 9)]), "+0 +1 | -0 +2");
+});
+
+test("only a whole added or removed function makes a short gap its own part", () => {
+  const all = (dels, adds, pairs, functions, why) => assert.equal(divided(dels, adds, pairs, functions), whole(dels, adds), why);
+  all(1, 2, [[0, 1]], undefined, "no outline");
+  all(1, 2, [[0, 1]], [], "no function");
+  all(1, 2, [[0, 1]], [added(1, 2)], "it ends after the gap");
+  all(1, 3, [[0, 0]], [added(1, 2)], "it begins before the gap, at the anchor");
+  all(3, 1, [[0, 0]], [removed(1, 2)], "the same on the old side");
+  all(1, 2, [[0, 1]], [added(2, 2)], "it is the anchor");
+  all(1, 2, [[0, 1]], [removed(1, 1)], "the gap has only new lines");
+  all(2, 1, [[1, 0]], [added(1, 1)], "the gap has only old lines");
+  all(1, 2, [[0, 1]], [{ change: "changed", old: { start: 1, end: 1 }, new: { start: 1, end: 1 } }], "a changed function");
+  all(2, 1, [[1, 0]], [{ change: "changed", old: { start: 1, end: 1 }, new: { start: 1, end: 1 } }], "a changed function in a gap of old lines");
+  // A mixed gap still keeps the whole block.
+  all(2, 3, [[1, 2]], [added(1, 1)], "a mixed gap");
+  all(1, 2, [], [added(1, 1)], "no anchor");
+});
+
 // The parts by the rules of the brief, decided in another way than the viewer:
 // each row is counted into the gap or the anchor where it stands.
-function expectedParts(block, pairs) {
+function expectedParts(block, pairs, functions = []) {
   const old = block.flatMap((entry, i) => entry.kind === "deletion" ? [i] : []);
   const next = block.flatMap((entry, i) => entry.kind === "addition" ? [i] : []);
   const word = /[\p{L}\p{Nd}]/u;
@@ -82,20 +128,45 @@ function expectedParts(block, pairs) {
   });
   const gaps = Array.from({ length: anchors.length + 1 }, (_, n) => block.filter((_, i) => stands[i] === 2 * n));
   const received = block.map((_, i) => i);
-  if (anchors.length === 0 || gaps.some(gap => new Set(gap.map(entry => entry.kind)).size === 2) || gaps.every(gap => gap.length < 3)) return [received];
+  // A gap stands alone by its length, or by the lines of one added or removed
+  // function, all of which it has.
+  const alone = gap => gap.length >= 3 || functions.some(({ change, old, new: next }) => {
+    if (change === "changed") return false;
+    const [span, side] = change === "added" ? [next, "new"] : [old, "old"];
+    return Array.from({ length: span.end - span.start + 1 }, (_, i) => span.start + i).every(line => gap.some(entry => entry[side] === line));
+  });
+  if (anchors.length === 0 || gaps.some(gap => new Set(gap.map(entry => entry.kind)).size === 2) || !gaps.some(alone)) return [received];
   const parts = [[]];
   for (let at = 0; at <= 2 * anchors.length; at++) {
     const here = received.filter(i => stands[i] === at);
-    if (at % 2 === 0 && here.length >= 3) parts.push(here, []);
+    if (at % 2 === 0 && alone(here.map(i => block[i]))) parts.push(here, []);
     else parts.at(-1).push(...here);
   }
   return parts.filter(part => part.length).map(part => [...part].sort((a, b) => (block[a].kind === "addition") - (block[b].kind === "addition") || a - b));
 }
 
+// Functions that do not overlap, anywhere in the lines of one block, numbered
+// from 1 on each side.
+function generated(block, random) {
+  const functions = [];
+  for (const [kind, change, side] of [["deletion", "removed", "old"], ["addition", "added", "new"]]) {
+    let line = 0;
+    const lines = block.filter(entry => entry.kind === kind);
+    for (const entry of lines) entry[side] = ++line;
+    for (let start = 1 + random(3); start <= line; start += 1 + random(3)) {
+      const end = start + random(3);
+      functions.push({ change: random(5) === 0 ? "changed" : change, old: side === "old" ? { start, end } : null, new: side === "new" ? { start, end } : null });
+      start = end;
+    }
+  }
+  return functions;
+}
+
 test("generated blocks keep every row and the order of each kind", () => {
   let seed = 11;
   const random = limit => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % limit; };
-  let divided = 0;
+  let longer = 0;
+  let shorter = 0;
   for (let run = 0; run < 20000; run++) {
     // Mostly one side much longer than the other, so that there are pure gaps.
     const removed = random(run % 2 ? 4 : 12), added = random(12);
@@ -105,18 +176,21 @@ test("generated blocks keep every row and the order of each kind", () => {
     const pairs = [];
     for (let a = random(2), b = random(5); a < removed && b < added; a += 1 + (random(4) === 0), b += 1 + (random(3) === 0 ? random(6) : 0)) pairs.push([a, b]);
     const name = `${removed} ${added} ${JSON.stringify(pairs)} ${block.map(entry => entry.text[0]).join("")}`;
-    const parts = blockParts(block, pairs);
+    const functions = run % 4 < 2 ? undefined : generated(block, random);
+    const parts = blockParts(block, pairs, functions);
     const order = parts.flatMap(part => part.rows);
     assert.deepEqual([...order].sort((a, b) => a - b), block.map((_, i) => i), `${name}: every row once`);
     for (const kind of ["deletion", "addition"]) {
       const kept = order.filter(i => block[i].kind === kind);
       assert.deepEqual(kept, [...kept].sort((a, b) => a - b), `${name}: order of ${kind}`);
     }
-    assert.deepEqual(parts.map(part => part.rows), expectedParts(block, pairs), name);
+    assert.deepEqual(parts.map(part => part.rows), expectedParts(block, pairs, functions), `${name} ${JSON.stringify(functions)}`);
     for (const part of parts) assert.equal(part.mixed, new Set(part.rows.map(i => block[i].kind)).size === 2, name);
-    if (parts.length > 1) divided++;
+    if (parts.length > 1) longer++;
+    if (functions && parts.length > blockParts(block, pairs).length) shorter++;
   }
-  assert.ok(divided > 1000, `${divided} divided blocks`);
+  assert.ok(longer > 1000, `${longer} divided blocks`);
+  assert.ok(shorter > 150, `${shorter} blocks divided for a function`);
 });
 
 const page = (after, total, hunks) => ({ kind: "text", total, after, outline: null, rest: 0, hunks: hunks.map(([continues, rows]) => ({ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 })) });
@@ -159,6 +233,20 @@ test("the same order for every position of a page boundary", () => {
   const load = loader();
   const single = all.map((entry, index) => page(index, all.length, [[index !== 0 && index !== first.length, [entry]]]));
   assert.deepEqual(shown(single.map(load).at(-1)), expected, "one row on each page");
+});
+
+// US-049: a short function, whose outline came with the first page.
+test("the same order with a short function for every page boundary", () => {
+  const rows = [same("top"), del("const placed = d => place(d);"), add("const labelled = d => place(d, pairs);"), add("const placed = d => labelled(d);"), same("t")];
+  rows.forEach((entry, i) => { if (entry.kind === "addition") entry.new = i - 1; });
+  const outline = { functions: [added(1, 1)], other: { deletions: 0, additions: 0 } };
+  const expected = [["c top", "a const labelled = d => place(d, pairs);", "d const placed = d => place(d);", "a const placed = d => labelled(d);[labelled]", "c t"]];
+  for (let at = 1; at < rows.length; at++) {
+    const load = loader();
+    load({ ...page(0, rows.length, [[false, rows.slice(0, at)]]), outline });
+    const result = shown(load(page(at, rows.length, [[true, rows.slice(at)]])));
+    assert.deepEqual(result.map(hunk => hunk.map(line => line.replace(/\[.*\]/, ""))), expected.map(hunk => hunk.map(line => line.replace(/\[.*\]/, ""))), `split at ${at}`);
+  }
 });
 
 test("a block stays as received until it is complete", () => {
