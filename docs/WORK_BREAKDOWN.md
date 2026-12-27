@@ -118,8 +118,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-050](stories/US-050.md) | Show a file as one card | US-048, US-049 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-051](stories/US-051.md) | Let the host follow several files | US-041 | `landed` | Claude Opus sub-agent, Lead review |
 | [US-052](stories/US-052.md) | Show all files in one panel | US-050, US-051 | `landed` | Claude Opus sub-agent, Lead review |
-| [US-053](stories/US-053.md) | Make the rows of hidden lines small, without labels | US-048, US-052 | `assigned` | Claude Opus sub-agent, Lead review |
-| [US-054](stories/US-054.md) | Match a line with the lines it was split into | US-037, US-047 | `assigned` | Claude Opus sub-agent, Lead review |
+| [US-053](stories/US-053.md) | Make the rows of hidden lines small, without labels | US-048, US-052 | `landed` | Claude Opus sub-agent, Lead review |
+| [US-054](stories/US-054.md) | Match a line with the lines it was split into | US-037, US-047 | `landed` | Claude Opus sub-agent, Lead review |
 | [US-055](stories/US-055.md) | Name the inner function that changed | US-053, US-054 | `planned` | None |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
@@ -200,9 +200,9 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 - **US-052:** Claude Opus sub-agent, because the order of requests, the scroll position and the state of many files depend on each other. Branch `feat/m2-us-052-one-panel`, dedicated worktree `between-us-052/Code diff tool`, base `8201413`. The Lead read the viewer code, looked at captures, compared all text of real files with the earlier viewer, and measured movement while scrolling. That found a jump in WebKit, which the implementer fixed. One failure of the application suite is not explained, see the story.
 
-- **US-053:** Claude Opus sub-agent, because one action can now make several requests. Branch `feat/m2-us-053-small-gaps`, dedicated worktree `between-us-053/Code diff tool`.
+- **US-053:** Claude Opus sub-agent, because one action can now make several requests. Branch `feat/m2-us-053-small-gaps`, dedicated worktree `between-us-053/Code diff tool`, base `c20cb35`. The Lead compared shown lines with Git in real files, looked at captures, and found a movement of one pixel in WebKit, which the implementer fixed. The Lead also updated Playwright, and another agent reviewed that. One rare failure of the application suite is not explained, see the story.
 
-- **US-054:** Claude Opus sub-agent, because the work must stay bounded for hostile content. The Lead tried the rule on two repositories first. Branch `feat/m2-us-054-split-lines`, dedicated worktree `between-us-054/Code diff tool`. It runs beside US-053, which merges first.
+- **US-054:** Claude Opus sub-agent, because the work must stay bounded for hostile content. The Lead tried the rule on two repositories first. Branch `feat/m2-us-054-split-lines`, dedicated worktree `between-us-054/Code diff tool`. It ran beside US-053, and the Lead put it on top. The Lead compared the groups in the history of two repositories with the prototype.
 
 ## Later milestones
 
