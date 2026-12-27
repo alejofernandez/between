@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 
-const built = await build({ stdin: { contents: 'export * from "./src/outline.ts"; export * from "./src/contract.ts"; export { TextDiff } from "./src/text-diff.tsx"; export { h, render } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
-const { placeLabels, labelKey, countWords, validDetail, createDetailAssembly, joinPage, limits, TextDiff, h, render } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const built = await build({ stdin: { contents: 'export * from "./src/outline.ts"; export * from "./src/contract.ts"; export { createMarker } from "./src/marks.ts"; export { TextDiff } from "./src/text-diff.tsx"; export { h, render } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
+const { createMarker, placeLabels, labelKey, countWords, validDetail, createDetailAssembly, joinPage, limits, TextDiff, h, render } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 
 const file = { id: "f1", change: "modified", oldPath: "61", newPath: "61", oldMode: "100644", newMode: "100644", closed: null };
 const span = (start, end) => ({ start, end });
@@ -169,7 +169,8 @@ test("an outline has at most 200 functions and 64 KiB", () => {
 
 const loaded = (...sizes) => pages(script, outline(), ...sizes);
 const join = (list, count = list.length) => list.slice(0, count).reduce((detail, page) => joinPage(detail, page), undefined);
-const placed = detail => [...placeLabels(detail)].map(([row, indexes]) => `${indexes.join()} before ${row.text.trim()}`);
+const labelled = detail => { const marker = createMarker(); marker(detail); return placeLabels(detail, marker.pairs); };
+const placed = detail => [...labelled(detail)].map(([row, indexes]) => `${indexes.join()} before ${row.text.trim()}`);
 
 test("labels stand before the first row, or before a block with both kinds", () => {
   assert.deepEqual(placed(join(loaded())), ["0,1 before use a", "2 before fn edit {", "3 before fn far {"]);
@@ -191,7 +192,7 @@ test("labels stand before the first row, or before a block with both kinds", () 
 test("a label key changes only with the labels of its rows", () => {
   const detail = join(loaded());
   const rows = detail.hunks[0].pieces[0];
-  const labels = placeLabels(detail);
+  const labels = labelled(detail);
   assert.equal(labelKey(rows.slice(2, 5), labels), "");
   assert.notEqual(labelKey(rows, labels), "");
   assert.equal(labelKey(rows, new Map()), "");
@@ -290,5 +291,60 @@ test("names are shown as text, without raw control characters", () => {
     const shown = "e\\u{202e}d\\u{200d}it() impl <img src=x> \\u{2066} \\\\ A";
     assert.deepEqual(root.all("function-name").map(node => node.textContent).filter(text => text.startsWith("e")), [shown, shown]);
     assert.equal(/[\p{Cc}\p{Cf}]/u.test(root.textContent), false);
+  }
+});
+
+// US-047: in a divided block, each part has its labels.
+const divided = [
+  ["an added function above a changed one",
+    [" top", "-fn view(a) {", "+fn details() {", "+  a", "+}", "+fn view(a, b) {", " body"],
+    [named("added", "details", null, [2, 4], 0, 3), named("changed", "view", [2, 3], [5, 6], 1, 1)],
+    ["top", "# Added details()", "fn details() {", "a", "}", "# Changed view()", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "# Added details()", "|fn details() {", "|a", "|}", "# Changed view()", "fn view(a) {|fn view(a, b) {", "body|body"]],
+  ["a removed function above a changed one",
+    [" top", "-fn gone() {", "-  a", "-}", "-fn view(a) {", "+fn view(a, b) {", " body"],
+    [named("removed", "gone", [2, 4], null, 3, 0), named("changed", "view", [5, 6], [2, 3], 1, 1)],
+    ["top", "# Removed gone()", "fn gone() {", "a", "}", "# Changed view()", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "# Removed gone()", "fn gone() {|", "a|", "}|", "# Changed view()", "fn view(a) {|fn view(a, b) {", "body|body"]],
+  ["two added functions around a changed one",
+    [" top", "-fn view(a) {", "+fn one() {", "+  x", "+}", "+fn view(a, b) {", "+fn two() {", "+  y", "+}", " body"],
+    [named("added", "one", null, [2, 4], 0, 3), named("changed", "view", [2, 3], [5, 5], 1, 1), named("added", "two", null, [6, 8], 0, 3)],
+    ["top", "# Added one()", "fn one() {", "x", "}", "# Changed view()", "fn view(a) {", "fn view(a, b) {", "# Added two()", "fn two() {", "y", "}", "body"],
+    ["top|top", "# Added one()", "|fn one() {", "|x", "|}", "# Changed view()", "fn view(a) {|fn view(a, b) {", "# Added two()", "|fn two() {", "|y", "|}", "body|body"]],
+  ["a rewritten function stays one part",
+    [" top", "-fn calc(a) {", "-  let x = a;", "-  x", "+fn calc(b) {", "+  other();", "+  more();", "+  again();", " }"],
+    [named("changed", "calc", [2, 5], [2, 6], 3, 4)],
+    ["top", "# Changed calc()", "fn calc(a) {", "let x = a;", "x", "fn calc(b) {", "other();", "more();", "again();", "}"],
+    ["top|top", "# Changed calc()", "fn calc(a) {|fn calc(b) {", "let x = a;|other();", "x|more();", "|again();", "}|}"]],
+  ["comments added above a changed function start it",
+    [" top", "-fn view(a) {", "+// about", "+// the", "+// view", "+fn view(a, b) {", " body"],
+    [named("changed", "view", [2, 3], [2, 6], 1, 4)],
+    ["top", "# Changed view()", "// about", "// the", "// view", "fn view(a) {", "fn view(a, b) {", "body"],
+    ["top|top", "# Changed view()", "|// about", "|// the", "|// view", "fn view(a) {|fn view(a, b) {", "body|body"]],
+  ["a part with both kinds that begins with added lines",
+    [" top", "-fn view(a) {", "+// about", "+fn view(a, b) {", "+fn more() {", "+  x", "+}", " body"],
+    [named("changed", "view", [2, 3], [2, 3], 1, 2), named("added", "more", null, [4, 6], 0, 3)],
+    ["top", "# Changed view()", "fn view(a) {", "// about", "fn view(a, b) {", "# Added more()", "fn more() {", "x", "}", "body"],
+    ["top|top", "# Changed view()", "|// about", "fn view(a) {|fn view(a, b) {", "# Added more()", "|fn more() {", "|x", "|}", "body|body"]],
+];
+
+test("each part of a divided block has its labels, in both views", () => {
+  for (const [name, lines, functions, unified, sides] of divided) {
+    const detail = join(pages(lines, { functions, other: { deletions: 0, additions: 0 } }));
+    for (const [split, expected] of [[false, unified], [true, sides]]) assert.deepEqual(order(show(detail, split)), expected, `${name}, ${split ? "side by side" : "unified"}`);
+  }
+});
+
+test("the labels of a divided block do not depend on the pages", () => {
+  const [, lines, functions, unified, sides] = divided[2];
+  const outline = { functions, other: { deletions: 0, additions: 0 } };
+  for (let at = 1; at < lines.length; at++) {
+    const list = pages(lines, outline, at);
+    // A diff only grows, so each view starts with a new one.
+    for (const [split, expected] of [[false, unified], [true, sides]]) {
+      const root = new Node(1, "main");
+      for (const count of [1, 2]) show(join(list, count), split, root);
+      assert.deepEqual(order(root), expected, `page boundary at ${at}, ${split ? "side by side" : "unified"}`);
+    }
   }
 });

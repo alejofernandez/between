@@ -26,6 +26,7 @@ const codeDirectory = new URL("../../test-results/us-042/", import.meta.url);
 const headerDirectory = new URL("../../test-results/us-043/", import.meta.url);
 const treeDirectory = new URL("../../test-results/us-044/", import.meta.url);
 const namesDirectory = new URL("../../test-results/us-045/", import.meta.url);
+const editsDirectory = new URL("../../test-results/us-047/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -1232,6 +1233,105 @@ async function outlineComparison({ page, frame, engine }) {
     check(await frame.locator(".function-list, .function-row").count() === 0 && await frame.locator(".split-row").count() > 0, "a diff without an outline");
     check(await frame.locator("#file-content").evaluate(node => Boolean(node.firstElementChild.querySelector(":scope > .diff-table"))), "nothing above the diff");
     await shot(`without-outline-${name.split(".")[0]}`);
+  }
+}
+
+// US-047: an edited line stays next to its new version. All code is invented.
+const viewerOld = "export function Viewer(props) {", viewerNew = "export function Viewer(props, wide) {";
+const viewerBody = ["  const title = props.title;", "  return render(title);", "}"];
+const detailsFunction = extra => ["export function Details(session) {", "  const rows = session.rows;", ...extra, "  return rows;", "}", ""];
+const shortDetails = detailsFunction(["  const total = rows.length;"]);
+const longDetails = detailsFunction(Array.from({ length: 36 }, (_, index) => `  rows.push(${index});`));
+// Edited lines far above the block: one hunk of 36 rows and 43 of 46 rows. They
+// leave room on the first page for the 3 lines before the block, its removed line
+// and 30 of its added ones. With all of them in one block the diff engine does not
+// find the unchanged lines again, and more than 128 hunks would end the page sooner.
+const earlierLines = value => Array.from({ length: 1750 }, (_, index) => `let earlier_${index} = ${(index >= 1 && index <= 16) || (index >= 30 && (index - 30) % 40 < 20) ? value : 0};`);
+// Edits below the block, so that there is code to scroll to after it.
+const laterLines = value => Array.from({ length: 40 }, (_, index) => `let later_${index} = ${index >= 10 && index < 30 ? value : 0};`);
+const version = (...parts) => `${parts.flat().join("\n")}\n`;
+
+function prepareEdits({ git, write }) {
+  const start = ['import { render } from "./render.js";', ""];
+  write("viewer.js", version(start, viewerOld, viewerBody));
+  write("paged.js", version(earlierLines(0), viewerOld, viewerBody, laterLines(0)));
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "edits");
+  write("viewer.js", version(start, shortDetails, viewerNew, viewerBody));
+  write("paged.js", version(earlierLines(1), longDetails, viewerNew, viewerBody, laterLines(1)));
+  git("add", "--all");
+}
+
+async function editedLines({ page, frame, engine }) {
+  const capturing = visual && engine === "chromium";
+  const shot = name => capturing ? capture(page, name, editsDirectory) : undefined;
+  const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
+  const unifiedButton = frame.getByRole("button", { name: "Unified", exact: true });
+  const sideButton = frame.getByRole("button", { name: "Side by side", exact: true });
+  const labels = ["Added Details()", "Changed Viewer()"];
+  // The labels and code of the unified view, from top to bottom.
+  const unifiedRows = () => frame.locator(".diff-row, .function-row").evaluateAll(nodes => nodes.map(node =>
+    node.matches(".function-row") ? node.textContent : node.querySelector(".line-text").textContent));
+  await listed(frame, ["paged.js|Modified", "viewer.js|Modified"]);
+
+  await selectFile(frame, "viewer.js");
+  const added = shortDetails.map(line => [null, line]);
+  const both = line => [line, line];
+  same(await visualRows(frame), [both('import { render } from "./render.js";'), both(""), "Added Details()", ...added,
+    "Changed Viewer()", [viewerOld, viewerNew], ...viewerBody.map(both)], "labels side by side");
+  await shot("side-by-side");
+  // Both jumps lead to their label, and the row after it is the start of the function.
+  const jumps = async expected => {
+    for (const [index, key] of [[0, undefined], [1, "Enter"]]) {
+      const button = frame.locator("button.function-entry").nth(index);
+      if (key) await button.press(key);
+      else await button.click();
+      check(await frame.locator(`[data-function="${index}"]`).evaluate((node, text) => document.activeElement === node && node.nextElementSibling.textContent.includes(text), expected[index]),
+        `the jump to function ${index}`);
+    }
+  };
+  await jumps(["export function Details", viewerOld]);
+  await unifiedButton.click();
+  same(await unifiedRows(), ['import { render } from "./render.js";', "", "Added Details()", ...shortDetails,
+    "Changed Viewer()", viewerOld, viewerNew, ...viewerBody], "the unified view");
+  same(await rowKinds(frame.locator(".diff-row")), "  ++++++-+   ", "the kinds of rows");
+  await jumps(["export function Details", viewerOld]);
+  await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+  await frame.locator("body").evaluate(() => { document.activeElement.blur(); getSelection().removeAllRanges(); });
+  await shot("unified");
+  const line = text => frame.locator(".diff-row code.line-text").filter({ hasText: text }).first();
+  same(await dragged(page, frame, line("export function Details"), line(viewerNew)), [...shortDetails, viewerOld, viewerNew].join("\n"), "copied across the parts");
+
+  // A block that the second page completes. Until then it is as received.
+  await selectFile(frame, "paged.js");
+  const count = () => frame.locator(".diff-row").count();
+check(await count() === 2048, "one page");
+  const received = await unifiedRows();
+  same(received.slice(-34), ["let earlier_1749 = 0;", ...labels, viewerOld, ...longDetails.slice(0, 30)], "the block as received");
+  const oldLine = frame.locator(".diff-row.deletion").filter({ hasText: viewerOld });
+  const topOfOld = () => oldLine.evaluate(node => node.getBoundingClientRect().top);
+  // The old line is the first visible one.
+  await oldLine.evaluate(node => { const scroller = node.closest(".file-detail"); scroller.scrollTop += node.getBoundingClientRect().top - scroller.querySelector(".detail-bar").getBoundingClientRect().bottom; });
+  const before = await topOfOld();
+  // A click of the pointer would first scroll to the button.
+  await frame.locator("#more").evaluate(node => node.click());
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  await frame.locator(".diff-row").filter({ hasText: viewerNew }).waitFor();
+  check(Math.abs(await topOfOld() - before) <= 1, "the first visible line stays in place");
+  const complete = await unifiedRows();
+  same(complete.slice(2016, 2065), ["let earlier_1749 = 0;", "Added Details()", ...longDetails, "Changed Viewer()", viewerOld, viewerNew, ...viewerBody], "the block once complete");
+  // The rest of the block and its 3 lines after it, and then the hunk below.
+  check(await count() === 2048 + longDetails.length - 30 + 1 + viewerBody.length + 46, "no row lost or doubled");
+  await shot("across-pages");
+  // Another view and back, from the first visible line.
+  const visible = () => frame.locator(".diff-row, .split-row").filter({ hasText: viewerOld }).evaluate(node => {
+    const scroller = node.closest(".file-detail");
+    const { top, bottom } = node.getBoundingClientRect();
+    return top >= scroller.querySelector(".detail-bar").getBoundingClientRect().bottom - 1 && bottom <= scroller.getBoundingClientRect().bottom + 1;
+  });
+  for (const button of [sideButton, unifiedButton]) {
+    await button.click();
+    check(await visible(), "the first visible line stays visible");
   }
 }
 
@@ -3158,6 +3258,7 @@ async function main() {
         ["marks inside edited lines", ["HEAD", "INDEX"], "HEAD → staged changes", marksComparison, prepareMarks],
         ["side by side view", ["HEAD", "INDEX"], "HEAD → staged changes", sideBySideComparison, prepareSides],
         ["functions that changed", ["HEAD", "INDEX"], "HEAD → staged changes", outlineComparison, prepareOutline],
+        ["edited lines next to their new version", ["HEAD", "INDEX"], "HEAD → staged changes", editedLines, prepareEdits],
         ["unchanged lines on request", ["HEAD", "INDEX"], "HEAD → staged changes", contextComparison, prepareContext],
         ["the wait after many unchanged lines", ["HEAD", "INDEX"], "HEAD → staged changes", contextWait, prepareContext],
         ["shortened lines side by side", ["HEAD", "INDEX"], "HEAD → staged changes", shortenedSides, prepareShortened],

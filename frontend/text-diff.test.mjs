@@ -179,6 +179,35 @@ test("side by side: loading a page renders only the block that was incomplete ag
   }
 });
 
+// US-047: an edited line stays next to its new version.
+test("a divided block moves only the rows of its own pages", () => {
+  const pages = [
+    [row("context", "s"), row("context", "t")],
+    [row("context", "u"), row("deletion", "function view(a) {"), row("addition", "function details() {")],
+    [row("addition", "  return 1;"), row("addition", "}")],
+    [row("addition", "function view(a, b) {"), row("context", "v")],
+    [row("context", "w")],
+  ];
+  const keys = rows => rows.map(entry => `${entry.old ?? "-"}:${entry.new ?? "-"}`);
+  const root = new Node(1, "main");
+  let detail, received = 0;
+  const load = rows => {
+    detail = joinPage(detail, page(received, 12, rows, received > 0));
+    received += rows.length;
+    created = [];
+    show(detail, root);
+    return created;
+  };
+  for (const rows of pages.slice(0, 3)) assert.deepEqual(load(rows), keys(rows), "as received, and only the new page");
+  assert.deepEqual(texts(root).slice(3, 6), ["function view(a) {", "function details() {", "  return 1;"]);
+  // Complete: the rows of its three pages move, and the first page stays.
+  const made = load(pages[3]);
+  assert.deepEqual([...made].sort(), keys(pages.slice(1, 4).flat()).sort());
+  assert.deepEqual(texts(root), ["s", "t", "u", "function details() {", "  return 1;", "}", "function view(a) {", "function view(a, b) {", "v"]);
+  assert.equal(root.all("diff-row").length, 9);
+  assert.deepEqual(load(pages[4]), keys(pages[4]), "no earlier page");
+});
+
 test("the view switch marks the active view", () => {
   const root = new Node(1, "main");
   for (const [chosen, pressed] of [[true, ["true", "false"]], [false, ["false", "true"]]]) {

@@ -5,7 +5,8 @@ import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, t
 import { choicesOf, findGaps, type Choice, type Gap, type ShownContext } from "./context";
 import { createMarker, type PageMarks, type Range } from "./marks";
 import { countWords, labelKey, placeLabels, type Labels } from "./outline";
-import { contextUnit, createSplitLayout, type Cell, type Line, type Unit } from "./split";
+import { createUnifiedLayout, type Piece } from "./parts";
+import { contextUnit, createSplitLayout, type Cell, type Unit } from "./split";
 
 const rowMarks = { context: " ", addition: "+", deletion: "−" } as const;
 
@@ -59,8 +60,8 @@ function functionRows(row: Row | undefined, labels: Labels, functions: ChangedFu
   </div>);
 }
 
-// The rows of one page. A loaded page never changes, so it is rendered again only
-// when the marks or labels of its rows change.
+// The rows that stand where one page stands. A loaded page never changes, so it
+// is rendered again only when the order, marks or labels of its rows change.
 function Rows({ rows, marks, labels, functions }: { rows: Row[]; marks?: PageMarks } & Named) {
   return useMemo(() => <>{rows.flatMap((row, index) => [...functionRows(row, labels, functions), <div key={rowKey(row)} role="row" class={`diff-row ${row.kind}`}>
     <span role="cell" class="line-number old-number">{row.old ?? ""}</span>
@@ -92,15 +93,9 @@ function SideCells({ side, cell }: { side: Side; cell?: Cell }) {
 // Rows of the side by side view that change together. A unit that stays the same
 // is not rendered again.
 function SplitUnit({ unit, labels, functions }: { unit: Unit } & Named) {
-  // The first row of the unit can be below other rows of its block.
-  const before = (line: Line) => {
-    const row = line.full ? line.full.row : (line.old ?? line.new)?.row;
-    return row === unit.first ? undefined : row;
-  };
-  const key = labelKey([unit.first, ...labels.size > 0 ? unit.lines.map(before) : []], labels);
+  const key = labelKey(labels.size > 0 ? unit.lines.map(line => line.at) : [], labels);
   return useMemo(() => <>
-    {functionRows(unit.first, labels, functions)}
-    {unit.lines.flatMap(line => [...functionRows(before(line), labels, functions), line.full ?
+    {unit.lines.flatMap(line => [...functionRows(line.at, labels, functions), line.full ?
       <div key={rowKey(line.full.row)} role="row" class="split-row full"><SideCells side={line.full.row.kind === "deletion" ? "old" : "new"} cell={line.full} /></div> :
       <div key={`${line.old ? rowKey(line.old.row) : ""}|${line.new ? rowKey(line.new.row) : ""}`} role="row" class="split-row">{sides.map(side => <SideCells key={side} side={side} cell={line[side]} />)}</div>])}
   </>, [unit, key, functions]);
@@ -153,10 +148,10 @@ function withGaps(gaps: (Gap | undefined)[], hunks: ComponentChildren[], lines: 
   </>);
 }
 
-function UnifiedRows({ detail, gaps, marks, showing, ...named }: { detail: JoinedText; gaps: (Gap | undefined)[]; marks: (PageMarks | undefined)[][]; showing: Showing } & Named) {
-  const part = (rows: Row[], marks?: PageMarks) => <Rows key={rowKey(rows[0])} rows={rows} marks={marks} {...named} />;
+function UnifiedRows({ gaps, pieces, showing, ...named }: { gaps: (Gap | undefined)[]; pieces: Piece[][]; showing: Showing } & Named) {
+  const part = ({ key, rows, marks }: Piece) => <Rows key={rowKey(key)} rows={rows} marks={marks} {...named} />;
   return <div class="diff-table"><div class="diff-rows" role="table" aria-label="Unified diff lines">
-    {withGaps(gaps, detail.hunks.map(({ pieces }, h) => pieces.map((rows, p) => part(rows, marks[h][p]))), rows => part(rows), showing)}
+    {withGaps(gaps, pieces.map(pieces => pieces.map(part)), rows => part({ key: rows[0], rows }), showing)}
   </div></div>;
 }
 
@@ -302,18 +297,20 @@ export function TextDiff({ detail, context, loading, more, split, whole, allowed
   const marker = useMemo(createMarker, []);
   const layout = useMemo(createSplitLayout, []);
   const marks = useMemo(() => marker(detail), [detail]);
+  const unified = useMemo(createUnifiedLayout, []);
+  const pieces = useMemo(() => split ? undefined : unified(detail, marks, marker.pairs), [marks, split]);
   const units = useMemo(() => split ? layout(detail, marks, marker.pairs, whole) : undefined, [marks, split, whole]);
   const gaps = useMemo(() => findGaps(detail, context), [detail, context]);
   const labels = useMemo(() => placeLabels({
     outline: detail.outline,
     hunks: gaps.flatMap((gap, index) => [{ pieces: gap ? [...gap.above, ...gap.below] : [] }, ...detail.hunks.slice(index, index + 1)]),
-  }), [detail, gaps]);
+  }, marker.pairs), [detail, gaps]);
   const { content, ask } = useGapFocus(gaps, show);
   if (detail.hunks.length === 0) return <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div>;
   const shared = { detail, gaps, labels, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, show: ask } };
   return <>
     {detail.outline && <FunctionList outline={detail.outline} labels={labels} />}
-    <div ref={content}>{units ? <SplitRows units={units} {...shared} /> : <UnifiedRows marks={marks} {...shared} />}</div>
+    <div ref={content}>{units ? <SplitRows units={units} {...shared} /> : <UnifiedRows pieces={pieces!} {...shared} />}</div>
     {detail.received < detail.total && <div class="more-rows">
       <p id="rows-shown">Showing {count(detail.received)} of {count(detail.total)} rows</p>
       <button id="more" class="read-button" type="button" aria-describedby="rows-shown" aria-disabled={loading} onClick={more}>Show more</button>

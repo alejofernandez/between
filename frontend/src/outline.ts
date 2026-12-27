@@ -1,6 +1,8 @@
 // US-039: where the label of each changed function stands in the diff, and its
 // words. No rendering happens here.
 import type { ChangedFunction, Counts, JoinedHunk, JoinedText, Row } from "./contract";
+import type { Pair } from "./marks";
+import { blockParts } from "./parts";
 
 /** The functions, by their position in the outline, to name before a row. */
 export type Labels = Map<Row, number[]>;
@@ -9,10 +11,11 @@ const covers = (value: ChangedFunction, row: Row) =>
   (row.old !== null && value.old !== null && row.old >= value.old.start && row.old <= value.old.end) ||
   (row.new !== null && value.new !== null && row.new >= value.new.start && row.new <= value.new.end);
 
-// A label comes before the first loaded row of its function. In a block with
-// deleted and added rows it comes before the block, because the pairs in it can
-// belong to different functions.
-export function placeLabels({ hunks, outline }: Pick<JoinedText, "outline"> & { hunks: Pick<JoinedHunk, "pieces">[] }): Labels {
+// A label comes before the first shown row of its function. In a part of a block
+// with deleted and added rows it comes before the part, because the pairs in it
+// can belong to different functions. `pairs` is of the marker that has seen these
+// rows.
+export function placeLabels({ hunks, outline }: Pick<JoinedText, "outline"> & { hunks: Pick<JoinedHunk, "pieces">[] }, pairs: (first: Row) => readonly Pair[] | undefined): Labels {
   const labels: Labels = new Map();
   if (!outline) return labels;
   const { functions } = outline;
@@ -28,31 +31,37 @@ export function placeLabels({ hunks, outline }: Pick<JoinedText, "outline"> & { 
     order: functions.map((_, index) => index).filter(index => functions[index][side]).sort((a, b) => functions[a][side]!.start - functions[b][side]!.start),
   }));
   const placed = new Set<number>();
+  // The functions that begin at a row. The rows must come in the order shown,
+  // which keeps the order of the lines of each side.
+  const startsAt = (row: Row) => {
+    const starts: number[] = [];
+    for (const entry of sides) {
+      const line = row[entry.side];
+      if (line === null) continue;
+      while (entry.at < entry.order.length && functions[entry.order[entry.at]][entry.side]!.end < line) entry.at++;
+      const index = entry.order[entry.at];
+      if (index !== undefined && !placed.has(index) && covers(functions[index], row)) {
+        placed.add(index);
+        starts.push(index);
+      }
+    }
+    return starts.sort((a, b) => a - b);
+  };
   for (const { pieces } of hunks) {
-    let block: { row: Row; starts: number[] }[] = [];
+    let block: Row[] = [];
     const finish = () => {
-      const mixed = block.some(({ row }) => row.kind === "deletion") && block.some(({ row }) => row.kind === "addition");
-      if (mixed) block.flatMap(({ starts }) => starts).sort((a, b) => a - b).forEach(index => place(block[0].row, index));
-      else for (const { row, starts } of block) starts.forEach(index => place(row, index));
+      if (block.length === 0) return;
+      for (const { rows, mixed } of blockParts(block, pairs(block[0]))) {
+        if (mixed) rows.flatMap(at => startsAt(block[at])).sort((a, b) => a - b).forEach(index => place(block[rows[0]], index));
+        else for (const at of rows) startsAt(block[at]).forEach(index => place(block[at], index));
+      }
       block = [];
     };
     for (const rows of pieces) for (const row of rows) {
-      const starts: number[] = [];
-      for (const entry of sides) {
-        const line = row[entry.side];
-        if (line === null) continue;
-        while (entry.at < entry.order.length && functions[entry.order[entry.at]][entry.side]!.end < line) entry.at++;
-        const index = entry.order[entry.at];
-        if (index !== undefined && !placed.has(index) && covers(functions[index], row)) {
-          placed.add(index);
-          starts.push(index);
-        }
-      }
-      starts.sort((a, b) => a - b);
       if (row.kind === "context") {
         finish();
-        starts.forEach(index => place(row, index));
-      } else block.push({ row, starts });
+        startsAt(row).forEach(index => place(row, index));
+      } else block.push(row);
     }
     finish();
   }

@@ -2,6 +2,7 @@
 // and marks of marks.ts. Every row appears, and no rendering happens here.
 import type { JoinedText, Row } from "./contract";
 import type { Pair, PageMarks, Range } from "./marks";
+import { blockParts } from "./parts";
 
 // The positions in a block that stand in one row of the two sides. A deleted line
 // is always on the old side, and an added line on the new side.
@@ -30,7 +31,8 @@ export function arrange(block: readonly Row[], pairs: readonly Pair[] | undefine
 
 export type Cell = { row: Row; marks?: Range[] };
 // The full width is for the lines of an added or deleted file.
-export type Line = { full: Cell } | { full?: undefined; old?: Cell; new?: Cell };
+// `at` is the row whose function labels stand before the line.
+export type Line = ({ full: Cell } | { full?: undefined; old?: Cell; new?: Cell }) & { at?: Row };
 // Lines that are rendered together. `first` is the first of their rows.
 export type Unit = { first: Row; lines: Line[] };
 
@@ -38,7 +40,7 @@ const unitsOfLines = new WeakMap<readonly Row[], Unit>();
 /** Unchanged lines that were shown on request. They always give the same unit. */
 export function contextUnit(rows: readonly Row[]): Unit {
   let unit = unitsOfLines.get(rows);
-  if (!unit) unitsOfLines.set(rows, unit = { first: rows[0], lines: rows.map(row => ({ old: { row }, new: { row } })) });
+  if (!unit) unitsOfLines.set(rows, unit = { first: rows[0], lines: rows.map(row => ({ old: { row }, new: { row }, at: row })) });
   return unit;
 }
 
@@ -59,9 +61,23 @@ export function createSplitLayout() {
       let unit = made.get(first);
       if (!unit) {
         const paired = pairs(first);
-        const places = arrange(block.map(cell => cell.row), paired);
-        const at = (index?: number) => index === undefined ? undefined : block[index];
-        unit = { first, lines: places.map(place => ({ old: at(place.old), new: at(place.new) })) };
+        const rows = block.map(cell => cell.row);
+        const places = arrange(rows, paired);
+        // A line never has rows of two parts, so the parts follow each other
+        // here too. `taken` counts the rows of the current one.
+        const parts = blockParts(rows, paired);
+        let part = 0;
+        let taken = 0;
+        const cell = (index?: number) => index === undefined ? undefined : block[index];
+        unit = { first, lines: places.map(place => {
+          // A part with both kinds has its labels before its first line. Else
+          // each line has one row, with its own.
+          const { rows: own, mixed } = parts[part];
+          const at = !mixed ? rows[(place.old ?? place.new)!] : taken === 0 ? rows[own[0]] : undefined;
+          taken += place.old !== undefined && place.new !== undefined ? 2 : 1;
+          if (taken === own.length) { part++; taken = 0; }
+          return { old: cell(place.old), new: cell(place.new), at };
+        }) };
         if (paired) made.set(first, unit);
       }
       units.push(unit);
@@ -74,7 +90,7 @@ export function createSplitLayout() {
         if (run.length === 0) return;
         const first = run[0];
         let unit = made.get(first);
-        if (!unit) made.set(first, unit = { first, lines: run.map(row => whole ? { full: { row } } : { old: { row }, new: { row } }) });
+        if (!unit) made.set(first, unit = { first, lines: run.map(row => whole ? { full: { row }, at: row } : { old: { row }, new: { row }, at: row }) });
         units.push(unit);
         run = [];
       };
