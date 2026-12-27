@@ -114,6 +114,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-046](stories/US-046.md) | Compare by short commit ID and HEAD~1 | US-045 | `landed` | Claude Opus sub-agent, Lead review |
 | [US-047](stories/US-047.md) | Keep an edited line next to its new version | US-045 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-048](stories/US-048.md) | Name the function in the row of hidden lines | US-047 | `landed` | Claude Sonnet sub-agent, Lead review |
+| [US-049](stories/US-049.md) | Name short and rewritten functions | US-047, US-048 | `assigned` | Claude Sonnet sub-agent, Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -184,6 +185,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-047:** Claude Sonnet sub-agent. Only the viewer changes, so it runs in parallel with US-046. Branch `feat/m2-us-047-edits-together`, dedicated worktree `between-us-047/Code diff tool`, base `902cced`, rebased on `839f654`. The Lead read the complete diff of the viewer, looked at the captures, compared the order on real history, and asked for one missing test. Then fast-forwarded. All suites passed on integrated `main`.
 
 - **US-048:** Claude Sonnet sub-agent. Branch `feat/m2-us-048-named-separator`, dedicated worktree `between-us-048/Code diff tool`, base `92bda5c`. The Lead read the complete diff of the viewer, looked at the captures, checked the names and targets on real files, and fast-forwarded without changes. All suites passed on integrated `main`.
+
+- **US-049:** Claude Sonnet sub-agent. The brief fixes both conditions, which the Lead measured before. Branch `feat/m2-us-049-short-functions`, dedicated worktree `between-us-049/Code diff tool`.
 
 ## Later milestones
 
