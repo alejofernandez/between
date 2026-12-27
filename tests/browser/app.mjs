@@ -3876,8 +3876,9 @@ async function panelLoads({ page, frame, engine }) {
         await inside(() => window.tools.frames(3));
         if (await atEnd()) break;
       }
-      // Seldom, WebKit ignores all turns of the wheel in one direction, for a reason
-      // that is not known. A turn the other way ends that. It must not go unseen.
+      // Seldom (about 1 of 100 runs), WebKit ignores all turns down before the end.
+      // Its own copy of the position is then beyond the end, for a reason that is not
+      // known. A turn up ends that. It must not go unseen.
       const now = await inside(() => window.tools.panel().scrollTop);
       still = now === place ? still + 1 : 0;
       place = now;
@@ -3896,7 +3897,7 @@ async function panelLoads({ page, frame, engine }) {
   await inside(() => window.tools.frames(2));
   await frame.locator(".card").first().locator("code.line-text").first().click();
   // A press during the movement of an earlier one can have no effect.
-  // WebKit stops up to 41 pixels before the end if the content grows while End
+  // WebKit often stops up to 50 pixels before the end if the content grows while End
   // scrolls, also on a page without any script that scrolls. A key upwards helps.
   const again = index => engine === "webkit" && index % 10 === 9;
   await reach("the keyboard", index => page.keyboard.press(index < 12 ? "Space" : again(index) ? "PageUp" : "End"), 12);
@@ -4101,6 +4102,52 @@ async function panelPlaces({ page, frame }) {
   await connected(page, "places");
 }
 panelPlaces.panel = true;
+
+// WebKit keeps its own copy of the position for the wheel. If the viewer scrolls
+// by more than the panel can, and the panel grows in the same frame, that copy
+// stays beyond the place on the screen, and the next turn jumps.
+async function panelTurns({ page, frame }) {
+  const { inside, idle } = await panelTools(page);
+  await idle();
+  const button = number => frame.locator(".file-button").and(frame.getByTitle(nameOf(number), { exact: true }));
+  const position = () => inside(() => window.tools.panel().scrollTop);
+  const settled = async () => {
+    let last = -1;
+    for (let turn = 0; turn < 50 && last !== await position(); turn++) { last = await position(); await inside(() => window.tools.frames(12)); }
+    return position();
+  };
+  for (const split of [false, true]) {
+    await frame.getByRole("button", { name: split ? "Side by side" : "Unified", exact: true }).click();
+    for (const [what, number, by] of [["the last file", 100, -240], ["the first file", 1, 240], ["a file near the end, and growth in the same frame", 98, -240]]) {
+      await refreshed(frame);
+      await idle();
+      await page.mouse.move(800, 400);
+      // The first file is chosen from the end, so that the panel scrolls up to it.
+      if (number === 1) { await button(100).click(); await idle(); await settled(); }
+      if (number === 98) {
+        await inside(names => {
+          const { tools } = window;
+          const cards = names.map(name => tools.cards().find(card => card.getAttribute("aria-label") === name));
+          for (const card of cards.slice(1)) card.querySelector(".fold").click();
+          document.querySelector(`.file-button[data-file-id="${cards[0].dataset.fileId}"]`).click();
+          for (const card of cards.slice(1)) card.querySelector(".fold").click();
+        }, [98, 99, 100].map(nameOf));
+      } else await button(number).click();
+      await idle();
+      const before = await settled();
+      const line = await inside(() => { window.line = window.tools.first(); return window.tools.from(window.line); });
+      await page.mouse.move(800, 400);
+      await page.mouse.wheel(0, by);
+      await child(page).waitForFunction(before => window.tools.panel().scrollTop !== before, before);
+      await settled();
+      // The panel can move by another distance, if a file above loads meanwhile.
+      const moved = await inside(() => window.tools.from(window.line));
+      check(Math.abs(moved - line + by) < 1, `one turn after ${what}, ${split ? "side by side" : "unified"}: the code moved by ${moved - line}`);
+    }
+  }
+  await connected(page, "turns");
+}
+panelTurns.panel = true;
 
 async function panelChoice({ page, frame }) {
   const { inside, idle } = await panelTools(page);
@@ -4659,6 +4706,7 @@ async function main() {
         ["files that load near the visible part", ["HEAD", "INDEX"], "HEAD → staged changes", panelLoads, preparePanel],
         ["code that stays while files load", ["HEAD", "INDEX"], "HEAD → staged changes", panelStays, preparePanel],
         ["places where the panel has a reason to move", ["HEAD", "INDEX"], "HEAD → staged changes", panelPlaces, preparePanel],
+        ["a turn of the wheel after a choice", ["HEAD", "INDEX"], "HEAD → staged changes", panelTurns, preparePanel],
         ["choosing a file of the panel", ["HEAD", "INDEX"], "HEAD → staged changes", panelChoice, preparePanel],
         ["actions while files load", ["HEAD", "INDEX"], "HEAD → staged changes", panelActions, preparePanel],
         ["anything in any order", ["HEAD", "INDEX"], "HEAD → staged changes", panelAnything, preparePanel],

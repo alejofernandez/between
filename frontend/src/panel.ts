@@ -97,10 +97,15 @@ export function createPlace() {
   }
   // Scrolls by this much. Where the panel ends before, room below the cards makes
   // up for what is missing, except for the part that is `allowed` to be.
-  // `scrollBy` lets a scrolling that is under way continue.
+  // `scrollBy` lets a scrolling that is under way continue. It never asks for more
+  // than the panel can scroll: WebKit would limit the page, but not the position
+  // from which the next turn of the wheel starts.
   function move(panel: Element, by: number, allowed = 0) {
     const target = panel.scrollTop + by;
-    const scroll = () => { if (by !== 0) panel.scrollBy({ top: target - panel.scrollTop, behavior: "instant" }); };
+    const scroll = () => {
+      const top = Math.max(0, Math.min(target, panel.scrollHeight - panel.clientHeight)) - panel.scrollTop;
+      if (by !== 0 && top !== 0) panel.scrollBy({ top, behavior: "instant" });
+    };
     scroll();
     const missing = target - panel.scrollTop - allowed;
     if (missing >= 1) {
