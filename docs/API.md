@@ -155,7 +155,7 @@ Returns the changed files, one page at a time. `after` is the number of files al
 
 The list is complete when `after` plus the number of `files` equals `total`. Until then, request the next page with `after` set to the number of files received so far. A page is never empty unless `total` is 0. An `after` beyond the list is denied.
 
-`text` describes the comparison in at most 512 bytes of UTF-8. For a repository it is `FOLDER: BASE → TARGET`, with ` (since they diverged)` at the end in merge-base mode and `staged changes` in place of `INDEX` and `working copy` in place of `WORK`. A long name is cut and ends with `…`, and invalid UTF-8 becomes `�`. The names are untrusted and can contain control characters, so the viewer escapes them like line text.
+`text` describes the comparison in at most 512 bytes of UTF-8. For a repository it is `FOLDER: BASE → TARGET`, with ` (since they diverged)` at the end if the base is replaced by an older common ancestor, and `staged changes` in place of `INDEX` and `working copy` in place of `WORK`. A name with steps is followed by the first 7 digits of its commit, as in `HEAD~1 (1a2b3c4) → HEAD`, and a complete commit ID is shown as its first 12. A long name is cut and ends with `…`, and invalid UTF-8 becomes `�`. The names are untrusted and can contain control characters, so the viewer escapes them like line text.
 
 When `listed` is `false`, there are too many changed files or path bytes to list. `total` is still correct, `files` is empty, and every `diff:detail` request is denied.
 

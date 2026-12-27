@@ -90,14 +90,14 @@ pub use captured::{CapturedContent, CapturedEntry, CapturedEntryKind};
 #[cfg(unix)]
 mod reader;
 #[cfg(unix)]
-pub(crate) use reader::valid_snapshot_path;
-#[cfg(unix)]
 pub use reader::{
     CommittedComparison, CommittedEndpoint, CommittedSnapshot, ComparisonMode, ComparisonSnapshot,
     GitObject, IndexComparisonEndpoint, IndexComparisonSnapshot, LoadError, LooseObject,
     ReaderError, RepositoryReader, SnapshotComparison, SnapshotEndpoint, SnapshotError,
     SnapshotOwner, SnapshotSide, WorkComparisonEndpoint, WorkComparisonSnapshot,
 };
+#[cfg(unix)]
+pub(crate) use reader::{split_steps, valid_snapshot_path};
 
 #[cfg(all(test, unix))]
 pub(crate) use reader::session_fixtures;

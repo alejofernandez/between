@@ -3,7 +3,7 @@
 //! indices and entry headers from bytes in memory.
 use super::{
     AuthorizedDirectory, GitObject, HashKind, Kind, Located, OBJECT_LIMIT, ObjectId, ReadBudget,
-    ReaderError, inflate_budgeted, inflate_prefix, largest_encoding,
+    ReaderError, inflate_budgeted, inflate_prefix, largest_encoding, prefix::Matches,
 };
 use crate::repository::unix::{Links, OpenedFile};
 use gix_pack::data::entry::Header;
@@ -14,7 +14,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-const DIRECTORY_LIMIT: usize = 4096;
+pub(super) const DIRECTORY_LIMIT: usize = 4096;
 const PAIR_LIMIT: usize = 64;
 const INDEX_LIMIT: usize = 64 * 1024 * 1024;
 const INDEX_TOTAL_LIMIT: usize = 96 * 1024 * 1024;
@@ -53,12 +53,14 @@ fn verify_checksum(
     Ok(actual)
 }
 
+/// The ID and size of each pack, and whether Git would read other indices too.
 fn names(
     directory: &AuthorizedDirectory,
     cancelled: &AtomicBool,
     capture: &ReadBudget,
-) -> Result<Vec<(ObjectId, u64)>, ReaderError> {
+) -> Result<(Vec<(ObjectId, u64)>, bool), ReaderError> {
     capture.check(cancelled)?;
+    let mut others = false;
     let mut pairs = BTreeMap::<ObjectId, (bool, Option<u64>)>::new();
     for (number, entry) in directory.entries()?.enumerate() {
         capture.check(cancelled)?;
@@ -67,23 +69,22 @@ fn names(
         }
         let entry = entry.map_err(|_| super::LayoutError::Unavailable)?;
         let name = entry.file_name().to_bytes();
-        let Some(stem) = name.strip_prefix(b"pack-") else {
-            continue;
-        };
-        let (hex, is_index) = if let Some(hex) = stem.strip_suffix(b".idx") {
-            (hex, true)
-        } else if let Some(hex) = stem.strip_suffix(b".pack") {
-            (hex, false)
+        let (stem, is_index) = if let Some(stem) = name.strip_suffix(b".idx") {
+            (stem, true)
+        } else if let Some(stem) = name.strip_suffix(b".pack") {
+            (stem, false)
         } else {
             continue;
         };
-        if hex.len() != 40
-            || !hex
-                .iter()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-        {
+        let Some(hex) = stem.strip_prefix(b"pack-").filter(|hex| {
+            hex.len() == 40
+                && hex
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        }) else {
+            others |= is_index;
             continue;
-        }
+        };
         let id = ObjectId::from_hex(hex).map_err(|_| ReaderError::InvalidPack)?;
         let size = directory.check_regular_entry(entry.file_name(), Links::Shared)?;
         let pair = pairs.entry(id).or_default();
@@ -100,7 +101,7 @@ fn names(
         }
     }
     capture.check(cancelled)?;
-    pairs
+    let pairs: Result<_, _> = pairs
         .into_iter()
         .map(|(id, (index, size))| {
             if !index {
@@ -108,7 +109,8 @@ fn names(
             }
             Ok((id, size.ok_or(ReaderError::PackUnavailable)?))
         })
-        .collect()
+        .collect();
+    Ok((pairs?, others))
 }
 
 /// A verified index. Its bytes answer lookups by ID. The positions of its
@@ -223,7 +225,7 @@ pub(super) fn read(
 ) -> Result<Located, ReaderError> {
     capture.check(cancelled)?;
     let directory = objects
-        .optional_pack_directory()?
+        .optional_directory("pack")?
         .ok_or(ReaderError::MissingObject)?;
     read_from_directory_budgeted(&directory, id, limit, cancelled, capture)
 }
@@ -254,6 +256,19 @@ fn read_from_directory_budgeted(
     // Detach the cache so that loading can charge the budget which owns it.
     let mut packs = std::mem::take(&mut capture.packs);
     let result = packs.read(directory, id, limit, cancelled, capture);
+    capture.packs = packs;
+    result
+}
+
+/// Add every packed object that matches. Fail if any pack cannot be searched.
+pub(super) fn find_prefix(
+    directory: &AuthorizedDirectory,
+    found: &mut Matches,
+    cancelled: &AtomicBool,
+    capture: &mut ReadBudget,
+) -> Result<(), ReaderError> {
+    let mut packs = std::mem::take(&mut capture.packs);
+    let result = packs.find_prefix(directory, found, cancelled, capture);
     capture.packs = packs;
     result
 }
@@ -318,19 +333,45 @@ impl PackCache {
         }
     }
 
+    fn find_prefix(
+        &mut self,
+        directory: &AuthorizedDirectory,
+        found: &mut Matches,
+        cancelled: &AtomicBool,
+        capture: &mut ReadBudget,
+    ) -> Result<(), ReaderError> {
+        // The known packs are not enough here. A pack that is missing from them
+        // would not be noticed.
+        if self.scan(directory, cancelled, capture)? {
+            return Err(ReaderError::PackUnavailable);
+        }
+        for pack in &self.packs {
+            let mut positions = 0..0;
+            pack.index
+                .file
+                .lookup_prefix(found.prefix, Some(&mut positions));
+            for position in positions {
+                found.add(pack.index.file.oid_at_index(position).to_owned())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Replace the known packs with the current listing, keeping those that are
     /// unchanged. A failed scan leaves nothing that could be mistaken for a
-    /// complete listing.
+    /// complete listing. Return whether there are indices under other names,
+    /// which are not read.
     fn scan(
         &mut self,
         directory: &AuthorizedDirectory,
         cancelled: &AtomicBool,
         capture: &mut ReadBudget,
-    ) -> Result<(), ReaderError> {
+    ) -> Result<bool, ReaderError> {
         let mut known = std::mem::take(&mut self.packs);
         let mut packs = Vec::new();
         let mut remaining = self.index_total_limit;
-        for (id, size) in names(directory, cancelled, capture)? {
+        let (pairs, others) = names(directory, cancelled, capture)?;
+        for (id, size) in pairs {
             let pack = match known.iter().position(|p| p.id == id && p.size == size) {
                 Some(position) => known.swap_remove(position),
                 None => {
@@ -352,7 +393,7 @@ impl PackCache {
             packs.push(pack);
         }
         self.packs = packs;
-        Ok(())
+        Ok(others)
     }
 }
 

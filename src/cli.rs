@@ -10,17 +10,23 @@ Between shows the changes of a local Git repository in the browser.
 Usage: between [BASE [TARGET]] [OPTIONS]
        between --demo [OPTIONS]
 
-BASE and TARGET are a branch, a tag, a full commit ID, HEAD, INDEX for the
-staged changes, or WORK for the working copy: the files as they are now, with
-new files that Git does not ignore. The defaults are main and HEAD. Opening a
-repository requires macOS. Between only reads, but open only repositories you
-trust.
+BASE and TARGET are a branch, a tag, a commit ID, HEAD, INDEX for the staged
+changes, or WORK for the working copy: the files as they are now, with new files
+that Git does not ignore. The defaults are main and HEAD. Opening a repository
+requires macOS. Between only reads, but open only repositories you trust.
+
+A commit ID can be shortened to 4 digits or more. After a branch, a tag, a
+commit ID or HEAD, ~N goes back N commits along the first parents, and ^N
+chooses one of the parents of a merge. Some shells need quotes around a name
+with ^, as in 'v1.2^'.
 
 Examples:
-  between              Changes of the current branch since it diverged from main
-  between HEAD INDEX   Staged changes
-  between HEAD WORK    All changes since the last commit, staged or not
-  between INDEX WORK   Changes that are not staged
+  between                     The current branch since it diverged from main
+  between HEAD~1              The last commit
+  between 1a2b3c4~1 1a2b3c4   One older commit
+  between HEAD INDEX          Staged changes
+  between HEAD WORK           All changes since the last commit, staged or not
+  between INDEX WORK          Changes that are not staged
 
 Repository options, not available with --demo:
   --repo PATH                  Top folder of the worktree (default: current folder)

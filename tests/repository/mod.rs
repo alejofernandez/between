@@ -10,26 +10,31 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod names;
 mod work;
 
 /// Git reads no configuration from outside the repository.
+fn git_command(folder: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"])
+        .args(args)
+        .current_dir(folder)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2001-02-03T04:05:06Z")
+        .env("GIT_COMMITTER_NAME", "Fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_DATE", "2001-02-03T04:05:06Z");
+    command
+}
+
 fn git(folder: &Path, args: &[&str]) -> String {
-    let output = output(
-        Command::new("git")
-            .args(["-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"])
-            .args(args)
-            .current_dir(folder)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "Fixture")
-            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
-            .env("GIT_AUTHOR_DATE", "2001-02-03T04:05:06Z")
-            .env("GIT_COMMITTER_NAME", "Fixture")
-            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
-            .env("GIT_COMMITTER_DATE", "2001-02-03T04:05:06Z"),
-    );
+    let output = output(&mut git_command(folder, args));
     assert!(output.status.success(), "git {args:?} failed");
     String::from_utf8(output.stdout).unwrap()
 }
@@ -795,7 +800,7 @@ fn hostile_names_stay_data() {
     let (text, files) = viewer.everything();
     assert_eq!(
         text,
-        format!("<img src=x>\u{202e}\u{1b}[2J: main → {branch} (since they diverged)")
+        format!("<img src=x>\u{202e}\u{1b}[2J: main → {branch}")
     );
     assert_eq!(
         files[&hex("<b>\u{1b}]0;x\u{7}.txt")].1["hunks"][0]["rows"][0]["text"],
@@ -813,7 +818,10 @@ fn an_endpoint_that_is_not_text_is_an_error_without_its_bytes() {
             b"bad\xff".as_slice(),
             "revision missing or unborn; name another base: between BASE",
         ),
-        (b"bad\x1b[2J", "invalid or unsupported revision"),
+        (
+            b"bad\x1b[2J",
+            "invalid or unsupported revision; use a branch, a tag, a commit ID or HEAD, and after it only steps such as ~1 or ^2; or use INDEX or WORK alone",
+        ),
     ] {
         let revision = OsString::from_vec(revision.to_vec());
         assert_eq!(

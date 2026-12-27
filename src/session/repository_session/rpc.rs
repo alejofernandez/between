@@ -59,6 +59,9 @@ pub(super) fn refresh_failure(error: &RepositorySessionError) -> Option<RefreshO
         | ReaderError::InvalidRevision
         | ReaderError::MissingRevision
         | ReaderError::AmbiguousRevision
+        | ReaderError::MissingCommitId
+        | ReaderError::AmbiguousCommitId
+        | ReaderError::MissingAncestor
         | ReaderError::NonCommitRevision
         | ReaderError::InvalidIndex => Unreadable,
     })

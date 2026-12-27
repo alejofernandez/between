@@ -27,6 +27,8 @@ between --open               # the current branch since it diverged from main
 between HEAD INDEX --open    # staged changes
 between INDEX WORK --open    # changes that are not staged, with new files
 between HEAD WORK --open     # both
+between HEAD~1 --open        # the last commit
+between 1a2b3c4~1 1a2b3c4 --open    # one older commit
 between v1.4.2 v1.4.3 --repo /path/to/repository --open
 ```
 
@@ -35,6 +37,8 @@ To use it as a normal command, install a release build in a folder on your `PATH
 ```sh
 cargo install --path . --locked --root ~/.local
 ```
+
+Name a commit by a branch, a tag, or 4 or more digits of its ID. `~2` after it goes back two commits, and `^2` takes the second parent of a merge. Some shells need quotes around names with `^`, as in `'v1.2^'`.
 
 Run it from the top folder of the repository, or name that folder with `--repo`. New files that Git ignores are left out, including those in your personal `~/.config/git/ignore`. Press **Refresh** to read staged and unstaged changes again. A linked worktree needs explicit permission for its Git data: Between prints the option to add. Open only repositories you trust. [How Between protects you](docs/SAFETY.md) explains why, and what is and is not protected.
 

@@ -98,6 +98,8 @@ impl World {
                 fs::write(private.join("index"), index(2, &staged, b"")).unwrap();
             }
         }
+        let inside = world.commits[0].0.to_string();
+        assert_eq!(&inside[..SHORT_ID.len()], SHORT_ID, "update SHORT_ID");
         fs::write(private.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
 
         // Other settings and ignore rules list other files or other modes.
@@ -176,7 +178,13 @@ const DIRECT: Endpoints = ("base", "HEAD", Some(ComparisonMode::Direct));
 const INDEX: Endpoints = ("HEAD", "INDEX", None);
 const WORK: Endpoints = ("HEAD", "WORK", None);
 const INDEX_WORK: Endpoints = ("INDEX", "WORK", None);
-const COMPARISONS: [Endpoints; 5] = [MERGE_BASE, DIRECT, INDEX, WORK, INDEX_WORK];
+/// The fixture has fixed content, so its commits have fixed IDs. This is `base`.
+const SHORT_ID: &str = "d7d2aaf";
+const NAMES: Endpoints = (SHORT_ID, "@~0", None);
+const STEPS_WORK: Endpoints = ("HEAD~1", "WORK", None);
+const COMPARISONS: [Endpoints; 7] = [
+    MERGE_BASE, DIRECT, INDEX, WORK, INDEX_WORK, NAMES, STEPS_WORK,
+];
 
 fn capture(
     root: &Path,
@@ -457,6 +465,7 @@ fn committed_captures_survive_every_replacement() {
     let matrix = Matrix::new(false);
     matrix.capture("merge base", MERGE_BASE);
     matrix.capture("direct", DIRECT);
+    matrix.capture("short ID and steps", NAMES);
 }
 
 #[test]

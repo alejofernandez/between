@@ -460,7 +460,7 @@ fn rejects_unsafe_pack_entries_and_keeps_captured_pack_directory() {
     fs::remove_file(&path).unwrap();
     fs::rename(saved, &path).unwrap();
     let reader = repo.open().unwrap();
-    let directory = reader.objects.optional_pack_directory().unwrap().unwrap();
+    let directory = reader.objects.optional_directory("pack").unwrap().unwrap();
     let old = index.parent().unwrap();
     let moved = repo.git.join("moved");
     fs::rename(old, &moved).unwrap();
@@ -1048,7 +1048,7 @@ fn captured_files_allocate_only_their_size() {
     let reader = repo.open().unwrap();
     let bytes = ReadBudget::comparison()
         .read(
-            &reader.objects.optional_pack_directory().unwrap().unwrap(),
+            &reader.objects.optional_directory("pack").unwrap().unwrap(),
             Path::new(pack.file_name().unwrap()),
             size,
             &AtomicBool::new(false),

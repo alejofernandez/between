@@ -157,13 +157,9 @@ fn rejects_unsupported_revision_names_and_accepts_raw_ref_bytes() {
         b"refs/replace/x",
         b"refs/notes/x",
         b"main...HEAD",
-        b"HEAD^",
-        b"HEAD~1",
         b"main@{0}",
-        b"1234abcd",
         b"INDEX",
         b"WORK",
-        b"@",
         b"main ",
         &oversized,
         &deep,
@@ -934,3 +930,5 @@ fn bounded_walk_equals_the_complete_traversal() {
         );
     }
 }
+
+mod names;

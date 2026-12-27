@@ -181,13 +181,14 @@ impl AuthorizedDirectory {
         self.metadata_child(&[OsStr::new("objects")])
     }
 
-    pub(super) fn optional_pack_directory(&self) -> Result<Option<Self>, LayoutError> {
-        let Some(fd) = self.open_directories_optional(&[OsStr::new("pack")])? else {
+    /// Open a directory of this one, or return `None` if it does not exist.
+    pub(super) fn optional_directory(&self, name: &str) -> Result<Option<Self>, LayoutError> {
+        let Some(fd) = self.open_directories_optional(&[OsStr::new(name)])? else {
             return Ok(None);
         };
         Ok(Some(Self {
             fd,
-            display_path: self.display_path.join("pack"),
+            display_path: self.display_path.join(name),
             kind: DirectoryKind::Metadata,
         }))
     }
@@ -542,6 +543,15 @@ impl OpenedFile {
 /// Whether both were taken from the same file or directory, whatever its state.
 fn same_entry(a: &fs::Stat, b: &fs::Stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
+}
+
+/// `same_stamp` for an entry that may be absent.
+pub(super) fn same_entry_state(a: Option<&fs::Stat>, b: Option<&fs::Stat>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same_stamp(a, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// Compare identity and changes relevant to a captured file or directory, excluding access time.

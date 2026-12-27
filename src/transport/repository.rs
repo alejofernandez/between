@@ -1,8 +1,9 @@
 //! Open one repository and capture its comparison, before any session exists.
 use super::{Backend, Mode, RepositoryOptions, launch};
 use crate::repository::{
-    ComparisonMode, LayoutError, ReaderError, RepositoryGrants, RepositoryLayout, RepositoryReader,
-    SnapshotComparison, SnapshotEndpoint, SnapshotOwner,
+    CommittedEndpoint, ComparisonMode, LayoutError, ReaderError, RepositoryGrants,
+    RepositoryLayout, RepositoryReader, SnapshotComparison, SnapshotEndpoint, SnapshotOwner,
+    split_steps,
 };
 use crate::session::{RepositorySessionManager, Scope, TimeLimits};
 use std::ffi::OsString;
@@ -16,9 +17,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// Bytes of a folder or revision name in the description. With both names and
-/// the fixed text, a description stays within the 512 bytes the browser accepts.
-const NAME_LIMIT: usize = 160;
+/// Bytes of a folder or revision name in the description. Three of them, both
+/// short commit IDs and the fixed text stay within the 512 bytes that the
+/// browser accepts.
+const NAME_LIMIT: usize = 154;
 
 pub(super) struct Captured {
     owner: SnapshotOwner,
@@ -129,6 +131,20 @@ fn reader_message(error: &ReaderError) -> String {
         }
         ReaderError::Layout(error) => return layout_message(error),
         ReaderError::MissingRevision => "name another base: between BASE",
+        ReaderError::MissingCommitId => "check it, or name another one",
+        ReaderError::InvalidRevision => {
+            "use a branch, a tag, a commit ID or HEAD, and after it only steps such as ~1 or ^2; \
+             or use INDEX or WORK alone"
+        }
+        ReaderError::AmbiguousRevision => {
+            "use the full name, such as refs/heads/NAME, or all 40 digits of a commit ID"
+        }
+        ReaderError::AmbiguousCommitId => "use more digits",
+        ReaderError::MissingAncestor => "use a smaller number after ~ or ^",
+        ReaderError::NonCommitRevision => "name a commit, or a tag of one",
+        ReaderError::UnsupportedHistory => {
+            "use commit IDs without ~ or ^, and --mode direct between two commits"
+        }
         ReaderError::NestedRepository => {
             "to leave it out, ignore its folder, for example in .git/info/exclude"
         }
@@ -176,12 +192,13 @@ fn describe(folder: &Path, base: &[u8], target: &[u8], comparison: SnapshotCompa
     let endpoint = |name, endpoint| match endpoint {
         SnapshotEndpoint::Index => "staged changes".to_owned(),
         SnapshotEndpoint::Work => "working copy".to_owned(),
-        _ => shorten(name),
+        SnapshotEndpoint::Committed(endpoint) => describe_commit(name, endpoint),
     };
     let folder = folder.file_name().unwrap_or(folder.as_os_str());
-    let suffix = match comparison.mode {
-        ComparisonMode::MergeBase => " (since they diverged)",
-        ComparisonMode::Direct => "",
+    let suffix = if comparison.effective_base == comparison.requested_base {
+        ""
+    } else {
+        " (since they diverged)"
     };
     format!(
         "{}: {} → {}{suffix}",
@@ -189,6 +206,20 @@ fn describe(folder: &Path, base: &[u8], target: &[u8], comparison: SnapshotCompa
         endpoint(base, comparison.requested_base),
         endpoint(target, comparison.target)
     )
+}
+
+/// The name as it was given, except that a complete ID is cut. Steps are
+/// followed by the ID of the commit that they chose.
+fn describe_commit(revision: &[u8], endpoint: CommittedEndpoint) -> String {
+    let (mut name, steps) = split_steps(revision);
+    if name.len() == 40 && name.iter().all(u8::is_ascii_hexdigit) {
+        name = &name[..12];
+    }
+    let mut text = shorten(&[name, steps].concat());
+    if !steps.is_empty() {
+        let _ = write!(text, " ({:.7})", endpoint.commit.to_string());
+    }
+    text
 }
 
 /// Invalid UTF-8 becomes the replacement character, and a cut ends with `…`.
@@ -257,11 +288,7 @@ mod tests {
 
     #[test]
     fn descriptions_always_fit() {
-        let committed = captured().1.owner.current().comparison();
-        let diverged = SnapshotComparison {
-            mode: ComparisonMode::MergeBase,
-            ..committed
-        };
+        let diverged = diverged();
         let text = |folder: &[u8], base: &[u8], target: &[u8]| {
             describe(Path::new(OsStr::from_bytes(folder)), base, target, diverged)
         };
@@ -276,11 +303,90 @@ mod tests {
                 let long = text(name.as_bytes(), name.as_bytes(), name.as_bytes());
                 assert!(long.len() <= 512 && long.matches('…').count() == 3);
                 assert!(long.ends_with("… (since they diverged)"));
+                let steps = name + "~1";
+                let long = text(steps.as_bytes(), steps.as_bytes(), steps.as_bytes());
+                assert!(long.len() <= 512 && long.matches('…').count() == 3);
+                assert_eq!(long.matches("… (").count(), 2);
+                assert!(long.ends_with(") (since they diverged)"));
             }
         }
-        assert!(text(&[0xff; 1024], &[0xff; 1024], &[0xff; 1024]).len() <= 512);
+        // The longest parts together. Another byte in each name would not fit.
+        let steps = [&[b'x'; 1024][..], b"~1"].concat();
+        let longest = text(&steps, &steps, &steps).len();
+        assert!((510..=512).contains(&longest), "{longest}");
+        let invalid = [&[0xff; 1000][..], b"~1"].concat();
+        assert!(text(&invalid, &invalid, &invalid).len() <= 512);
         let exact = "x".repeat(NAME_LIMIT);
         assert_eq!(shorten(exact.as_bytes()), exact);
+    }
+
+    /// Two different commits with another merge base.
+    fn diverged() -> SnapshotComparison {
+        let repo = Repo::new();
+        let tree = repo.write_object(Kind::Tree, b"");
+        let root = commit(&repo, tree, &[], "root", 1);
+        let base = commit(&repo, tree, &[root], "base", 1).to_string();
+        let target = commit(&repo, tree, &[root], "target", 1).to_string();
+        let reader = repo.open().unwrap();
+        let (base, target) = (base.as_bytes(), target.as_bytes());
+        let owner = SnapshotOwner::new(reader, base, target, None, &AtomicBool::new(false));
+        owner.unwrap().current().comparison()
+    }
+
+    // US-046: the title tells which commit a name with steps chose.
+    #[test]
+    fn descriptions_show_the_chosen_commits() {
+        let diverged = diverged();
+        let id = |endpoint| match endpoint {
+            SnapshotEndpoint::Committed(endpoint) => endpoint.commit.to_string(),
+            _ => panic!("not a commit"),
+        };
+        let (base, target) = (id(diverged.requested_base), id(diverged.target));
+        let text = |base: &str, target: &str, comparison| {
+            describe(
+                Path::new("/f"),
+                base.as_bytes(),
+                target.as_bytes(),
+                comparison,
+            )
+        };
+        let (old, new) = (&base[..7], &target[..7]);
+        for (names, expected) in [
+            (("HEAD~1", "HEAD"), format!("HEAD~1 ({old}) → HEAD")),
+            (("a^2~3", "b^"), format!("a^2~3 ({old}) → b^ ({new})")),
+            (("@~0", "@"), format!("@~0 ({old}) → @")),
+            ((&base, "abcdef0"), format!("{} → abcdef0", &base[..12])),
+            (
+                (&format!("{base}~1"), &target.to_uppercase()),
+                format!(
+                    "{}~1 ({old}) → {}",
+                    &base[..12],
+                    &target.to_uppercase()[..12]
+                ),
+            ),
+            // Neither of these is a complete ID.
+            (
+                (&base[..39], &"g".repeat(40)),
+                format!("{} → {}", &base[..39], "g".repeat(40)),
+            ),
+        ] {
+            let text = text(names.0, names.1, diverged);
+            assert_eq!(text, format!("f: {expected} (since they diverged)"));
+        }
+        // Not when the base itself is the common ancestor.
+        let ahead = SnapshotComparison {
+            effective_base: diverged.requested_base,
+            ..diverged
+        };
+        assert_eq!(text("main", "HEAD", ahead), "f: main → HEAD");
+        let local = SnapshotComparison {
+            target: SnapshotEndpoint::Work,
+            ..ahead
+        };
+        assert_eq!(
+            text("HEAD~1", "WORK", local),
+            format!("f: HEAD~1 ({old}) → working copy")
+        );
     }
 
     // SR-02, SR-05: no ticket or listener exists while the capture runs.

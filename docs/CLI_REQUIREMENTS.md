@@ -56,6 +56,8 @@ Examples:
 ```sh
 between
 between main HEAD
+between HEAD~1
+between 1a2b3c4~1 1a2b3c4
 between v1.4.2 v1.4.3 --repo /path/to/repository
 between --repo /path/to/repository
 ```
@@ -110,9 +112,9 @@ Each displayed snapshot must provide consistent diff and context data. The Git s
 
 The internal staged index reader supports full SHA-1 index v2/v3 and direct comparisons with a committed revision. It reports unmerged entries and unsupported index features as errors until their handling is defined. See [ADR 0011](adr/0011-staged-index-capture.md). Internal working-copy capture and bounded manual recapture are also implemented. See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md). The CLI and viewer support `INDEX`, `WORK` and refresh.
 
-Implemented: a single positional argument replaces the base revision and retains `HEAD` as the target. An unavailable revision, including a missing `main` branch, produces an error before session creation. `--repo` must name the top folder of a worktree. Repository discovery from a subfolder, more revision syntax and handling multiple merge bases still need a decision.
+Implemented: a single positional argument replaces the base revision and retains `HEAD` as the target. An unavailable revision, including a missing `main` branch, produces an error before session creation. `--repo` must name the top folder of a worktree. Repository discovery from a subfolder and handling multiple merge bases still need a decision.
 
-The internal committed-revision resolver now supports `HEAD`, exact SHA-1 IDs and branch, tag or remote-tracking ref names. It returns explicit errors for ambiguous names, no merge base or multiple best merge bases. See [ADR 0009](adr/0009-committed-revision-resolution.md). The CLI uses it.
+The committed-revision resolver supports `HEAD` or `@`, SHA-1 IDs of 4 to 40 digits, and branch, tag or remote-tracking ref names. Steps can follow each of them: `~N` for the Nth first-parent ancestor and `^N` for the Nth parent, for example `HEAD^2~3`. Ranges such as `A..B`, `^{…}`, `@{…}`, `:path`, and steps after `INDEX` or `WORK` are refused. It returns explicit errors for ambiguous names and short IDs, a history that ends too early, no merge base or multiple best merge bases. See [ADR 0009](adr/0009-committed-revision-resolution.md). The CLI uses it.
 
 For linked worktrees, prefer explicit authorization before session creation. The CLI should resolve and show the required metadata locations. Implemented: explicit paths through `--allow-git-dir <path>` and `--allow-common-git-dir <path>`. A confirmation in interactive use remains a proposal. The Git spike must establish whether the adapter can safely discover and validate these paths before accessing their contents.
 

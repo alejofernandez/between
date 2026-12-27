@@ -16,7 +16,7 @@ fn help_describes_the_available_options() {
     assert!(help.contains("--help"));
     assert!(help.contains("--version"));
     assert!(help.contains("local Git repository"));
-    assert!(help.contains("open only repositories you\ntrust"));
+    assert!(help.contains("open only repositories you trust"));
     assert!(output.stderr.is_empty());
 }
 
@@ -64,6 +64,9 @@ fn help_describes_demo_and_lifecycle_options() {
         "WORK",
         "between HEAD WORK ",
         "between INDEX WORK ",
+        "between HEAD~1 ",
+        "between 1a2b3c4~1 1a2b3c4 ",
+        "'v1.2^'",
         "--repo PATH",
         "--mode MODE",
         "--allow-git-dir PATH",

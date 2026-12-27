@@ -1,7 +1,7 @@
 //! Byte-oriented Gitoxide integration. All filesystem access goes through the layout grant.
 use super::{
     AuthorizedDirectory, CapturedEntry, CapturedEntryKind, LayoutError, MAX_SIDE_FILES,
-    RepositoryLayout, unix::same_stamp,
+    RepositoryLayout, unix::same_entry_state,
 };
 use gix_hash::{Kind as HashKind, ObjectId};
 use gix_object::{Kind, ObjectRef};
@@ -38,6 +38,11 @@ pub enum ReaderError {
     InvalidRevision,
     MissingRevision,
     AmbiguousRevision,
+    /// No reference has this name, and no object ID starts with these digits.
+    MissingCommitId,
+    AmbiguousCommitId,
+    /// A parent step goes to a commit that does not exist.
+    MissingAncestor,
     NonCommitRevision,
     NoMergeBase,
     MultipleMergeBases,
@@ -82,6 +87,11 @@ impl std::fmt::Display for ReaderError {
             Self::InvalidRevision => f.write_str("invalid or unsupported revision"),
             Self::MissingRevision => f.write_str("revision missing or unborn"),
             Self::AmbiguousRevision => f.write_str("ambiguous short revision name"),
+            Self::MissingCommitId => f.write_str("no branch, tag or commit ID matches this name"),
+            Self::AmbiguousCommitId => f.write_str("several objects match this short commit ID"),
+            Self::MissingAncestor => {
+                f.write_str("the history ends before that commit, or a commit has no such parent")
+            }
             Self::NonCommitRevision => f.write_str("revision does not resolve to a commit"),
             Self::NoMergeBase => f.write_str("commits have no common ancestor"),
             Self::MultipleMergeBases => f.write_str("commits have multiple best common ancestors"),
@@ -208,11 +218,8 @@ impl RepositoryReader {
             let mut unchanged = true;
             for ((directory, name, _), stamp) in files.iter().zip(&known.stamps) {
                 budget.check(cancelled)?;
-                unchanged &= match (stamp, directory.entry_stamp(Path::new(name))?) {
-                    (Some(before), Some(now)) => same_stamp(before, &now),
-                    (None, None) => true,
-                    _ => false,
-                };
+                let now = directory.entry_stamp(Path::new(name))?;
+                unchanged &= same_entry_state(stamp.as_ref(), now.as_ref());
             }
             if unchanged {
                 return Ok(Rc::clone(&known.packed_refs));
@@ -683,11 +690,13 @@ impl ReadBudget {
 mod content;
 mod index;
 mod pack;
+mod prefix;
 mod revision;
 mod snapshot;
 mod tree;
 mod work;
 pub use index::{IndexComparisonEndpoint, IndexComparisonSnapshot};
+pub(crate) use revision::split_steps;
 pub use revision::{CommittedComparison, CommittedEndpoint, ComparisonMode};
 pub use snapshot::{
     ComparisonSnapshot, LoadError, SnapshotComparison, SnapshotEndpoint, SnapshotError,

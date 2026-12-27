@@ -129,6 +129,13 @@ struct Walk {
     candidates: BTreeSet<ObjectId>,
 }
 
+/// One step from a commit, as in `~3` or `^2`. Zero is the commit itself.
+#[derive(Clone, Copy)]
+enum Step {
+    Ancestor(u32),
+    Parent(u32),
+}
+
 struct Resolution<'a> {
     reader: &'a RepositoryReader,
     cancelled: &'a AtomicBool,
@@ -165,17 +172,7 @@ impl<'a> Resolution<'a> {
         mode: ComparisonMode,
     ) -> Result<CommittedComparison, ReaderError> {
         if mode == ComparisonMode::MergeBase {
-            for directory in [
-                self.reader.layout.common_dir(),
-                self.reader.layout.git_dir(),
-            ] {
-                for name in ["shallow", "info/grafts"] {
-                    self.budget.check(self.cancelled)?;
-                    if directory.entry_exists(Path::new(name))? {
-                        return Err(ReaderError::UnsupportedHistory);
-                    }
-                }
-            }
+            self.require_recorded_parents()?;
         }
         let requested_base = self.resolve(base)?;
         let target = self.resolve(target)?;
@@ -190,6 +187,22 @@ impl<'a> Resolution<'a> {
             target,
             effective_base,
         })
+    }
+
+    /// Shallow and grafted history give commits other parents than they record.
+    fn require_recorded_parents(&self) -> Result<(), ReaderError> {
+        for directory in [
+            self.reader.layout.common_dir(),
+            self.reader.layout.git_dir(),
+        ] {
+            for name in ["shallow", "info/grafts"] {
+                self.budget.check(self.cancelled)?;
+                if directory.entry_exists(Path::new(name))? {
+                    return Err(ReaderError::UnsupportedHistory);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn read_ref(&mut self, name: &[u8]) -> Result<Option<RefValue>, ReaderError> {
@@ -216,38 +229,86 @@ impl<'a> Resolution<'a> {
         Ok(value)
     }
 
-    fn revision_id(&mut self, revision: &[u8]) -> Result<ObjectId, ReaderError> {
+    fn resolve(&mut self, revision: &[u8]) -> Result<CommittedEndpoint, ReaderError> {
         validate_size(revision)?;
-        if revision.len() == 40 && revision.iter().all(u8::is_ascii_hexdigit) {
-            return ObjectId::from_hex(revision).map_err(|_| ReaderError::InvalidRevision);
+        let (name, steps) = split_steps(revision);
+        let steps = parse_steps(steps)?;
+        let mut endpoint = self.resolve_name(name)?;
+        if !steps
+            .iter()
+            .all(|step| matches!(step, Step::Ancestor(0) | Step::Parent(0)))
+        {
+            self.require_recorded_parents()?;
         }
-        if matches!(revision, b"INDEX" | b"WORK" | b"@") {
+        for step in steps {
+            let id = self.step(endpoint.commit, step)?;
+            endpoint = self.commit(id)?.endpoint;
+        }
+        Ok(endpoint)
+    }
+
+    /// Follow one step. Only the commits on the way are read.
+    fn step(&mut self, mut id: ObjectId, step: Step) -> Result<ObjectId, ReaderError> {
+        let (count, parent) = match step {
+            Step::Ancestor(count) => (count, 0),
+            Step::Parent(0) => return Ok(id),
+            Step::Parent(number) => (1, number as usize - 1),
+        };
+        for _ in 0..count {
+            self.budget.check(self.cancelled)?;
+            id = *self
+                .commit(id)?
+                .parents
+                .get(parent)
+                .ok_or(ReaderError::MissingAncestor)?;
+        }
+        Ok(id)
+    }
+
+    fn resolve_name(&mut self, name: &[u8]) -> Result<CommittedEndpoint, ReaderError> {
+        if matches!(name, b"INDEX" | b"WORK") {
             return Err(ReaderError::InvalidRevision);
         }
-        let mut name = if revision == b"HEAD" || revision.starts_with(b"refs/") {
-            revision.to_vec()
-        } else {
-            let mut found = None;
-            for prefix in NAMESPACES {
-                let full = [prefix, revision].concat();
-                validate_qualified(&full)?;
-                if self.read_ref(&full)?.is_some() {
-                    if found.is_some() {
-                        return Err(ReaderError::AmbiguousRevision);
-                    }
-                    found = Some(full);
+        let digits = std::str::from_utf8(name)
+            .ok()
+            .filter(|name| name.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        // As in Git, 40 digits are an ID even if a reference has that name, and
+        // any other reference is preferred over a short ID.
+        if let Some(digits) = digits.filter(|digits| digits.len() == 40) {
+            let id = ObjectId::from_hex(digits.as_bytes());
+            return self.peel(id.map_err(|_| ReaderError::InvalidRevision)?);
+        }
+        let name = if name == b"@" { b"HEAD" } else { name };
+        if let Some(reference) = self.find_ref(name)? {
+            let id = self.follow_ref(reference)?;
+            return self.peel(id);
+        }
+        match digits.filter(|digits| (4..40).contains(&digits.len())) {
+            Some(digits) => self.resolve_short_id(digits),
+            None => Err(ReaderError::MissingRevision),
+        }
+    }
+
+    /// The full name of the reference that a name stands for, if there is one.
+    fn find_ref(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, ReaderError> {
+        if name == b"HEAD" || name.starts_with(b"refs/") {
+            return Ok(Some(name.to_vec()));
+        }
+        let mut found = None;
+        for prefix in NAMESPACES {
+            let full = [prefix, name].concat();
+            validate_qualified(&full)?;
+            if self.read_ref(&full)?.is_some() {
+                if found.is_some() {
+                    return Err(ReaderError::AmbiguousRevision);
                 }
+                found = Some(full);
             }
-            // A hexadecimal short name may be an exact ref. Never search objects
-            // by prefix, and reject unmatched abbreviated hashes explicitly.
-            found.ok_or_else(|| {
-                if revision.len() >= 4 && revision.iter().all(u8::is_ascii_hexdigit) {
-                    ReaderError::InvalidRevision
-                } else {
-                    ReaderError::MissingRevision
-                }
-            })?
-        };
+        }
+        Ok(found)
+    }
+
+    fn follow_ref(&mut self, mut name: Vec<u8>) -> Result<ObjectId, ReaderError> {
         let mut visited = BTreeSet::new();
         for depth in 0..=CHAIN_LIMIT {
             self.budget.check(self.cancelled)?;
@@ -263,8 +324,50 @@ impl<'a> Resolution<'a> {
         unreachable!("bounded symbolic chain returns in the loop")
     }
 
-    fn resolve(&mut self, revision: &[u8]) -> Result<CommittedEndpoint, ReaderError> {
-        let mut id = self.revision_id(revision)?;
+    /// The only object that leads to a commit among those whose ID starts with
+    /// these digits. An object that cannot be read could be another one.
+    fn resolve_short_id(&mut self, digits: &str) -> Result<CommittedEndpoint, ReaderError> {
+        self.refuse_other_refs(digits)?;
+        let ids = self
+            .reader
+            .objects_with_prefix(digits, self.cancelled, &mut self.budget)?;
+        if ids.is_empty() {
+            return Err(ReaderError::MissingCommitId);
+        }
+        let mut found = None;
+        for id in ids {
+            match self.peel(id) {
+                Ok(_) if found.is_some() => return Err(ReaderError::AmbiguousCommitId),
+                Ok(endpoint) => found = Some(endpoint),
+                Err(ReaderError::NonCommitRevision) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        found.ok_or(ReaderError::NonCommitRevision)
+    }
+
+    /// Git also finds references in places that `find_ref` does not support. It
+    /// would then not search for an object.
+    fn refuse_other_refs(&self, name: &str) -> Result<(), ReaderError> {
+        let common = self.reader.layout.common_dir();
+        for (directory, path) in [
+            (self.reader.layout.git_dir(), name.to_owned()),
+            (common, name.to_owned()),
+            (common, format!("refs/{name}")),
+            (common, format!("refs/remotes/{name}/HEAD")),
+        ] {
+            self.budget.check(self.cancelled)?;
+            if self.packed.contains_key(path.as_bytes())
+                || directory.entry_exists(Path::new(&path))?
+            {
+                return Err(ReaderError::AmbiguousRevision);
+            }
+        }
+        Ok(())
+    }
+
+    /// The commit that an object is, or that it leads to as a tag.
+    fn peel(&mut self, mut id: ObjectId) -> Result<CommittedEndpoint, ReaderError> {
         let mut expected = None;
         let mut visited = BTreeSet::new();
         for depth in 0..=CHAIN_LIMIT {
@@ -278,14 +381,21 @@ impl<'a> Resolution<'a> {
                 }
                 return Ok(node.endpoint);
             }
-            let object = self
+            let located = self
                 .reader
-                .read_object_budgeted(id, self.cancelled, &mut self.budget)?;
-            if expected.is_some_and(|kind| kind != object.kind()) {
+                .locate(id, OBJECT_LIMIT, self.cancelled, &mut self.budget)?;
+            let kind = match &located {
+                Located::Object(object) => object.kind(),
+                Located::TooLarge { kind, .. } => *kind,
+            };
+            if expected.is_some_and(|expected| expected != kind) {
                 return Err(ReaderError::InvalidObject);
             }
-            match object.kind() {
-                Kind::Commit => return self.capture_commit(&object),
+            if matches!(kind, Kind::Blob | Kind::Tree) {
+                return Err(ReaderError::NonCommitRevision);
+            }
+            let object = located.into_object()?;
+            match kind {
                 Kind::Tag if depth < CHAIN_LIMIT => {
                     let tag = TagRef::from_bytes(object.data(), HashKind::Sha1)
                         .map_err(|_| ReaderError::InvalidObject)?;
@@ -293,7 +403,7 @@ impl<'a> Resolution<'a> {
                     expected = Some(tag.target_kind);
                 }
                 Kind::Tag => return Err(ReaderError::LimitExceeded),
-                _ => return Err(ReaderError::NonCommitRevision),
+                _ => return self.capture_commit(&object),
             }
         }
         unreachable!("bounded tag chain returns in the loop")
@@ -407,6 +517,43 @@ impl<'a> Resolution<'a> {
             _ => Err(ReaderError::MultipleMergeBases),
         }
     }
+}
+
+/// Split a revision into a name and its steps. No Git name contains `~` or `^`,
+/// so the first of them starts the steps.
+pub(crate) fn split_steps(revision: &[u8]) -> (&[u8], &[u8]) {
+    let start = revision
+        .iter()
+        .position(|byte| matches!(byte, b'~' | b'^'))
+        .unwrap_or(revision.len());
+    revision.split_at(start)
+}
+
+fn parse_steps(mut text: &[u8]) -> Result<Vec<Step>, ReaderError> {
+    let mut steps = Vec::new();
+    while let Some((&kind, rest)) = text.split_first() {
+        let end = rest
+            .iter()
+            .position(|byte| !byte.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let (digits, rest) = rest.split_at(end);
+        // No history is longer than the largest number. Leading zeros are
+        // allowed, as in Git.
+        let mut number = u32::from(digits.is_empty());
+        for digit in digits {
+            number = number
+                .checked_mul(10)
+                .and_then(|number| number.checked_add(u32::from(digit - b'0')))
+                .ok_or(ReaderError::MissingAncestor)?;
+        }
+        steps.push(match kind {
+            b'~' => Step::Ancestor(number),
+            b'^' => Step::Parent(number),
+            _ => return Err(ReaderError::InvalidRevision),
+        });
+        text = rest;
+    }
+    Ok(steps)
 }
 
 pub(super) fn validate_size(name: &[u8]) -> Result<(), ReaderError> {
