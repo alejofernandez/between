@@ -24,6 +24,8 @@ One check shows unchanged lines in both views: every button, the first and the l
 
 Two checks show names from many scripts and names with hidden characters. Their names are put into the index by their bytes, so that the filesystem and Git do not compose them. They measure where each part of a path is drawn, and how wide repeated spaces are. A copy is checked without the clipboard of the computer: a `copy` event with its own receiver, or else the selected text.
 
+The application suite runs one engine after another. `npm --prefix tests/browser test -- --engine=firefox` runs only one, so three terminals can run the three engines at the same time.
+
 Use `npm --prefix tests/browser test -- --visual` to capture synthetic application states in fixed-size Chromium and compare immediate repeat captures. These ignored local images are review evidence. A stable versioned baseline harness remains future work. See the [frontend guide](../../frontend/README.md).
 
 ## Isolation suite

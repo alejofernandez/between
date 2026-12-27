@@ -10,6 +10,7 @@ import { createRepository, hostile } from "./repository.mjs";
 
 const executable = fileURLToPath(new URL("../../target/debug/between", import.meta.url));
 const visual = process.argv.includes("--visual");
+const only = process.argv.find(value => value.startsWith("--engine="))?.slice("--engine=".length);
 const visualDirectory = new URL("../../test-results/us-017/", import.meta.url);
 const listDirectory = new URL("../../test-results/us-022/", import.meta.url);
 const closedDirectory = new URL("../../test-results/us-024/", import.meta.url);
@@ -1903,7 +1904,11 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
     }, above);
     const hiddenBefore = await target.evaluate(node => node.getBoundingClientRect().top) < await barBottom(frame);
     await target.evaluate(node => node.focus());
-    const clear = await target.evaluate(node => document.activeElement === node && node.getBoundingClientRect().top >= node.closest(".file-detail").querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom - 1.5);
+    // Firefox does not scroll to what is focused while about two thirds of it can be seen.
+    const clear = await target.evaluate((node, part) => {
+      const { top, height } = node.getBoundingClientRect();
+      return document.activeElement === node && top >= node.closest(".file-detail").querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom - Math.max(1.5, height * part);
+    }, engine === "firefox" ? 0.36 : 0);
     check(!hiddenBefore || clear, `focus behind the bar: ${selector}, ${above}`);
     check(hiddenBefore, `it was behind the bar before: ${selector}, ${above}`);
   };
@@ -3780,6 +3785,7 @@ function prepareCard({ git, write, remove, blob, stage }) {
 }
 
 async function cardComparison({ page, frame, engine }) {
+  const { idle } = await panelTools(page);
   const capturing = visual && engine === "chromium";
   const shot = async name => {
     if (!capturing) return;
@@ -3897,11 +3903,15 @@ async function cardComparison({ page, frame, engine }) {
     check(Math.abs(offset - before.offset) <= 2, `${name} keeps the line: ${JSON.stringify([before, offset])}`);
   }
 
-  // The same when the first visible line is a row of hidden lines.
+  // The same when the first visible line is a row of hidden lines. A file that loads
+  // above it can move it by less than a pixel, so that the line before it can be seen.
   await alone();
   await surround();
+  const toGap = () => card.locator(".gap-row").nth(3).evaluate(node => { const panel = node.closest(".file-detail"); panel.scrollTop += node.getBoundingClientRect().top - panel.getBoundingClientRect().top - 44; });
+  await toGap();
+  await idle();
   const gapTop = () => card.locator(".gap-row").nth(3).evaluate(node => Math.round(node.getBoundingClientRect().top - node.closest(".file-detail").getBoundingClientRect().top - 44));
-  await card.locator(".gap-row").nth(3).evaluate(node => { const panel = node.closest(".file-detail"); panel.scrollTop += node.getBoundingClientRect().top - panel.getBoundingClientRect().top - 44; });
+  await toGap();
   for (const name of ["Unified", "Side by side"]) {
     const before = await gapTop();
     await button(name).evaluate(node => node.click());
@@ -4936,7 +4946,9 @@ panelCaptures.panel = true;
 
 async function main() {
   let failed = false;
-  for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {
+  const engines = Object.entries({ chromium, firefox, webkit }).filter(([name]) => only === undefined || name === only);
+  if (engines.length === 0) throw new Error("--engine must be chromium, firefox or webkit");
+  for (const [name, engine] of engines) {
     let browser;
     let demo;
     let stage = "browser launch";
