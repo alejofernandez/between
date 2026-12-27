@@ -120,6 +120,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-052](stories/US-052.md) | Show all files in one panel | US-050, US-051 | `landed` | Claude Opus sub-agent, Lead review |
 | [US-053](stories/US-053.md) | Make the rows of hidden lines small, without labels | US-048, US-052 | `assigned` | Claude Opus sub-agent, Lead review |
 | [US-054](stories/US-054.md) | Match a line with the lines it was split into | US-037, US-047 | `assigned` | Claude Opus sub-agent, Lead review |
+| [US-055](stories/US-055.md) | Name the inner function that changed | US-053, US-054 | `planned` | None |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
