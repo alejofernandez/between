@@ -43,3 +43,7 @@ Backend times are the Implementer's, for one page in a release build. Browser ti
 - Above 2,000 changed lines, the diff is complete and correct, but not always the shortest.
 - On a heavily loaded machine, the largest inputs took up to 4.5 seconds, which is the limit for one page. The file is then reported as unavailable.
 - Every loaded row stays in the page, so each click takes longer in a very long diff.
+
+## Change of the host's position (US-051, 2026-12-27)
+
+The host kept the position of one detail, the last one read. It now keeps one for each file that was read, with the same rules for the next page, so that the viewer can keep several files open. [US-051](../stories/US-051.md) has the decision. A position still holds no rows. The backend still keeps nothing between pages.

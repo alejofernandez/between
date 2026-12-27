@@ -84,6 +84,8 @@ Returning a launch URL intentionally exposes its ticket to the invoking caller. 
 
 Since [US-041](stories/US-041.md), a compromised viewer can also request the unchanged lines of changed text files in the comparison. It cannot name other files. The [rate limit](adr/0036-context-read.md) slows reading in bulk: 2,000 lines at once and 5 more each second, longer waits after repeated refusals, and the end of the session after five requests during a wait. It is no protection against a leak through the browser, and a script that stays below the limit is not noticed.
 
+Since [US-051](stories/US-051.md), the host keeps the position in the diff of each file that was read, instead of only the last one. A compromised viewer can therefore continue several files in turn. It could already read each file of the list one after the other, so this gives it no other content. The backend still authorizes each request, and the rate limit holds for the whole session. The host keeps at most one position for each of up to 2,000 files. A compromised viewer can make it keep more memory in the browser tab by reading many long diffs.
+
 ## Threats and expected controls
 
 | ID | Threat | Expected control |

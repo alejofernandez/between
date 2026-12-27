@@ -32,6 +32,10 @@ The rate limit and the longer waits bound work, the speed of reading in bulk, an
 
 `open` is chosen by the viewer, so it guards against accidental cost and not against a compromised viewer.
 
+## Change of the host's position (US-051, 2026-12-27)
+
+The host accepted a request only for the detail read last. It now accepts one for any file with checked pages since the last list, inside one gap of those pages and with the same `open`. The scope, the check in the backend and the rate limit for the whole session are unchanged. See [US-051](../stories/US-051.md).
+
 ## Alternatives
 
 - **An option of `diff:detail`.** Less code, but `diff:read` would then silently mean more, and a session could not have one without the other.

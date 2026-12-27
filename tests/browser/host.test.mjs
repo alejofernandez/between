@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { setFlagsFromString } from "node:v8";
 import vm from "node:vm";
 
 const source = await readFile(new URL("../../src/web/host.js", import.meta.url), "utf8");
@@ -435,7 +436,6 @@ test("host allows only the first or the exact next page of the same detail", asy
     ["another open value", [["f3", true, 0]], ["f3", false, 2]],
     ["after the last page", [["f1", false, 0], ["f1", false, 2]], ["f1", false, 4]],
     ["repeated last page", [["f1", false, 0], ["f1", false, 2]], ["f1", false, 2]],
-    ["after another detail", [["f1", false, 0], ["f2", false, 0]], ["f1", false, 2]],
   ]) {
     const run = await detailed();
     for (const call of before) await run.detail(...call);
@@ -685,13 +685,10 @@ test("host denies every request for lines that the detail does not hide", async 
   assert.equal(opened.channel.closed, false);
 });
 
-test("host denies unchanged lines without a detail that was read just before", async () => {
+test("host denies unchanged lines after a session read or a refresh", async () => {
   const reread = await withContext();
   await reread.session(); await reread.context(1, 2);
   denied(reread, 6);
-  const other = await withContext();
-  await other.detail("f2", true); await other.context(1, 2);
-  denied(other, 6);
   const changed = await withContext({ refreshes: [refreshed("refreshed", 2)], scopes: [...both, "context:read", "diff:refresh"] });
   await changed.refresh(); await changed.context(1, 2, { generation: 2 });
   denied(changed, 6);
@@ -727,4 +724,268 @@ test("host refuses lines that are not exactly those of the request", async () =>
     await run.context(2, 3, { edge }); await run.context(2, 3, { edge });
     assert.equal(run.channel.closed, false);
   }
+});
+
+// US-051, SR-14, SR-17: a position for each file. Every hunk edits one line, so
+// it has 2 rows. `per` is the number of hunks on a page, and `end` the last line.
+// f3 and f5 are closed, f4 is never text, and the later pages of f5 are unavailable.
+const texts = {
+  f1: { lines: [11, 31, 51], per: 1, end: 60 },
+  f2: { lines: [21, 41], per: 1, end: 70 },
+  f3: { lines: [6, 26, 36, 56], per: 2, end: 56 },
+  f5: { lines: [16, 46], per: 1, end: 50 },
+};
+const isClosed = fileId => fileId === "f3" || fileId === "f5";
+const severalFiles = () => [1, 2, 3, 4, 5].map(number => ({ ...modified(number), closed: isClosed(`f${number}`) ? "large" : null }));
+function severalDetail({ fileId, open, after }) {
+  if (fileId === "f4") return { kind: "metadata" };
+  if (isClosed(fileId) && !open) {
+    const content = { size: 600000, oid: "ab".repeat(20) };
+    return { kind: "closed", reason: "large", old: content, new: content, openable: true };
+  }
+  if (fileId === "f5" && after > 0) return { kind: "unavailable", reason: "changed" };
+  const { lines, per, end } = texts[fileId];
+  return { kind: "text", total: 2 * lines.length, after, outline: null, rest: end - lines.at(-1),
+    hunks: lines.slice(after / 2, after / 2 + per).map(line => ({ oldStart: line, oldCount: 1, newStart: line, newCount: 1, continues: false, rows: edited(line) })) };
+}
+async function several(refreshes = [], detail = severalDetail) {
+  const list = generation => page(0, 5, 5, { files: severalFiles(), generation });
+  const run = await connected({ detail, pages: [list(1), list(refreshes.at(-1)?.generation ?? 1)], scopes: [...both, "context:read", "diff:refresh"], refreshes, context: linesOf });
+  await run.manifest(0);
+  run.lines = (fileId, start, count, open = false, generation = 1) => run.send("context:read", { fileId, open, start, count, edge: "start", generation });
+  return run;
+}
+
+test("host relays the pages and unchanged lines of several files in turn", async () => {
+  const run = await several();
+  await run.detail("f1"); await run.detail("f2"); await run.detail("f3", true);
+  await run.detail("f1", false, 2); await run.detail("f3", true, 4); await run.detail("f2", false, 2); await run.detail("f1", false, 4);
+  await run.lines("f1", 1, 10); await run.lines("f2", 42, 29); await run.lines("f3", 37, 19, true); await run.lines("f1", 52, 9);
+  assert.equal(run.channel.closed, false);
+  assert.deepEqual(run.channel.messages.slice(3, 10).map(({ result }) => [result.fileId, result.detail.after]),
+    [["f1", 0], ["f2", 0], ["f3", 0], ["f1", 2], ["f3", 4], ["f2", 2], ["f1", 4]]);
+  assert.deepEqual(run.channel.messages.slice(10).map(({ result }) => [result.fileId, result.context.rows.length]),
+    [["f1", 10], ["f2", 29], ["f3", 19], ["f1", 9]]);
+});
+
+test("a detail of another kind keeps the positions of the other files", async () => {
+  for (const [name, calls] of [
+    ["metadata", [["f4"]]],
+    ["closed", [["f3"]]],
+    ["an unavailable later page", [["f5", true], ["f5", true, 2]]],
+  ]) {
+    const run = await several();
+    await run.detail("f1"); await run.detail("f2");
+    for (const call of calls) await run.detail(...call);
+    await run.lines("f1", 1, 10); await run.detail("f1", false, 2); await run.lines("f2", 1, 20); await run.detail("f2", false, 2);
+    assert.equal(run.channel.closed, false, name);
+  }
+});
+
+test("host denies what does not follow from the replies for the same file", async () => {
+  for (const [name, before, last] of [
+    ["the next page of another file", [["f1"], ["f1", false, 2], ["f2"]], run => run.detail("f2", false, 4)],
+    ["the next page of the file read last", [["f1"], ["f2"], ["f2", false, 2], ["f3", true]], run => run.detail("f1", false, 4)],
+    ["a repeated page", [["f1"], ["f1", false, 2], ["f2"]], run => run.detail("f1", false, 2)],
+    ["a page after the last one", [["f2"], ["f2", false, 2], ["f1"]], run => run.detail("f2", false, 4)],
+    ["a page with another open value", [["f3", true], ["f1"]], run => run.detail("f3", false, 4)],
+    ["a page of a file that was not read", [["f1"]], run => run.detail("f2", false, 2)],
+    ["the old page after a new first page", [["f1"], ["f1", false, 2], ["f2"], ["f1"]], run => run.detail("f1", false, 4)],
+    ["the old page after a new first page that is closed", [["f3", true], ["f1"], ["f3"]], run => run.detail("f3", true, 4)],
+    ["a page after an unavailable one", [["f5", true], ["f1"], ["f5", true, 2]], run => run.detail("f5", true, 2)],
+    ["lines that only another file hides", [["f1"], ["f2"]], run => run.lines("f1", 1, 20)],
+    ["lines that only the file read last hides", [["f2"], ["f1"], ["f1", false, 2]], run => run.lines("f2", 22, 2)],
+    ["lines of a file that was not read", [["f1"]], run => run.lines("f2", 1, 2)],
+    ["lines with another open value", [["f3", true], ["f1"]], run => run.lines("f3", 1, 2)],
+    ["lines of a later page after a new first page", [["f1"], ["f1", false, 2], ["f2"], ["f1"]], run => run.lines("f1", 12, 2)],
+    ["lines after a new first page that is closed", [["f3", true], ["f1"], ["f3"]], run => run.lines("f3", 1, 2, true)],
+    ["lines after an unavailable page", [["f5", true], ["f1"], ["f5", true, 2]], run => run.lines("f5", 1, 2, true)],
+  ]) {
+    const run = await several();
+    for (const call of before) await run.detail(...call);
+    assert.equal(run.channel.closed, false, name);
+    await last(run);
+    denied(run, 3 + before.length, name);
+    assert.match(run.host.status.textContent, /Viewer request denied/, name);
+  }
+});
+
+test("a session read, a new list and a successful refresh remove every position", async () => {
+  for (const [name, generation, reset] of [
+    ["session read", 1, run => run.session()],
+    ["session read and list", 1, async run => { await run.session(); await run.manifest(0); }],
+    ["new list", 1, run => run.manifest(0)],
+    ["refresh", 2, run => run.refresh()],
+    ["refresh and list", 2, async run => { await run.refresh(); await run.send("diff:manifest", { after: 0, generation: 2 }); }],
+  ]) {
+    for (const fileId of ["f1", "f2", "f3"]) {
+      const open = fileId === "f3";
+      for (const last of [
+        run => run.detail(fileId, open, open ? 4 : 2, generation),
+        run => run.lines(fileId, 1, 2, open, generation),
+      ]) {
+        const run = await several([refreshed("refreshed", 2)].slice(0, generation - 1));
+        await run.detail("f1"); await run.detail("f2"); await run.detail("f3", true);
+        await reset(run);
+        assert.equal(run.channel.closed, false, `${name} ${fileId}`);
+        const calls = run.host.calls.length;
+        await last(run);
+        denied(run, calls, `${name} ${fileId}`);
+        assert.match(run.host.status.textContent, /Viewer request denied/, name);
+      }
+    }
+  }
+});
+
+test("a failed refresh keeps the position of every file", async () => {
+  const run = await several([refreshed("changed", 1)]);
+  await run.detail("f1"); await run.detail("f2"); await run.detail("f3", true);
+  await run.refresh();
+  await run.lines("f1", 1, 10); await run.detail("f1", false, 2);
+  await run.lines("f3", 7, 19, true); await run.detail("f3", true, 4);
+  await run.lines("f2", 1, 20); await run.detail("f2", false, 2);
+  assert.equal(run.channel.closed, false);
+});
+
+test("host rejects a page from the backend that fits only another file", async () => {
+  const run = await several([], call => severalDetail(call.fileId === "f2" && call.after > 0 ? { ...call, fileId: "f1" } : call));
+  await run.detail("f1"); await run.detail("f2"); await run.detail("f2", false, 2);
+  denied(run, 6);
+  assert.match(run.host.status.textContent, /Invalid backend response/);
+});
+
+// The expected answer comes from this model alone. It knows, for each file, the
+// `open` value and the number of rows received since its last first page.
+function createModel() {
+  let listed = 0;
+  let generation = 1;
+  let read = {};
+  // The lines before, between and after the received hunks.
+  const hidden = fileId => {
+    const { lines, end } = texts[fileId];
+    const known = lines.slice(0, read[fileId].rows / 2);
+    const gaps = known.map((line, index) => [index === 0 ? 1 : known[index - 1] + 1, line - 1]);
+    return known.length === lines.length && end > lines.at(-1) ? [...gaps, [lines.at(-1) + 1, end]] : gaps;
+  };
+  const next = fileId => read[fileId] && read[fileId].rows < 2 * texts[fileId].lines.length ? read[fileId].rows : undefined;
+  return {
+    hidden, next, files: () => Object.keys(read),
+    generation: () => generation, listed: () => listed,
+    permits(request) {
+      const { op, fileId, open, after, start, count } = request;
+      if (op === "session:read") return true;
+      if (request.generation !== generation) return false;
+      if (op === "diff:refresh") return true;
+      if (op === "diff:manifest") return after === 0 || (after === listed && listed < 5);
+      if (op === "context:read") return read[fileId]?.open === open && hidden(fileId).some(([first, last]) => first <= start && start + count - 1 <= last);
+      if (listed < 5 || (open && !isClosed(fileId))) return false;
+      return after === 0 || (read[fileId]?.open === open && next(fileId) === after);
+    },
+    replied({ op, fileId, open, after }, result) {
+      if (op === "session:read") { listed = 0; read = {}; }
+      if (op === "diff:manifest") { listed = after + result.files.length; read = {}; }
+      if (op === "diff:refresh" && result.outcome === "refreshed") { generation++; listed = 0; read = {}; }
+      if (op === "diff:detail") {
+        delete read[fileId];
+        if (result.detail.kind === "text") read[fileId] = { open, rows: after + 2 * result.detail.hunks.length };
+      }
+    },
+  };
+}
+
+test("generated requests for several files are permitted exactly as in a simple model", async t => {
+  let seed = 51;
+  const random = below => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed / 2 ** 32 * below);
+  };
+  const pick = values => values[random(values.length)];
+  const counts = {};
+  for (let sequence = 0; sequence < 3000; sequence++) {
+    const model = createModel();
+    let result;
+    const host = await setup({ rpc: options => {
+      const call = JSON.parse(options.body);
+      const base = { id: "demo-a", generation: call.generation };
+      result = call.op === "session:read" ? { comparison: "demo-a", generation: model.generation(), scopes: [...both, "context:read", "diff:refresh"] } :
+        call.op === "diff:manifest" ? page(call.after, 0, 5, { files: severalFiles().slice(call.after, call.after + 3), generation: call.generation }) :
+        call.op === "diff:refresh" ? pick([refreshed("refreshed", call.generation + 1), refreshed("changed", call.generation)]) :
+        call.op === "context:read" ? { ...base, fileId: call.fileId, start: call.start, context: linesOf(call) } :
+        { ...base, fileId: call.fileId, detail: severalDetail(call) };
+      return jsonResponse({ v: 9, id: call.id, result });
+    } });
+    const channel = connect(host);
+    // Mostly requests that could follow, from the position of any file.
+    const choose = () => {
+      const choice = random(100);
+      if (choice < 2) return { op: "session:read" };
+      if (model.listed() < 5 ? choice < 95 : choice < 4) return { op: "diff:manifest", after: random(20) ? model.listed() % 5 : random(5) };
+      if (choice < 8) return { op: "diff:refresh" };
+      const fileId = pick(["f1", "f2", "f3", "f4", "f5"]);
+      const other = pick([fileId, fileId, fileId, fileId, ...model.files()]);
+      const open = isClosed(fileId) ? random(12) > 0 : random(60) === 0;
+      if (choice < 60 || !model.files().includes(other)) return { op: "diff:detail", fileId, open, after: random(3) ? model.next(other) ?? 0 : random(20) ? 0 : 2 * random(5) };
+      const [first, last] = pick(model.hidden(other));
+      const start = first + random(last - first + 1);
+      return { op: "context:read", fileId, open, start, count: 1 + random(last - start + 1) + (random(20) ? 0 : 1), edge: "start" };
+    };
+    const history = [];
+    for (let id = 1; id <= 60 && !channel.closed; id++) {
+      const chosen = id === 1 ? { op: "session:read" } : choose();
+      const request = { v: 9, id, resource: chosen.op === "session:read" ? null : "demo-a",
+        ...(chosen.op === "session:read" ? {} : { generation: model.generation() > 1 && random(200) === 0 ? model.generation() - 1 : model.generation() }), ...chosen };
+      history.push(request);
+      const permitted = model.permits(request);
+      const calls = host.calls.length;
+      await channel.request(request);
+      const trace = () => `sequence ${sequence}: ${JSON.stringify(history)}`;
+      if (host.calls.length !== calls + (permitted ? 1 : 0) || channel.closed === permitted) assert.fail(`expected ${permitted ? "permitted" : "denied"}, ${trace()}`);
+      if (permitted) model.replied(request, result);
+      const kind = `${request.op}${request.op === "diff:detail" && request.after > 0 ? " later" : ""}`;
+      (counts[kind] ??= { permitted: 0, denied: 0 })[permitted ? "permitted" : "denied"]++;
+    }
+  }
+  t.diagnostic(JSON.stringify(counts));
+  for (const kind of ["diff:detail later", "context:read"]) {
+    assert.ok(counts[kind].permitted > 1000 && counts[kind].denied > 300, `${kind} ${JSON.stringify(counts[kind])}`);
+  }
+});
+
+// SR-31: 2,000 files, each with 200 changed functions and 201 gaps on two pages.
+test("the positions of 2,000 files use a bounded amount of memory, until the session ends", async t => {
+  setFlagsFromString("--expose-gc");
+  const collect = vm.runInNewContext("gc");
+  const used = () => { collect(); return process.memoryUsage().heapUsed / 1024 / 1024; };
+  const files = Array.from({ length: 2000 }, (_, index) => modified(index + 1));
+  const line = index => 10 * index + 5;
+  const detail = ({ fileId, after }) => ({ kind: "text", total: 400, after, rest: 10,
+    outline: after > 0 ? null : { other: { deletions: 0, additions: 0 }, functions: Array.from({ length: 200 }, (_, index) => {
+      const span = { start: line(index) - 2, end: line(index) + 2 };
+      return { change: "changed", name: `function_${index}_of_${fileId}`, container: "", old: span, new: span, deletions: 1, additions: 1 };
+    }) },
+    hunks: Array.from({ length: 100 }, (_, index) => {
+      const at = line(after / 2 + index);
+      return { oldStart: at, oldCount: 1, newStart: at, newCount: 1, continues: false, rows: edited(at) };
+    }) });
+  const run = await connected({ detail, pages: [0, 1000].map(after => page(after, 0, 2000, { files: files.slice(after, after + 1000) })),
+    scopes: [...both, "context:read"], context: linesOf });
+  await run.manifest(0); await run.manifest(1000);
+  // Only what the host keeps is measured.
+  const forget = () => { run.channel.messages.length = 0; run.host.calls.length = 0; };
+  forget();
+  const before = used();
+  for (const { id } of files) {
+    await run.detail(id); await run.detail(id, false, 200);
+    forget();
+  }
+  assert.equal(run.channel.closed, false);
+  const kept = used() - before;
+  for (const fileId of ["f1", "f1000", "f2000"]) await run.send("context:read", { fileId, open: false, start: 1996, count: 10, edge: "start" });
+  assert.equal(run.channel.closed, false);
+  forget();
+  run.host.unload();
+  const left = used() - before;
+  t.diagnostic(`kept ${kept.toFixed(1)} MiB, ${left.toFixed(1)} MiB after the end`);
+  assert.ok(kept < 200, `${kept} MiB`);
+  assert.ok(left < 5, `${left} MiB after the end of the session`);
 });

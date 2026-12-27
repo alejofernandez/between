@@ -876,12 +876,13 @@ In addition to checking each message, both sides check the sequence:
 
 - pages must follow each other, with the same `total`, `text` and `generation`, and without repeated paths;
 - a detail can be requested only when the list is complete, and only for a listed file;
-- a later page of a detail can be requested only for the file and the `open` value of the previous request, and only at the exact next position. Every other request discards the position;
+- the host keeps a position for each file: the `open` value and the pages received since its last first page. A first page starts a new position for its file. A later page can be requested only with the same `open` value, and only at the exact next position of that file. Positions of other files stay. The viewer still keeps only the position of the selected file;
+- a reply of any kind other than `text` removes the position of its file. `session:read`, a `diff:manifest` request and a successful refresh remove all positions;
 - the pages of a detail must follow each other, with the same `total`. Line numbers must continue, `continues` must be correct, nothing can follow a line without a line ending on the same side, and every complete hunk must have a change;
 - the functions of a detail must be in the order of its rows, and no two on one side can overlap. The changed rows received so far must fit the counts of each function and of `other`, and equal them when the detail is complete;
 - a `closed` reply must match the reason in the list;
-- unchanged lines need their scope, and can be requested only for the file and the `open` value of the detail read last, and only for a complete range inside one gap of the pages received so far. The lines after the last hunk need the last page. The reply must have exactly the requested lines with the right numbers on both sides, or fewer from the `edge`. The position in the detail stays. During a wait, the viewer sends no such request;
-- a refresh needs its scope and the current generation. Only a `refreshed` reply with exactly the next generation replaces it, and discards the list and the detail. After any other outcome, the generation must be the same, and the list and the detail stay as they were.
+- unchanged lines need their scope, and can be requested only for a file with a position, with the same `open` value, and only for a complete range inside one gap of the pages received so far for that file. The lines after the last hunk need the last page. The reply must have exactly the requested lines with the right numbers on both sides, or fewer from the `edge`. The position stays. During a wait, the viewer sends no such request;
+- a refresh needs its scope and the current generation. Only a `refreshed` reply with exactly the next generation replaces it, and discards the list and all positions. After any other outcome, the generation must be the same, and the list and all positions stay as they were.
 
 ## Changing the API
 

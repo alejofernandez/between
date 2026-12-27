@@ -17,8 +17,9 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
   let pending;
   let session;
   let list;
-  // The file, open value and position of the diff that is being read.
-  let detail;
+  // The open value and the pages of each diff that was read, by its file ID.
+  // Only files of the complete list are added.
+  const positions = new Map();
 
   function credential(value) {
     return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
@@ -36,7 +37,7 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
     token = undefined;
     session = undefined;
     list = undefined;
-    detail = undefined;
+    positions.clear();
     iframe?.remove();
     iframe = undefined;
     status.textContent = message;
@@ -100,15 +101,15 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       if (result.outcome !== "refreshed") return true;
       session = { ...session, generation: result.generation };
       list = undefined;
-      detail = undefined;
+      positions.clear();
       return true;
     }
-    // Unchanged lines keep the position in the detail.
-    if (request.op === "context:read") return true;
     if (request.op === "diff:manifest") return list.add(result);
-    if (request.op === "diff:detail" && result.detail.kind === "text") return detail.pages.add(result.detail);
-    // No other kind has a next page.
-    detail = undefined;
+    // A session read has no position, and unchanged lines keep it.
+    if (request.op !== "diff:detail") return true;
+    if (result.detail.kind === "text") return positions.get(request.fileId).pages.add(result.detail);
+    // No other kind has a next page or hidden lines.
+    positions.delete(request.fileId);
     return true;
   }
 
@@ -140,23 +141,19 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
     }
-    // A later page must be the exact next one of the detail read just before.
-    // Every other request discards that detail, but a refresh only when it
-    // succeeds, and unchanged lines never do. They must all be in one gap of it.
+    // Each file has its own position. A later page must be the exact next one of
+    // its file, and unchanged lines must all be in one gap of it. A session read
+    // or a list request discards all positions, and a refresh when it succeeds.
     const { op, fileId, open, after } = request;
-    const gap = op === "context:read" && detail?.fileId === fileId && detail.open === open ? detail.pages.gap(request.start, request.count) : undefined;
-    if (op === "context:read" && !gap) {
+    const kept = positions.get(fileId);
+    const pages = kept && kept.open === open ? kept.pages : undefined;
+    const gap = op === "context:read" ? pages?.gap(request.start, request.count) : undefined;
+    if ((op === "context:read" && !gap) || (op === "diff:detail" && after !== 0 && pages?.next() !== after)) {
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
     }
-    if (op === "session:read" || op === "diff:manifest") detail = undefined;
-    else if (op === "diff:detail") {
-      if (after === 0) detail = { fileId, open, pages: createDetailAssembly() };
-      else if (detail?.fileId !== fileId || detail.open !== open || detail.pages.next() !== after) {
-        revoke("Viewer request denied. Start a new Between invocation.");
-        return;
-      }
-    }
+    if (op === "session:read" || op === "diff:manifest") positions.clear();
+    else if (op === "diff:detail" && after === 0) positions.set(fileId, { open, pages: createDetailAssembly() });
     try {
       const reply = await post("/api/rpc", request, token, request.op === "diff:refresh" ? refreshTimeoutMs : timeoutMs);
       if (state !== "connected" || port !== channel) return;
