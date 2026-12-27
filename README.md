@@ -2,7 +2,7 @@
 
 Between is a local, security-first tool for understanding code changes. The first product is a standalone CLI that provides a single-use URL to a browser-based diff viewer. The longer-term goal is to expose the same authorized capabilities to other interfaces, including headless tools and MCP Apps.
 
-The initial Rust CLI, local session transport, and synthetic browser viewer are available, with MIT license metadata. The security properties in these documents are requirements and proposals, with verification evidence recorded as implementation progresses.
+The initial Rust CLI, local session transport, and synthetic browser viewer are available. The security properties in these documents are requirements and proposals, with verification evidence recorded as implementation progresses.
 
 ## Quick start
 
@@ -101,3 +101,7 @@ The initial release will:
 - avoid network access other than its local loopback connection.
 
 It will not initially provide remote access, an MCP App, repository mutation, AI-generated analysis, or an OS-level sandbox.
+
+## License
+
+[MIT](LICENSE)
