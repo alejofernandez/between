@@ -117,7 +117,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-049](stories/US-049.md) | Name short and rewritten functions | US-047, US-048 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-050](stories/US-050.md) | Show a file as one card | US-048, US-049 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-051](stories/US-051.md) | Let the host follow several files | US-041 | `landed` | Claude Opus sub-agent, Lead review |
-| [US-052](stories/US-052.md) | Show all files in one panel | US-050, US-051 | `assigned` | Claude Opus sub-agent, Lead review |
+| [US-052](stories/US-052.md) | Show all files in one panel | US-050, US-051 | `landed` | Claude Opus sub-agent, Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -195,7 +195,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 
 - **US-051:** Claude Opus sub-agent, because a subtle mistake would permit a request that does not follow from a checked reply. Only the host changes. Branch `feat/m2-us-051-host-files`, dedicated worktree `between-us-051/Code diff tool`, base `8075153`. The Lead read the complete diff and fast-forwarded without changes. All suites passed on integrated `main`.
 
-- **US-052:** Claude Opus sub-agent, because the order of requests, the scroll position and the state of many files depend on each other. Branch `feat/m2-us-052-one-panel`, dedicated worktree `between-us-052/Code diff tool`.
+- **US-052:** Claude Opus sub-agent, because the order of requests, the scroll position and the state of many files depend on each other. Branch `feat/m2-us-052-one-panel`, dedicated worktree `between-us-052/Code diff tool`, base `8201413`. The Lead read the viewer code, looked at captures, compared all text of real files with the earlier viewer, and measured movement while scrolling. That found a jump in WebKit, which the implementer fixed. One failure of the application suite is not explained, see the story.
 
 ## Later milestones
 
