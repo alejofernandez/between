@@ -1,4 +1,4 @@
-:root { --bar-height: 48px; --list-head: 72px; color-scheme: light; font-family: system-ui, -apple-system, sans-serif; color: #24292f; background: #f6f7f9; font-size: 14px; }
+:root { --bar-height: 44px; --list-head: 72px; color-scheme: light; font-family: system-ui, -apple-system, sans-serif; color: #24292f; background: #f6f7f9; font-size: 14px; }
 * { box-sizing: border-box; }
 body { margin: 0; }
 .host-shell { height: 100vh; display: flex; flex-direction: column; }
@@ -84,13 +84,23 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .file-indicator.deleted, .change-label.deleted { color: #a40e26; background: #ffebe9; }
 .file-indicator.renamed, .change-label.renamed { color: #0550ae; background: #ddf4ff; }
 .file-detail { overflow-anchor: none; min-width: 0; min-height: 0; overflow: auto; }
-/* Stays at the top, above the rows that also stay in view. */
-.detail-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px; height: var(--bar-height); padding: 0 16px; background: #fff; border-bottom: 1px solid #d0d7de; white-space: nowrap; }
+/* One file in one frame. `clip` cuts the parts at the round corners and, unlike
+   `hidden`, lets the header stay at the top of the panel. A padding of the panel
+   would move that top, so the card has a margin. */
+.card { margin: 12px 16px; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; overflow: clip; }
+/* Stays at the top while the file is visible, above the rows that also stay in
+   view. */
+.detail-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; height: var(--bar-height); padding: 0 12px 0 6px; background: #f6f8fa; border-bottom: 1px solid #d0d7de; white-space: nowrap; }
+.collapsed .detail-bar { border-bottom: 0; }
+.fold { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #57606a; }
+.fold:hover { background: #eaeef2; }
+.fold::before { content: "▾"; content: "▾" / ""; }
+.fold[aria-expanded=false]::before { content: "▸"; content: "▸" / ""; }
 .detail-bar > * { flex: none; }
 /* What is focused or jumped to below the bar stays clear of it. A padding on the
    scroller would also move the file when a button of the bar is focused. */
 .detail-content, .detail-content :is(button, [tabindex]) { scroll-margin-top: var(--bar-height); }
-.detail-bar h2 { display: flex; flex: 1 1 0; min-width: 0; font-size: 15px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.detail-bar h2 { display: flex; flex: 1 1 0; min-width: 0; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 /* Only the folder gives way. The name is shortened when it alone does not fit. */
 .path-folder, .path-name { overflow: hidden; text-overflow: ellipsis; line-height: 28px; }
 .path-folder { flex: 0 1 auto; min-width: 0; }
@@ -101,8 +111,8 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .fact-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #24292f; }
 .reference-values dt { color: #57606a; margin-bottom: 2px; }
 .reference-values dd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
-.detail-content { padding: 12px 16px; min-width: 0; }
-.diff-table { margin-bottom: 14px; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; overflow: hidden; }
+.detail-content { min-width: 0; }
+.diff-table { background: #fff; }
 .diff-rows { overflow-x: auto; }
 .diff-row { display: grid; grid-template-columns: 44px 44px 22px minmax(max-content, 1fr); min-width: max-content; min-height: 26px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .diff-row.addition { background: #dafbe1; }
@@ -147,9 +157,13 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .line-mark.addition { color: #116329; }
 .line-mark.deletion { color: #a40e26; }
 /* The functions that changed, above the diff and inside it. */
-.function-list { list-style: none; margin: 0 0 12px; padding: 4px; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; }
+.function-list { list-style: none; margin: 0; padding: 4px; border-bottom: 1px solid #d0d7de; }
 .function-entry { display: grid; grid-template-columns: 74px minmax(0, 2fr) minmax(0, 3fr) 120px; gap: 4px 12px; align-items: baseline; width: 100%; padding: 4px 10px; border: 0; border-radius: 4px; background: transparent; text-align: left; font-size: 12px; }
 button.function-entry:hover { background: #f1f3f5; }
+div.function-entry:focus { outline: 2px solid #0969da; outline-offset: -2px; }
+/* Below the names of the functions. */
+.all-functions { margin: 2px 0 2px 96px; padding: 4px 0; border: 0; background: transparent; color: #0550ae; font-size: 12px; }
+.all-functions:hover { text-decoration: underline; }
 .function-name, .function-line { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
 .function-container, .function-counts, .function-line { color: #57606a; }
 .function-line { white-space: nowrap; text-align: right; }
@@ -178,10 +192,12 @@ button.function-entry:hover { background: #f1f3f5; }
 /* The names of the columns are only for screen readers. */
 .column-names { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; -webkit-user-select: none; user-select: none; }
 .split[data-selecting=old] [data-side=new], .split[data-selecting=new] [data-side=old] { -webkit-user-select: none; user-select: none; }
-.more-rows { display: flex; align-items: center; gap: 16px; color: #57606a; }
+.more-rows { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-top: 1px solid #d0d7de; color: #57606a; }
 .notice { padding: 20px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; }
 .notice h2, .notice h3 { font-size: 15px; margin-bottom: 8px; }
 .notice p, .empty-list { color: #57606a; line-height: 1.5; }
+/* The card is the only frame. */
+.card .notice { border: 0; border-radius: 0; }
 .reference-values { margin-top: 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; font-size: 12px; }
 .notice .reference-values + p, .notice .read-button { margin-top: 12px; }
 .detail-content:focus { outline: none; }
@@ -189,8 +205,8 @@ button.function-entry:hover { background: #f1f3f5; }
 .empty-detail { margin: 12px 16px; align-self: start; }
 .empty-detail p + p { margin-top: 8px; }
 /* The status has its own row, with room for two lines, so that no longer message
-   moves the code. */
-@media (max-width: 900px) { .viewer-toolbar { flex-wrap: wrap; padding-top: 6px; row-gap: 6px; } .viewer-status { order: 1; flex-basis: 100%; max-width: none; min-height: 38px; } }
-@media (max-width: 640px) { .function-entry { grid-template-columns: 74px minmax(0, 1fr); } .function-entry > :nth-child(n+3) { grid-column: 2; text-align: left; } .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100px, 35%) minmax(0, 1fr); } .file-panel { border-right: 0; border-bottom: 1px solid #d0d7de; } .facts { padding-inline: 12px; } .detail-content { padding: 12px; } .detail-bar { gap: 8px; padding: 0 12px; } }
+   moves the code. Beside the title and the buttons it needs a wide window. */
+@media (max-width: 1100px) { .viewer-toolbar { flex-wrap: wrap; padding-top: 6px; row-gap: 6px; } .viewer-status { order: 1; flex-basis: 100%; max-width: none; min-height: 38px; } }
+@media (max-width: 640px) { .function-entry { grid-template-columns: 74px minmax(0, 1fr); } .function-entry > :nth-child(n+3) { grid-column: 2; text-align: left; } .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100px, 35%) minmax(0, 1fr); } .file-panel { border-right: 0; border-bottom: 1px solid #d0d7de; } .facts { padding-inline: 12px; } .card { margin: 12px; } }
 /* Above the code the list is low, so the count and the filter share a row. */
 @media (max-width: 640px) { .file-panel { --list-head: 40px; } .file-head { display: flex; align-items: center; } .file-panel h2 { flex: none; gap: 8px; padding: 0 8px 0 12px; white-space: nowrap; } .file-filter { flex: 1; width: auto; min-width: 0; margin: 0 8px 0 0; } }

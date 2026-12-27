@@ -1,5 +1,5 @@
 // The rows of a text diff, unified or side by side.
-import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText } from "./contract";
 import { choicesOf, findGaps, type Choice, type Gap, type ShownContext } from "./context";
@@ -203,11 +203,12 @@ const shownRows = ".diff-row, .split-row";
 
 const lineNumbers = (row: Element) => sides.map(side => row.querySelector(`.${side}-number`)?.textContent);
 
-// The top of what can be seen of the file detail. The bar covers the part above.
-const visibleTop = (scroller: Element) => scroller.querySelector(".detail-bar")!.getBoundingClientRect().bottom;
+// The top of what can be seen of the panel that scrolls. A docked header of a
+// card covers the part above, and every header has the same height.
+const visibleTop = (scroller: Element) => scroller.getBoundingClientRect().top + scroller.querySelector(".detail-bar")!.getBoundingClientRect().height;
 
-// Makes a change and keeps the first visible line where it is. Only the file
-// detail is scrolled. A row of hidden lines counts as a line: lines shown below
+// Makes a change and keeps the first visible line of the panel where it is. Only
+// the panel is scrolled. A row of hidden lines counts as a line: lines shown below
 // it are in the visible part, and lines shown above it are not. With `whole`, a
 // line that was partly above the edge moves to it, because the views have rows of
 // different heights. A line that wraps less after a change of width stays in the
@@ -217,16 +218,18 @@ export function keepLine(scroller: Element, change: () => void, whole = false) {
   const top = visibleTop(scroller);
   const line = [...scroller.querySelectorAll(`${shownRows}, .gap-row`)].find(row => row.getBoundingClientRect().bottom > top + 1);
   if (!line) return change();
+  // Other cards have the same numbers of gaps and lines.
+  const card = line.closest(".card")!;
   const offset = Math.max(whole ? 0 : -Infinity, line.getBoundingClientRect().top - top);
   const gap = line.getAttribute("data-gap");
   // When the gap is closed, its first hidden line takes its place.
   const numbers = gap ? [undefined, line.getAttribute("data-first")] : lineNumbers(line);
   change();
   // Lines of both sides can be apart in the other view. The first one is used.
-  const same = (gap && scroller.querySelector(`[data-gap="${gap}"]`)) ||
-    [...scroller.querySelectorAll(shownRows)].find(row => lineNumbers(row).some((number, side) => number && number === numbers[side]));
+  const same = (gap && card.querySelector(`[data-gap="${gap}"]`)) ||
+    [...card.querySelectorAll(shownRows)].find(row => lineNumbers(row).some((number, side) => number && number === numbers[side]));
   if (!same) return;
-  // The file detail itself moves when the list above it is hidden.
+  // The panel itself moves when the list above it is hidden.
   const box = same.getBoundingClientRect();
   scroller.scrollTop += box.top - visibleTop(scroller) - Math.max(offset, 2 - box.height);
 }
@@ -236,16 +239,16 @@ export function ViewSwitch({ split, choose }: { split: boolean; choose: (split: 
     const pressed = event.currentTarget;
     // Some browsers do not focus a button that is clicked.
     pressed.focus({ preventScroll: true });
-    if (split !== value) keepLine(pressed.closest(".file-detail")!, () => choose(value), true);
+    if (split !== value) choose(value);
   }}>{label}</button>;
   return <div class="view-switch" role="group" aria-label="Diff view">{button(true, "Side by side")}{button(false, "Unified")}</div>;
 }
 
-// Moves to the label of a function. Only the file detail is scrolled, and the
-// code back to its beginning.
+// Moves to the label of a function of the same card. Only the panel is scrolled,
+// and the code back to its beginning.
 function showFunction(button: Element, index: number) {
   const scroller = button.closest(".file-detail")!;
-  const label = scroller.querySelector<HTMLElement>(`[data-function="${index}"]`);
+  const label = button.closest(".card")!.querySelector<HTMLElement>(`[data-function="${index}"]`);
   if (!label) return;
   label.parentElement!.scrollLeft = 0;
   label.focus({ preventScroll: true });
@@ -254,23 +257,35 @@ function showFunction(button: Element, index: number) {
 
 function FunctionList({ outline: { functions, other }, labels }: { outline: Outline; labels: Labels }) {
   const loaded = new Set([...labels.values()].flat());
-  return <ul class="function-list" aria-label="Functions that changed">
-    {functions.map((value, index) => {
+  // A long list shows its start until all of it is asked for.
+  const [all, setAll] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
+  const long = functions.length > shownFunctions + 1;
+  // The button is gone, so the focus moves to the first function that was added.
+  useLayoutEffect(() => {
+    if (all) (list.current!.children[shownFunctions].firstElementChild as HTMLElement).focus({ preventScroll: true });
+  }, [all]);
+  return <ul class="function-list" aria-label="Functions that changed" ref={list}>
+    {(long && !all ? functions.slice(0, shownFunctions) : functions).map((value, index) => {
       const content = <>
         <span><span class={`function-label ${value.change}`}>{functionLabels[value.change]}</span></span>{" "}
         <FunctionName value={value} />{" "}
         <span class="function-counts">{countWords(value, count)}{!loaded.has(index) && ", further down, not loaded yet"}</span>{" "}
         <span class="function-line">{value.new ? `line ${count(value.new.start)}` : `was line ${count(value.old!.start)}`}</span>
       </>;
-      return <li key={index}>{loaded.has(index) ? <button type="button" class="function-entry" onClick={event => showFunction(event.currentTarget, index)}>{content}</button> : <div class="function-entry">{content}</div>}</li>;
+      return <li key={index}>{loaded.has(index) ? <button type="button" class="function-entry" onClick={event => showFunction(event.currentTarget, index)}>{content}</button> : <div class="function-entry" tabIndex={all && index === shownFunctions ? -1 : undefined}>{content}</div>}</li>;
     })}
-    {other.deletions + other.additions > 0 && <li><div class="function-entry">
+    {long && !all && <li key="all"><button type="button" class="all-functions" onClick={() => setAll(true)}>Show all {count(functions.length)} functions</button></li>}
+    {other.deletions + other.additions > 0 && <li key="other"><div class="function-entry">
       <span><span class="function-label">Other</span></span>{" "}
       <span>Outside these functions</span>{" "}
       <span class="function-counts">{countWords(other, count)}</span>
     </div></li>}
   </ul>;
 }
+
+// A list of more than 6 functions shows the first 5.
+const shownFunctions = 5;
 
 const noFunctions: ChangedFunction[] = [];
 
@@ -299,11 +314,11 @@ function useGapFocus(gaps: (Gap | undefined)[], show: Showing["show"]) {
 }
 
 // `whole` is for an added or deleted file.
-type Props = { detail: JoinedText; context?: ShownContext; loading: boolean; more: () => void; split: boolean; whole: boolean } & Omit<Showing, "loading">;
+type Props = { id: string; detail: JoinedText; context?: ShownContext; loading: boolean; more: () => void; split: boolean; whole: boolean } & Omit<Showing, "loading">;
 
 // The shown unchanged lines are only joined here. Everything that belongs to the
 // diff, such as its marks and counts, comes from the diff alone.
-export function TextDiff({ detail, context, loading, more, split, whole, allowed, wait, show }: Props) {
+export function TextDiff({ id, detail, context, loading, more, split, whole, allowed, wait, show }: Props) {
   const marker = useMemo(createMarker, []);
   const layout = useMemo(createSplitLayout, []);
   const marks = useMemo(() => marker(detail), [detail]);
@@ -326,8 +341,8 @@ export function TextDiff({ detail, context, loading, more, split, whole, allowed
     {detail.outline && <FunctionList outline={detail.outline} labels={placed} />}
     <div ref={content}>{units ? <SplitRows units={units} {...shared} /> : <UnifiedRows pieces={pieces!} {...shared} />}</div>
     {detail.received < detail.total && <div class="more-rows">
-      <p id="rows-shown">Showing {count(detail.received)} of {count(detail.total)} rows</p>
-      <button id="more" class="read-button" type="button" aria-describedby="rows-shown" aria-disabled={loading} onClick={more}>Show more</button>
+      <p class="rows-shown" id={`rows-shown-${id}`}>Showing {count(detail.received)} of {count(detail.total)} rows</p>
+      <button class="read-button show-more" type="button" aria-describedby={`rows-shown-${id}`} aria-disabled={loading} onClick={more}>Show more</button>
     </div>}
   </>;
 }

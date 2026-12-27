@@ -28,6 +28,7 @@ const treeDirectory = new URL("../../test-results/us-044/", import.meta.url);
 const namesDirectory = new URL("../../test-results/us-045/", import.meta.url);
 const editsDirectory = new URL("../../test-results/us-047/", import.meta.url);
 const namedDirectory = new URL("../../test-results/us-048/", import.meta.url);
+const cardDirectory = new URL("../../test-results/us-050/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -177,7 +178,7 @@ async function rowKinds(rows) {
 async function inspectDetails(frame, captureText, captureLink) {
   const selections = [];
   check(await frame.locator(".file-button").count() === 14, "changed files visible");
-  check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first sorted file selected");
+  check(await frame.locator(".file-path").textContent() === "assets/icon.bin", "first sorted file selected");
   selections.push(await selectFile(frame,"src/greeting.ts"));
   await unified(frame);
   check(await frame.locator(".gap-row").count() === 1 && await frame.locator(".gap-button").count() === 0, "the hidden lines are counted, and the demo cannot show them");
@@ -191,15 +192,15 @@ async function inspectDetails(frame, captureText, captureLink) {
   check(await frame.locator(".line-ending").filter({ hasText: "No newline" }).count() === 2, "missing newline distinction");
   await captureText?.();
   selections.push(await selectFile(frame,"<b>literal</b>",true));
-  check((await frame.locator("#selected-path").textContent()).includes('<b>literal</b>'), "literal file path");
-  check((await frame.locator("#selected-path").textContent()).includes("\\xff"), "invalid path byte escaped");
-  check(await frame.locator("#selected-path b").count() === 0, "path remains text");
+  check((await frame.locator(".file-path").textContent()).includes('<b>literal</b>'), "literal file path");
+  check((await frame.locator(".file-path").textContent()).includes("\\xff"), "invalid path byte escaped");
+  check(await frame.locator(".file-path b").count() === 0, "path remains text");
   check((await frame.locator(".line-text").first().textContent()).includes("\\u{202e}"), "bidi control escaped");
   selections.push(await selectFile(frame,"src/legacy.ts"));
   check(await frame.locator(".diff-row.deletion").count() === 1, "deleted file detail");
   selections.push(await selectFile(frame,"docs/overview.md"));
   check((await facts(frame)) === "Renamed from docs/intro.md", "rename old path");
-  check(await frame.locator("#selected-path").getAttribute("title") === "docs/overview.md", "rename new path");
+  check(await frame.locator(".file-path").getAttribute("title") === "docs/overview.md", "rename new path");
   selections.push(await selectFile(frame,"scripts/check.sh"));
   check((await facts(frame)) === "Mode changed from Regular file (100644) to Executable file (100755)", "mode change");
   selections.push(await selectFile(frame,"current"));
@@ -230,14 +231,14 @@ async function closedFiles(page, launch, engine) {
   const frame = await ready(page, launch);
   const shot = name => visual && engine === "chromium" ? capture(page, name, closedDirectory) : undefined;
   const kind = path => fileButton(frame, path).evaluate(kindOf);
-  const load = frame.locator("#load");
-  check(await frame.locator("#selected-path").textContent() === "assets/icon.bin", "first file that is not closed selected");
+  const load = frame.locator(".load-diff");
+  check(await frame.locator(".file-path").textContent() === "assets/icon.bin", "first file that is not closed selected");
   check(await kind("package-lock.json") === "Modified · Lockfile", "lockfile reason listed");
   check(await kind("data/records.csv") === "Modified · Large file" && await kind("data/archive.csv") === "Modified · Large file", "large reason listed");
   check(await kind("src/greeting.ts") === "Modified", "other files have no reason");
 
   await selectFile(frame, "package-lock.json");
-  const described = await frame.locator("#closed-file").textContent();
+  const described = await frame.locator(".closed-file").textContent();
   check(described.includes("Diff not loaded") && described.includes("Lockfiles are not loaded automatically"), "lockfile described");
   check(described.includes(" bytes" + "12".repeat(20)) && described.includes(" bytes" + "15".repeat(20)), "sizes and object IDs shown");
   check(described.includes("Each size is the one recorded for this comparison."), "recorded size stated");
@@ -245,15 +246,15 @@ async function closedFiles(page, launch, engine) {
   await shot("closed-lockfile");
   await load.press("Enter");
   await frame.locator(".diff-table").waitFor();
-  check(await frame.locator("body").evaluate(() => document.activeElement?.id) === "file-content", "focus moves to the loaded diff");
+  check(await frame.locator("body").evaluate(() => document.activeElement?.className) === "detail-content", "focus moves to the loaded diff");
   await unified(frame);
   check((await frame.locator(".diff-row.addition").textContent()).includes("1.0.1"), "loaded lockfile diff");
   check(await rowKinds(frame.locator(".diff-row")) === "   -+   ", "deletion above its replacement");
   await shot("opened-lockfile");
 
   await frame.locator("#read").click();
-  await frame.locator("#closed-file").waitFor();
-  check((await frame.locator("#selected-path").textContent()) === "package-lock.json" && await frame.locator(".diff-row").count() === 0, "reading again closes the file");
+  await frame.locator(".closed-file").waitFor();
+  check((await frame.locator(".file-path").textContent()) === "package-lock.json" && await frame.locator(".diff-row").count() === 0, "reading again closes the file");
 
   await selectFile(frame, "data/records.csv");
   await shot("closed-large");
@@ -261,7 +262,7 @@ async function closedFiles(page, launch, engine) {
   await frame.locator(".diff-table").waitFor();
   check(await frame.locator(".diff-row.addition").count() === 2045, "loaded large diff");
   await selectFile(frame, "data/archive.csv");
-  check((await frame.locator("#closed-file").textContent()).includes("above the 4 MiB limit") && await load.count() === 0, "too large to load");
+  check((await frame.locator(".closed-file").textContent()).includes("above the 4 MiB limit") && await load.count() === 0, "too large to load");
   await shot("closed-above-limit");
   check(details.join(",") === "false,false,true,false,false,true,false", "only a load opens a file");
 }
@@ -280,18 +281,18 @@ async function longDiff(page, launch, engine) {
   const frame = await ready(page, launch);
   const shot = name => visual && engine === "chromium" ? capture(page, name, longDirectory) : undefined;
   const rows = frame.locator(".diff-row");
-  const more = frame.locator("#more");
+  const more = frame.locator(".show-more");
   const scroller = frame.locator(".file-detail");
-  const focused = () => frame.locator("body").evaluate(() => document.activeElement?.id);
+  const focused = () => frame.locator("body").evaluate(() => document.activeElement?.className);
   // The scroll position, and where the last row of the first page is on screen.
   const position = () => scroller.evaluate(node => [node.scrollTop, node.querySelectorAll(".diff-row")[2047].getBoundingClientRect().top].join());
   const hidden = async () => (await frame.locator(".gap-row").allTextContents()).join();
   const firstPage = async () => {
-    await frame.locator("#load").click();
+    await frame.locator(".load-diff").click();
     await more.waitFor();
     await unified(frame);
     check(await rows.count() === 2048, "first page shown at once");
-    check(await frame.locator("#rows-shown").textContent() === "Showing 2,048 of 2,060 rows", "missing rows stated");
+    check(await frame.locator(".rows-shown").textContent() === "Showing 2,048 of 2,060 rows", "missing rows stated");
     check(await hidden() === "4,998 unchanged lines", "no hidden lines stated after the last loaded row");
     await more.scrollIntoViewIfNeeded();
   };
@@ -299,7 +300,7 @@ async function longDiff(page, launch, engine) {
     await rows.nth(2059).waitFor();
     check(await rows.count() === 2060, "pieces appear as one hunk");
     check(await hidden() === "4,998 unchanged lines,8,942 unchanged lines,2 unchanged lines", `every hidden line stated: ${await hidden()}`);
-    check(await more.count() === 0 && await frame.locator("#rows-shown").count() === 0, "nothing more to show");
+    check(await more.count() === 0 && await frame.locator(".rows-shown").count() === 0, "nothing more to show");
     const numbers = await frame.locator(".new-number").allTextContents();
     check(numbers.slice(0, 2052).every((number, index) => Number(number) === 4999 + index), "every line once and in order");
   };
@@ -316,11 +317,11 @@ async function longDiff(page, launch, engine) {
   await within(held.waiting, 8000);
   await frame.locator("#status").filter({ hasText: "Reading more rows" }).waitFor();
   check(await rows.count() === 2048 && await more.getAttribute("aria-disabled") === "true", "rows stay while reading");
-  check(await focused() === "more" && await position() === before, "focus and scroll kept while reading");
+  check(await focused() === "read-button show-more" && await position() === before, "focus and scroll kept while reading");
   await page.keyboard.press("Enter");
   held.release();
   await complete();
-  check(await focused() === "file-content" && await position() === before, "focus and scroll kept after reading");
+  check(await focused() === "detail-content" && await position() === before, "focus and scroll kept after reading");
   await shot("long-complete");
   await frame.getByRole("button", { name: "Side by side", exact: true }).click();
   check(await fits(frame) && await frame.locator(".split .line-number").evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)),
@@ -345,7 +346,7 @@ async function longDiff(page, launch, engine) {
   await more.press("Enter");
   await frame.locator(".notice h3").filter({ hasText: "Diff unavailable" }).waitFor();
   check(await rows.count() === 0 && await more.count() === 0, "no rows of an unavailable diff");
-  check(await focused() === "file-content", "focus kept on the unavailable state");
+  check(await focused() === "detail-content", "focus kept on the unavailable state");
   await shot("long-unavailable");
 
   // A page that does not follow ends the session in the host.
@@ -411,7 +412,7 @@ async function committedComparison({ page, frame, engine }) {
   check(await frame.locator(".diff-row.deletion .line-text").textContent() === "two", "old line");
   if (capturing) await capture(page, "repository-text", repositoryDirectory);
   await selectFile(frame, "<script>");
-  check(await frame.locator("#selected-path").textContent() === shownFile, "hostile file name shown as text");
+  check(await frame.locator(".file-path").textContent() === shownFile, "hostile file name shown as text");
   await selectFile(frame, "new name.txt");
   check((await facts(frame)) === "Renamed from old name.txt", "rename");
   await selectFile(frame, "removed.txt");
@@ -420,15 +421,15 @@ async function committedComparison({ page, frame, engine }) {
   check(await frame.locator(".notice h3").textContent() === "Binary file", "binary file");
   await selectFile(frame, "Cargo.lock");
   check(await rows.count() === 0, "closed file not loaded");
-  await frame.locator("#load").click();
+  await frame.locator(".load-diff").click();
   await frame.locator(".diff-table").waitFor();
   check((await frame.locator(".diff-row.addition").textContent()).includes("version = 2"), "closed file loaded");
   await selectFile(frame, "long.txt");
   for (const count of [4096, 5000]) {
-    await frame.locator("#more").click();
+    await frame.locator(".show-more").click();
     await rows.nth(count - 1).waitFor();
   }
-  check(await rows.count() === 5000 && await frame.locator(".gap-row").count() === 0 && await frame.locator("#more").count() === 0, "every page of a long diff");
+  check(await rows.count() === 5000 && await frame.locator(".gap-row").count() === 0 && await frame.locator(".show-more").count() === 0, "every page of a long diff");
   check(await rows.last().locator(".line-text").textContent() === "line 5000", "last row");
 }
 
@@ -454,7 +455,7 @@ async function stagedComparison({ frame, repository: { git, write, remove } }) {
   await listed(frame, expected);
   check(await frame.locator(".diff-row.addition .line-text").textContent() === "staged", "captured content");
   await selectFile(frame, "Cargo.lock");
-  await frame.locator("#load").click();
+  await frame.locator(".load-diff").click();
   await frame.locator(".notice h3").filter({ hasText: "Diff unavailable" }).waitFor();
   check((await frame.locator(".detail-content").textContent()).includes("missing, damaged"), "lost object reported");
   lose("added later.txt");
@@ -540,7 +541,7 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   await listed(frame, second);
   check(await pressed() === "long.txt" && await rows.count() === 2048, "rows kept after a failure");
   await shot("refresh-failed");
-  await frame.locator("#more").click();
+  await frame.locator(".show-more").click();
   await rows.nth(2048).waitFor();
   check(await page.locator("#status").textContent() === "Session connected", "paging works after a failure");
   await status("Comparison ready");
@@ -554,15 +555,16 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   await listed(frame, first);
   check(await pressed() === "edited.txt", "first file that is not closed");
   await selectFile(frame, "Cargo.lock");
-  await frame.locator("#load").click();
+  await frame.locator(".load-diff").click();
   await frame.locator(".diff-table").waitFor();
   await refresh("Comparison refreshed");
-  await frame.locator("#closed-file").waitFor();
+  await frame.locator(".closed-file").waitFor();
   check(await pressed() === "Cargo.lock" && await rows.count() === 0, "loaded file closed again");
   git("reset", "--quiet", "--hard", start);
   await refresh("Comparison refreshed");
   check(await frame.locator(".empty-list").count() === 1 && await frame.locator(".file-button").count() === 0, "empty comparison");
   check(await frame.locator(".list-button").count() === 0 && await frame.getByRole("searchbox").count() === 0, "an empty list has no filter and cannot be hidden");
+  check(await frame.locator(".view-switch").count() === 0, "no view to choose without files");
   const empty = await headerState(frame);
   check(empty.complete && empty.inside && empty.separate && empty.height <= 48 && await frame.locator(".facts").count() === 0, `the header of an empty comparison: ${JSON.stringify(empty)}`);
   for (let number = 0; number <= 2000; number++) write(`many/${number}.txt`, "many\n");
@@ -601,7 +603,7 @@ async function workingComparison({ page, frame, engine, repository: { write, rem
   await listed(frame, first);
   await selectFile(frame, "<b>new</b>");
   await unified(frame);
-  check(await frame.locator("#selected-path").textContent() === shownNewFile, "hostile new file name shown as text");
+  check(await frame.locator(".file-path").textContent() === shownNewFile, "hostile new file name shown as text");
   check(await added() === "<img src=x onerror=alert(1)>\\u{202e}", "hostile new line shown as text");
   await selectFile(frame, "edited.txt");
   check(await added() === "not staged", "unstaged edit");
@@ -618,7 +620,7 @@ async function workingComparison({ page, frame, engine, repository: { write, rem
   await listed(frame, first);
   check(await added() === "not staged" && calls.every(call => call.op === "diff:detail" && call.generation === 1), "nothing changes before a refresh");
   await selectFile(frame, "Cargo.lock");
-  await frame.locator("#load").click();
+  await frame.locator(".load-diff").click();
   await frame.locator(".notice h3").filter({ hasText: "Diff unavailable" }).waitFor();
   check((await frame.locator(".detail-content").textContent()).includes("The working file no longer matches this comparison"), "changed closed file reported");
 
@@ -626,7 +628,7 @@ async function workingComparison({ page, frame, engine, repository: { write, rem
   const second = [".gitignore|Added", "Cargo.lock|Modified · Lockfile", "added later.txt|Added", "edited.txt|Modified", "image.bin|Deleted"];
   await listed(frame, second);
   await selectFile(frame, "Cargo.lock");
-  await frame.locator("#load").click();
+  await frame.locator(".load-diff").click();
   await frame.locator(".diff-table").waitFor();
   check(await added() === "version = 5", "closed file loads after a refresh");
   await selectFile(frame, "edited.txt");
@@ -661,10 +663,10 @@ async function unfinishedComparison({ page, frame }) {
   await rows.nth(2047).waitFor();
   check(await rows.count() === 2048 && await frame.locator(".diff-row.deletion").count() === 2048, "a page of deletions");
   check(await rows.last().locator(".line-ending").textContent() === " No newline", "old side ends on the first page");
-  await frame.locator("#more").click();
+  await frame.locator(".show-more").click();
   await rows.nth(2049).waitFor();
   check(await rowKinds(rows) === "-".repeat(2048) + "++", "additions after every deletion");
-  check(await frame.locator(".gap-row").count() === 0 && await frame.locator("#more").count() === 0, "one complete hunk");
+  check(await frame.locator(".gap-row").count() === 0 && await frame.locator(".show-more").count() === 0, "one complete hunk");
   check(await page.locator("#status").textContent() === "Session connected", "pages accepted");
 }
 
@@ -936,10 +938,10 @@ async function sideBySideComparison({ page, frame, engine }) {
   const before = await visualRows(frame);
   check(before.slice(-6).every((row, index) => row.length === 2 && row[0] === null && row[1] === `added ${index}`), "an incomplete block on its side");
   const firstAdded = frame.locator(".split-row").filter({ hasText: "added 0" }).first();
-  await frame.locator("#more").scrollIntoViewIfNeeded();
+  await frame.locator(".show-more").scrollIntoViewIfNeeded();
   const lineBefore = await frame.locator(".split-row").filter({ hasText: "sep" }).evaluate(node => node.getBoundingClientRect().top);
   const firstTop = await firstAdded.evaluate(node => node.getBoundingClientRect().top);
-  await frame.locator("#more").click();
+  await frame.locator(".show-more").click();
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   await frame.locator(".split-row").filter({ hasText: "added 11" }).waitFor();
   const afterwards = await visualRows(frame);
@@ -954,7 +956,7 @@ async function sideBySideComparison({ page, frame, engine }) {
   check(await last.locator(".mark").count() === 0, "no marks while the block can continue");
   await last.evaluate(node => node.scrollIntoView({ block: "center" }));
   const top = await last.evaluate(node => node.getBoundingClientRect().top);
-  await frame.locator("#more").click();
+  await frame.locator(".show-more").click();
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   await rows.filter({ hasText: pagedLine(1537, "new") }).waitFor();
   check((await last.locator(".mark").allTextContents()).join() === "old,new", "paired and marked once complete");
@@ -1213,7 +1215,7 @@ async function outlineComparison({ page, frame, engine }) {
   const shown = "count\\u{200d}all()";
   same(await entries(), [`div: Modified ${shown} 1 line added, 1 removed, further down, not loaded yet line 1,401`, "div: Other Outside these functions 1,400 lines added, 1,400 removed"], "a function that is not loaded");
   await shot("not-loaded");
-  await frame.locator("#more").click();
+  await frame.locator(".show-more").click();
   await frame.locator("button.function-entry").waitFor();
   same((await entries())[0], `button: Modified ${shown} 1 line added, 1 removed line 1,401`, "a function that is loaded");
   await frame.locator("button.function-entry").press("Enter");
@@ -1232,7 +1234,7 @@ async function outlineComparison({ page, frame, engine }) {
   for (const name of ["notes.txt", "unclear.js"]) {
     await selectFile(frame, name);
     check(await frame.locator(".function-list, .function-row").count() === 0 && await frame.locator(".split-row").count() > 0, "a diff without an outline");
-    check(await frame.locator("#file-content").evaluate(node => Boolean(node.firstElementChild.querySelector(":scope > .diff-table"))), "nothing above the diff");
+    check(await frame.locator(".detail-content").evaluate(node => Boolean(node.firstElementChild.querySelector(":scope > .diff-table"))), "nothing above the diff");
     await shot(`without-outline-${name.split(".")[0]}`);
   }
 }
@@ -1485,7 +1487,7 @@ check(await count() === 2048, "one page");
   await oldLine.evaluate(node => { const scroller = node.closest(".file-detail"); scroller.scrollTop += node.getBoundingClientRect().top - scroller.querySelector(".detail-bar").getBoundingClientRect().bottom; });
   const before = await topOfOld();
   // A click of the pointer would first scroll to the button.
-  await frame.locator("#more").evaluate(node => node.click());
+  await frame.locator(".show-more").evaluate(node => node.click());
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   await frame.locator(".diff-row").filter({ hasText: viewerNew }).waitFor();
   check(Math.abs(await topOfOld() - before) <= 1, "the first visible line stays in place");
@@ -1598,14 +1600,16 @@ const barState = frame => frame.locator(".file-detail").evaluate(detail => {
   const cut = node => node !== null && node.scrollWidth > node.clientWidth;
   const hit = [0.1, 0.5, 0.9].every(part => bar.contains(document.elementFromPoint(box.left + box.width * part, box.bottom - 3)));
   return {
-    stays: Math.abs(box.top - detail.getBoundingClientRect().top) < 0.5, height: box.height, on: hit,
+    // US-050: below the margin and border of its card, until it is docked.
+    stays: Math.abs(box.top - detail.getBoundingClientRect().top - Math.max(0, 13 - detail.scrollTop)) < 1, height: box.height, on: hit,
     oneLine: [...bar.children].every(child => { const { top, height } = child.getBoundingClientRect(); return height < box.height && Math.abs(top + height / 2 - middle) < 2; }),
     fits: bar.scrollWidth <= bar.clientWidth && [...bar.children].every(child => child.getBoundingClientRect().right <= box.right),
     folderCut: cut(bar.querySelector(".path-folder")), nameCut: cut(bar.querySelector(".path-name")),
     folderWidth: bar.querySelector(".path-folder")?.getBoundingClientRect().width,
   };
 });
-const barBottom = frame => frame.locator(".detail-bar").evaluate(node => node.getBoundingClientRect().bottom);
+// Where a docked header ends. It is there also before the header is docked.
+const barBottom = frame => frame.locator(".file-detail").evaluate(node => node.getBoundingClientRect().top + 44);
 
 async function codeAsItIs({ page, frame, engine, repository: { git } }) {
   const shot = name => visual && engine === "chromium" ? capture(page, name, codeDirectory) : undefined;
@@ -1704,15 +1708,15 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
     for (const [path, expected] of [[deepPath, { folderCut: true, nameCut: false }], [widePath, { nameCut: true }], [renamedPath, undefined], ["code.js", { nameCut: false }], ["image.bin", { nameCut: false }]]) {
       await selectFile(frame, path);
       const diff = path !== "image.bin" && path !== renamedPath;
-      check(await frame.locator(".detail-bar .view-switch").count() === Number(diff) && await frame.locator(".view-switch").count() === Number(diff), `view buttons only in the bar of a text diff: ${path}`);
+      check(await frame.locator(".viewer-toolbar > .view-switch").count() === 1 && await frame.locator(".view-switch").count() === 1, `view buttons in the header for every file, with or without a diff (${diff}): ${path}`);
       for (const part of [0, 0.5, 1]) {
         await scroller.evaluate((node, part) => { node.scrollTop = (node.scrollHeight - node.clientHeight) * part; }, part);
         const state = await barState(frame);
-        check(state.stays && state.on && state.height === 48 && state.oneLine && state.fits, `the bar of ${path} at ${width}, ${part}: ${JSON.stringify(state)}`);
+        check(state.stays && state.on && state.height === 44 && state.oneLine && state.fits, `the bar of ${path} at ${width}, ${part}: ${JSON.stringify(state)}`);
         for (const [key, value] of Object.entries(expected ?? {})) check(state[key] === value, `${key} of ${path} at ${width}`);
         if (path === widePath) check(state.folderWidth < 12, "the folder gives way first");
       }
-      const heading = frame.locator("h2#selected-path");
+      const heading = frame.locator("h2.file-path");
       equal(await heading.textContent(), path, "the heading");
       equal(await heading.getAttribute("title"), path, "the complete path in the title");
       check(await frame.getByRole("heading", { level: 2, name: path, exact: true }).count() === 1, "the name of the heading");
@@ -1739,7 +1743,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
 
   // Heading, view, outline, diff.
   check(await frame.locator(".file-detail").evaluate(detail => {
-    const parts = ["h2", ".view-switch", ".function-list", ".diff-rows"].map(selector => detail.querySelector(selector));
+    const parts = ["h2", ".function-list", ".diff-rows"].map(selector => detail.querySelector(selector));
     return parts.every((part, index) => index === 0 || parts[index - 1].compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), "the order of the parts");
 
@@ -1751,7 +1755,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
     await frame.locator("body").evaluate(() => document.activeElement?.blur());
     await target.evaluate((node, above) => {
       const detail = node.closest(".file-detail");
-      detail.scrollTop += node.getBoundingClientRect().top - detail.querySelector(".detail-bar").getBoundingClientRect().bottom + above;
+      detail.scrollTop += node.getBoundingClientRect().top - (detail.getBoundingClientRect().top + 44) + above;
     }, above);
     const hiddenBefore = await target.evaluate(node => node.getBoundingClientRect().top) < await barBottom(frame);
     await target.evaluate(node => node.focus());
@@ -1792,7 +1796,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
   const gapRow = frame.locator(".gap-row").first();
   await gapRow.evaluate(node => {
     const detail = node.closest(".file-detail");
-    detail.scrollTop += node.getBoundingClientRect().bottom - detail.querySelector(".detail-bar").getBoundingClientRect().bottom;
+    detail.scrollTop += node.getBoundingClientRect().bottom - (detail.getBoundingClientRect().top + 44);
   });
   const read = frame.locator(".diff-row").filter({ hasText: "function check" });
   const top = () => read.evaluate(node => node.getBoundingClientRect().top);
@@ -1806,7 +1810,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
   const row = number => frame.locator(".diff-row, .split-row").filter({ hasText: new RegExp(`new ${number}$`) }).first();
   await row(50).evaluate(node => {
     const detail = node.closest(".file-detail");
-    detail.scrollTop += node.getBoundingClientRect().top - detail.querySelector(".detail-bar").getBoundingClientRect().bottom;
+    detail.scrollTop += node.getBoundingClientRect().top - (detail.getBoundingClientRect().top + 44);
   });
   await sideButton.click();
   check(Math.abs(await row(50).evaluate(node => node.getBoundingClientRect().top) - await barBottom(frame)) < 1, "a change of view keeps the first line below the bar");
@@ -1952,7 +1956,7 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
     await selectFile(frame, path);
     check(await facts(frame) === expected, `facts of ${path}: ${await facts(frame)}`);
     check(await frame.locator(".facts").count() === Number(expected !== ""), `a row only for what is notable: ${path}`);
-    check(await frame.locator("#selected-path").getAttribute("title") === path, `the complete path in the title: ${path}`);
+    check(await frame.locator(".file-path").getAttribute("title") === path, `the complete path in the title: ${path}`);
     check(await frame.locator(".metadata").count() === 0 && !/Old path|New path|Old mode|New mode/.test(await frame.locator(".file-detail").textContent()), `no permanent fields: ${path}`);
     if (notice) check(await frame.locator(".notice p").textContent() === notice, `notice of ${path}: ${await frame.locator(".notice p").textContent()}`);
     else check(!/above/.test(await frame.locator(".detail-content").textContent()), `no pointer to what is not there: ${path}`);
@@ -1994,7 +1998,8 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
     const table = node.querySelector(".diff-table").getBoundingClientRect();
     return [table.top - node.querySelector(".detail-bar").getBoundingClientRect().bottom, table.left - node.getBoundingClientRect().left, node.getBoundingClientRect().right - table.right].map(Math.round).join();
   });
-  check(space === "12,16,16", `space around the diff: ${space}`);
+  // US-050: the margin and border of the card, and nothing between its parts.
+  check(space === "0,17,17", `space around the diff: ${space}`);
   await shot("modified-file");
 
   // The title is one line, shortened, and complete in its title.
@@ -2013,15 +2018,17 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
 
   // No message moves the code or is cut, at any width.
   check(await frame.getByRole("status").count() === 1 && await frame.locator("#status").getAttribute("role") === "status", "announced as a status");
-  for (const width of [600, 900, 901, 1280]) {
+  // US-050: the view switch is in the header, so the status needs its own row
+  // in wider windows than before.
+  for (const width of [600, 900, 1100, 1101, 1280]) {
     await page.setViewportSize({ width, height: 720 });
     const place = await firstRowTop(frame);
     for (const message of messages) {
       await writeStatus(frame, message);
       const state = await headerState(frame);
       check(state.complete && state.inside && state.separate && state.wide && state.titleLines === 1 && state.lines <= 2, `the message at ${width}: ${message}: ${JSON.stringify(state)}`);
-      check(state.ownRow === width <= 900, `the status row at ${width}: ${JSON.stringify(state)}`);
-      check(width <= 900 || state.height <= 48, `one row at ${width}: ${state.height}`);
+      check(state.ownRow === width <= 1100, `the status row at ${width}: ${JSON.stringify(state)}`);
+      check(width <= 1100 || state.height <= 48, `one row at ${width}: ${state.height}`);
       check(await firstRowTop(frame) === place, `the code moved at ${width}: ${message}`);
     }
     await writeStatus(frame, "Comparison ready");
@@ -2108,7 +2115,7 @@ const firstView = width => async (page, launch, engine) => {
   await page.setViewportSize({ width, height: 720 });
   const frame = await ready(page, launch);
   const side = width >= 1100;
-  check(await frame.locator(".view-switch").count() === 0, "no buttons for a binary file");
+  check(await frame.locator(".view-switch").count() === 1, "the buttons are there also for a binary file");
   await selectFile(frame, "src/greeting.ts");
   if (visual && engine === "chromium" && side) {
     for (const shown of [1280, 600]) {
@@ -2124,7 +2131,7 @@ const firstView = width => async (page, launch, engine) => {
   check(await chosen() === (side ? "Side by side" : "Unified"), "a later size change keeps the view");
   for (const file of ["assets/icon.bin", "current", "src/empty.ts", "package-lock.json", "scripts/check.sh"]) {
     await selectFile(frame, file);
-    check(await frame.locator(".view-switch").count() === 0, "buttons only above a text diff");
+    check(await frame.locator(".view-switch").count() === 1, "the buttons stay for every file");
   }
 };
 
@@ -2260,7 +2267,7 @@ async function marksComparison({ page, frame, engine }) {
   check(await last.locator(".mark").count() === 0, "no marks while the block can continue");
   check((await rows.nth(2043).locator(".mark").textContent()) === "old", "complete blocks of the first page are marked");
   const before = await rows.nth(2043).evaluate(node => { node.scrollIntoView({ block: "center" }); return node.getBoundingClientRect().top; });
-  await frame.locator("#more").click();
+  await frame.locator(".show-more").click();
   await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
   await rows.nth(2048).waitFor();
   check((await last.locator(".mark").textContent()) === "old" && (await rows.nth(2048).locator(".mark").textContent()) === "new", "marked once the block is complete");
@@ -2455,10 +2462,10 @@ async function contextComparison({ page, frame, engine }) {
   same(await gapsOf(frame), ["37 unchanged lines|Show all|↑ Show 20 more", "153 unchanged lines|↓ Show 20 more|Show all|↑ Show 20 more"], "gaps of the first page");
   await button("Show 20 more unchanged lines below line 44").click();
   await status("Showing 20 unchanged lines, 45 to 64");
-  await frame.locator("#more").scrollIntoViewIfNeeded();
+  await frame.locator(".show-more").scrollIntoViewIfNeeded();
   const scrolled = await scrollerTop(frame);
-  await frame.locator("#more").click();
-  await frame.locator("#more").waitFor({ state: "detached" });
+  await frame.locator(".show-more").click();
+  await frame.locator(".show-more").waitFor({ state: "detached" });
   same(await gapsOf(frame), ["37 unchanged lines|Show all|↑ Show 20 more", "133 unchanged lines|↓ Show 20 more|Show all|↑ Show 20 more", "27 unchanged lines|↓ Show 20 more|Show all"], "shown lines stay with the next page");
   check(await scrollerTop(frame) === scrolled, "the next page moves nothing");
   await button("Show all 27 unchanged lines, 2,304 to 2,330").click();
@@ -2655,6 +2662,7 @@ async function unlistedList(page, launch, engine) {
   check(text.includes("2,001 changed files") && text.includes("up to 2,000 changed files") && text.includes("2 MiB"), "total and limits shown");
   check(await frame.locator(".file-button").count() === 0 && !(await frame.locator("body").textContent()).includes("No change"), "not an empty comparison");
   check(await frame.locator(".list-button").count() === 0, "no button to hide a list that is not there");
+  check(await frame.locator(".view-switch").count() === 0, "no view to choose without a list");
   check(await page.locator("#status").textContent() === "Session connected", "session stays connected");
   for (const width of [600, 1280]) {
     await page.setViewportSize({ width, height: 720 });
@@ -2753,7 +2761,7 @@ async function treeComparison({ page, frame, engine, repository: { git, write } 
     await frame.locator("#refresh").click();
     await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
   };
-  const heading = () => frame.locator("#selected-path").textContent();
+  const heading = () => frame.locator(".file-path").textContent();
 
   same(await treeOf(frame), projectTree, "the tree");
   check(await count() === "24", `count ${await count()}`);
@@ -3048,7 +3056,7 @@ async function inOrder(locator, path, what, shortened = false) {
 // What a copy of a selection gives, without the clipboard of the computer: the
 // data that the viewer writes, or else the selected text, which the browser would
 // copy. The event is sent where a browser sends it, at the start of the selection.
-const copyOf = (frame, how) => frame.locator("#selected-path").evaluate((heading, how) => {
+const copyOf = (frame, how) => frame.locator(".file-path").evaluate((heading, how) => {
   const texts = [], walker = document.createTreeWalker(heading, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) texts.push(walker.currentNode);
   const range = document.createRange(), last = texts.at(-1);
@@ -3116,7 +3124,7 @@ async function spacedNames({ page, frame, engine }) {
     await choose(path);
     const name = path.slice(path.lastIndexOf("/") + 1);
     await asWide(frame.locator(`.file-button[title="${path}"] .file-name`), name, "a row");
-    await asWide(frame.locator("#selected-path"), path, "the heading");
+    await asWide(frame.locator(".file-path"), path, "the heading");
     for (const how of ["all", "texts"]) {
       const copied = await copyOf(frame, how);
       check(copied.result === path, `the copied heading of ${JSON.stringify(path)}: ${JSON.stringify(copied)}`);
@@ -3141,7 +3149,7 @@ async function spacedNames({ page, frame, engine }) {
 async function shownAs(frame, path, change) {
   const button = fileButton(frame, path);
   await selectFile(frame, path);
-  const heading = frame.locator("#selected-path");
+  const heading = frame.locator(".file-path");
   check(await heading.textContent() === path && await heading.getAttribute("title") === path && await heading.getAttribute("aria-label") === path, `the heading of ${JSON.stringify(path)}`);
   check(await button.getAttribute("aria-label") === `${path}, ${change}`, `the accessible name of ${JSON.stringify(path)}`);
   check(await button.locator(".file-name").textContent() === path.slice(path.lastIndexOf("/") + 1), `the row of ${JSON.stringify(path)}`);
@@ -3171,7 +3179,7 @@ async function internationalNames({ page, frame, engine }) {
 
   for (const path of internationalPaths) {
     await shownAs(frame, path, "Modified");
-    await inOrder(frame.locator("#selected-path"), path, "the heading at 1280", path.length > 60);
+    await inOrder(frame.locator(".file-path"), path, "the heading at 1280", path.length > 60);
   }
   await shownAs(frame, newForm, "Renamed");
   check(await facts(frame) === `Renamed from ${oldForm}|${sameNames}`, `a rename between forms: ${await facts(frame)}`);
@@ -3209,7 +3217,7 @@ async function internationalNames({ page, frame, engine }) {
     })), `no name paints over another row at ${width}`);
     await inOrder(frame.locator(".folder-name").filter({ hasText: "תיקייה/قسم" }), "docs/مجلد/תיקייה/قسم", `a joined folder at ${width}`);
     await selectFile(frame, deep);
-    await inOrder(frame.locator("#selected-path"), deep, `the heading at ${width}`);
+    await inOrder(frame.locator(".file-path"), deep, `the heading at ${width}`);
     check(await frame.locator(".file-detail").evaluate(node => node.scrollWidth <= node.clientWidth), `the heading fits at ${width}`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -3343,6 +3351,313 @@ async function deepTree(page, launch, engine) {
   }
 }
 
+// US-050: a file as one card. All code is invented.
+const cardNames = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
+// Functions with unchanged lines between them, so that rows of hidden lines and
+// jumps have room. The first one has a line that is wider than any view.
+const cardFile = (count, other, version) => [`const version = ${other ? version : 1};`, ...cardNames.slice(0, count).flatMap((name, at) => [
+  ...Array.from({ length: 24 }, (_, line) => `// ${name} note ${line + 1}`),
+  `function ${name}() {`,
+  ...at === 0 ? [`  const wide = "${"wide words ".repeat(40)}${version}";`] : [],
+  ...Array.from({ length: 8 }, (_, line) => `  const ${name}_${line} = ${line};`),
+  `  return ${version};`,
+  "}",
+])].join("\n") + "\n";
+// The sixth and seventh function are on the second page.
+const pagedFile = version => [
+  ...cardNames.slice(0, 5).flatMap((name, at) => [`function ${name}() {`, ...at === 4 ? Array.from({ length: 2100 }, (_, line) => `  step_${line}(${version});`) : [`  return ${version};`], "}", "const between = 0;"]),
+  ...cardNames.slice(5).flatMap(name => [`function ${name}() {`, `  return ${version};`, "}", "const between = 0;"]),
+].join("\n") + "\n";
+const cardScripts = [["seven.js", 7, true], ["seven-plain.js", 7, false], ["six.js", 6, true], ["six-plain.js", 6, false]];
+
+function prepareCard({ git, write, remove, blob, stage }) {
+  const link = text => blob(text);
+  for (const [name, count, other] of cardScripts) write(name, cardFile(count, other, 1));
+  write("paged.js", pagedFile(1));
+  write("empty.txt", "gone soon\n");
+  write("moved.txt", "moved\n");
+  write("package-lock.json", "{}\n");
+  git("add", "--all");
+  stage([["120000", link("first-target"), "points"], ["160000", "1".repeat(40), "vendor"]]);
+  git("commit", "--quiet", "-m", "card");
+  for (const [name, count, other] of cardScripts) write(name, cardFile(count, other, 2));
+  write("paged.js", pagedFile(2));
+  write("empty.txt", "");
+  write("package-lock.json", "{\"changed\": true}\n");
+  git("add", "--all");
+  git("mv", "moved.txt", "moved here.txt");
+  git("update-index", "--chmod=+x", "moved here.txt");
+  stage([["120000", link("second-target"), "points"], ["160000", "2".repeat(40), "vendor"]]);
+}
+
+async function cardComparison({ page, frame, engine }) {
+  const capturing = visual && engine === "chromium";
+  const shot = async name => {
+    if (!capturing) return;
+    for (const width of [1280, 600]) {
+      await page.setViewportSize({ width, height: 720 });
+      await capture(page, `${name}-${width}`, cardDirectory);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+  };
+  const requests = [];
+  page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/api/rpc")) requests.push(request.postDataJSON().op); });
+  const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
+  const button = name => frame.getByRole("button", { name, exact: true });
+  const card = frame.locator(".card:not([data-decoy])");
+  const panel = frame.locator(".file-detail");
+  const fold = card.locator(".fold");
+  const rows = card.locator(".diff-row, .split-row");
+  const top = () => panel.evaluate(node => node.scrollTo(0, 0));
+  const scrollBy = amount => panel.evaluate((node, amount) => { node.scrollTop = amount; }, amount);
+  // Where the card and its header are, from the top of the panel.
+  const place = () => card.evaluate(node => {
+    const from = node.closest(".file-detail").getBoundingClientRect().top;
+    const header = node.querySelector(".detail-bar").getBoundingClientRect();
+    return { card: Math.round(node.getBoundingClientRect().top - from), header: Math.round(header.top - from), height: Math.round(header.height), cardHeight: Math.round(node.getBoundingClientRect().height) };
+  });
+  // Copies of the card before and after it, as other files would be.
+  const surround = () => card.evaluate(node => {
+    for (const where of ["before", "after"]) {
+      const copy = node.cloneNode(true);
+      copy.setAttribute("data-decoy", "");
+      node[where](copy);
+    }
+  });
+  const alone = () => frame.locator("[data-decoy]").evaluateAll(nodes => nodes.forEach(node => node.remove()));
+  const uniqueIds = () => frame.locator("[id]").evaluateAll(nodes => new Set(nodes.map(node => node.id)).size === nodes.length);
+
+  await selectFile(frame, "seven.js");
+
+  // One frame, with a gray header of 44 pixels and nothing framed inside.
+  const look = await card.evaluate(node => {
+    const style = element => getComputedStyle(element);
+    const framed = [...node.querySelectorAll(".function-list, .diff-table, .notice")].filter(part => style(part).borderLeftWidth !== "0px" || style(part).borderRadius !== "0px");
+    return [style(node).borderTopWidth, style(node).borderTopLeftRadius, style(node).overflowX, style(node).overflowY, style(node.querySelector(".detail-bar")).backgroundColor, framed.length];
+  });
+  same(look, ["1px", "6px", "clip", "clip", "rgb(246, 248, 250)", 0], "the card");
+  same((await place()).height, 44, "the height of the header");
+  check(await uniqueIds(), "no ID twice");
+  check(await frame.locator("#selected-path, #file-content, #more, #load, #closed-file, #rows-shown").count() === 0, "no fixed ID in the card");
+
+  // The header stays at the top, in both views and with wide lines.
+  for (const view of ["Side by side", "Unified"]) {
+    await button(view).click();
+    await top();
+    same((await place()).header, 13, `the header at the top in ${view}`);
+    await scrollBy(500);
+    const docked = await place();
+    check(Math.abs(docked.header) <= 1 && docked.card < 0, `the header is docked in ${view}: ${JSON.stringify(docked)}`);
+    check(await card.locator(".detail-bar").evaluate(node => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)); }), `the header is in front in ${view}`);
+    check(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), `the panel does not scroll sideways in ${view}`);
+    await shot(`${view === "Unified" ? "unified" : "side-by-side"}-docked`);
+    await top();
+    await shot(`${view === "Unified" ? "unified" : "side-by-side"}-top`);
+  }
+  check(await card.locator(".diff-rows").evaluate(node => node.scrollWidth > node.clientWidth), "the unified view has lines wider than the card");
+
+  // The first 5 of more than 6 functions, and `Other` after the button.
+  const entries = () => card.locator(".function-list > li").evaluateAll(nodes => nodes.map(node => node.querySelector(".function-name")?.textContent ?? (node.querySelector(".all-functions") ?? node).textContent.replace(/ [0-9]+ (deletions?|additions?|lines?) .*$/, "")));
+  const five = cardNames.slice(0, 5).map(name => `${name}()`);
+  const other = "Other Outside these functions";
+  for (const [file, count, rest] of [["seven.js", 7, [other]], ["seven-plain.js", 7, []], ["six.js", 6, [other]], ["six-plain.js", 6, []]]) {
+    await selectFile(frame, file);
+    const all = cardNames.slice(0, count).map(name => `${name}()`);
+    same(await entries(), count > 6 ? [...five, `Show all ${count} functions`, ...rest] : [...all, ...rest], `the list of ${file}`);
+    check(await card.locator(".function-row, .gap-name:not(.again)").count() === count, `every function keeps its label: ${file}`);
+    if (count <= 6) continue;
+    if (file === "seven.js") {
+      await shot("seven-functions");
+      await button("Show all 7 functions").click();
+    } else await button("Show all 7 functions").press("Enter");
+    same(await entries(), [...all, ...rest], `all of ${file}`);
+    check(await card.locator(".function-entry").nth(5).evaluate(node => document.activeElement === node), `the focus is on the sixth: ${file}`);
+  }
+
+  // A jump to a function that was not shown, in a card after another one.
+  await selectFile(frame, "seven.js");
+  await button("Show all 7 functions").click();
+  await surround();
+  for (const [index, key] of [[6, undefined], [1, "Enter"]]) {
+    const entry = card.locator("button.function-entry").nth(index);
+    if (key) await entry.press(key); else await entry.evaluate(node => node.click());
+    const jumped = await card.locator(`[data-function="${index}"]`).evaluate(node => {
+      const bar = node.closest(".card").querySelector(".detail-bar").getBoundingClientRect();
+      return { focused: document.activeElement === node, under: Math.round(node.getBoundingClientRect().top - bar.bottom) };
+    });
+    check(jumped.focused && Math.abs(jumped.under) <= 1, `the jump to function ${index} in its own card: ${JSON.stringify(jumped)}`);
+  }
+
+  // A view change and hiding the list keep the first visible line of the card.
+  // Its number is that of the new side, and it is read where it is.
+  const first = () => rows.evaluateAll(nodes => {
+    const edge = nodes[0].closest(".file-detail").getBoundingClientRect().top + 44;
+    const line = nodes.find(node => node.getBoundingClientRect().bottom > edge + 2 && node.querySelector(".new-number").textContent);
+    return { number: line.querySelector(".new-number").textContent, offset: Math.round(line.getBoundingClientRect().top - edge) };
+  });
+  const offsetOf = number => rows.evaluateAll((nodes, number) => {
+    const line = nodes.find(node => node.querySelector(".new-number").textContent === number);
+    return Math.round(line.getBoundingClientRect().top - line.closest(".file-detail").getBoundingClientRect().top - 44);
+  }, number);
+  const scrollToLine = number => rows.filter({ hasText: `const charlie_${number} = ${number};` }).first().evaluate(node => {
+    const panel = node.closest(".file-detail");
+    panel.scrollTop += node.getBoundingClientRect().top - panel.getBoundingClientRect().top - 44;
+  });
+  await alone();
+  await surround();
+  await scrollToLine(6);
+  for (const [name, change] of [["a view change", () => button("Side by side").evaluate(node => node.click())], ["hiding the list", () => button("File list").evaluate(node => node.click())], ["showing the list", () => button("File list").evaluate(node => node.click())]]) {
+    const before = await first();
+    await change();
+    const offset = await offsetOf(before.number);
+    check(Math.abs(offset - before.offset) <= 2, `${name} keeps the line: ${JSON.stringify([before, offset])}`);
+  }
+
+  // The same when the first visible line is a row of hidden lines.
+  await alone();
+  await surround();
+  const gapTop = () => card.locator(".gap-row").nth(3).evaluate(node => Math.round(node.getBoundingClientRect().top - node.closest(".file-detail").getBoundingClientRect().top - 44));
+  await card.locator(".gap-row").nth(3).evaluate(node => { const panel = node.closest(".file-detail"); panel.scrollTop += node.getBoundingClientRect().top - panel.getBoundingClientRect().top - 44; });
+  for (const name of ["Unified", "Side by side"]) {
+    const before = await gapTop();
+    await button(name).evaluate(node => node.click());
+    check(Math.abs(await gapTop() - before) <= 2, `the row of hidden lines stays in ${name}: ${before} and ${await gapTop()}`);
+  }
+
+  // Lines that were shown, in a card after another one.
+  await alone();
+  await surround();
+  const gap = card.locator(".gap-row").nth(2);
+  const closing = await gap.locator(".gap-button").first().getAttribute("aria-label");
+  await gap.locator(".gap-button").first().evaluate(node => { node.focus({ preventScroll: true }); node.click(); });
+  await frame.locator("#status").filter({ hasText: /^Showing / }).waitFor();
+  check(await card.evaluate(node => node.contains(document.activeElement)), `the focus stays in the card after ${closing}`);
+  await alone();
+
+  // Collapsing at the top: only the header, and no request.
+  await top();
+  await button("Show all 7 functions").click({ timeout: 500 }).catch(() => {});
+  const shown = await rows.count();
+  const state = async () => [await rows.count(), await card.locator(".function-list > li").count(), await card.locator(".gap-row").count()];
+  const kept = await state();
+  const sent = requests.length;
+  same([await fold.getAttribute("aria-label"), await fold.getAttribute("aria-expanded")], ["Collapse seven.js", "true"], "the button of an open file");
+  for (const act of [() => fold.click(), () => fold.press("Enter"), () => fold.press("Space")]) {
+    const open = await fold.getAttribute("aria-expanded") === "true";
+    await act();
+    same([await fold.getAttribute("aria-label"), await fold.getAttribute("aria-expanded")], [`${open ? "Expand" : "Collapse"} seven.js`, String(!open)], "the button");
+    check(await card.locator(".facts, .function-list, .diff-table").evaluateAll(nodes => nodes.every(node => node.getClientRects().length === 0)) === open, "only the header of a collapsed file");
+    check(await fold.evaluate(node => document.activeElement === node), "the button keeps the focus");
+    same((await place()).card, 12, "the card at the top");
+    if (open) same((await place()).cardHeight, 46, "the height of a collapsed card");
+    if (open) await shot("collapsed");
+  }
+  // After three presses the file is collapsed. Expanded, everything is as before.
+  await fold.click();
+  same(await state(), kept, "pages, lines and functions are kept");
+  check(shown > 0 && requests.length === sent, "collapsing sends no request");
+
+  // Collapsing with a docked header keeps the card at the top of the panel.
+  for (const act of [() => fold.evaluate(node => node.click()), () => fold.press("Enter")]) {
+    await surround();
+    await card.evaluate(node => { const panel = node.closest(".file-detail"); panel.scrollTop += node.getBoundingClientRect().top - panel.getBoundingClientRect().top + 600; });
+    check(Math.abs((await place()).header) <= 1, `docked before: ${JSON.stringify(await place())}`);
+    await act();
+    const collapsed = await place();
+    check(Math.abs(collapsed.card) <= 1 && collapsed.header - collapsed.card === 1, `the card is at the top: ${JSON.stringify(collapsed)}`);
+    await act();
+    check(Math.abs((await place()).card - collapsed.card) <= 1, "expanding does not move the card");
+    await alone();
+  }
+
+  // Expanding a file that is partly above the panel does not move the panel.
+  await top();
+  await surround();
+  await fold.evaluate(node => node.click());
+  await card.evaluate(node => { const panel = node.closest(".file-detail"); panel.scrollTop += node.getBoundingClientRect().top - panel.getBoundingClientRect().top + 20; });
+  const above = (await place()).card;
+  await fold.evaluate(node => node.click());
+  check(above < -10 && Math.abs((await place()).card - above) <= 1, `expanding keeps the place: ${above} and ${(await place()).card}`);
+  await alone();
+
+  // While a file is read, the list is not available, and does not expand it.
+  const held = gate(call => call.op === "diff:detail");
+  await page.route("**/api/rpc", async route => { await held.hold(route.request().postDataJSON()); await route.continue(); });
+  await fileButton(frame, "six.js").click();
+  await within(held.waiting, 8000);
+  await fold.click();
+  await fileButton(frame, "six.js").evaluate(node => node.click());
+  same(await fold.getAttribute("aria-expanded"), "false", "collapsed while it is read");
+  held.release();
+  await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  same(await fold.getAttribute("aria-expanded"), "false", "collapsed after it is read");
+  await page.unroute("**/api/rpc");
+  await selectFile(frame, "seven.js");
+
+  // The state belongs to the file. Choosing a file in the list expands it.
+  await top();
+  await fold.click();
+  await selectFile(frame, "six.js");
+  same(await fold.getAttribute("aria-expanded"), "true", "another file is open");
+  await selectFile(frame, "seven.js");
+  same(await fold.getAttribute("aria-expanded"), "true", "a chosen file is expanded");
+  await fold.click();
+  await selectFile(frame, "seven.js");
+  same(await fold.getAttribute("aria-expanded"), "true", "the same file chosen again is expanded");
+  await fold.click();
+  await button("Refresh").click();
+  await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+  same(await fold.getAttribute("aria-expanded"), "true", "a refresh expands");
+
+  // A sixth function on a later page is not a button, and gets the focus.
+  await selectFile(frame, "paged.js");
+  await button("Show all 7 functions").click();
+  check(await card.locator(".function-entry").nth(5).evaluate(node => node.localName === "div" && document.activeElement === node), "the focus is on the sixth, which is not loaded");
+  check(await card.locator(".show-more").evaluate(node => document.getElementById(node.getAttribute("aria-describedby")).textContent.startsWith("Showing ")), "the button is described");
+  check(await card.evaluate(node => node.lastElementChild.lastElementChild.lastElementChild.matches(".more-rows")), "`Show more` is at the end of the card");
+  for (let page = 2; page <= 3; page++) {
+    await card.locator(".show-more").click();
+    await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+  }
+  await card.locator(".show-more").waitFor({ state: "detached" });
+  check(await card.locator("button.function-entry").count() === 7, "a loaded function has a button");
+  await card.locator("button.function-entry").nth(6).click();
+  check(await card.locator("[data-function='6']").evaluate(node => document.activeElement === node), "the jump to the seventh");
+
+  // Every kind of detail, and its facts, are in the card.
+  const kinds = [["points", "Symbolic link targets"], ["vendor", "Submodule references"], ["moved here.txt", "Metadata change"],
+    ["empty.txt", null], ["package-lock.json", "Diff not loaded"]];
+  for (const [path, heading] of kinds) {
+    await selectFile(frame, path);
+    check(await frame.locator(".card").count() === 1 && await card.locator(".detail-bar .fold").count() === 1, `a card: ${path}`);
+    check(await card.locator(".facts").count() === await frame.locator(".facts").count() && await card.locator(".notice, .diff-table").count() === await frame.locator(".notice, .diff-table").count(), `facts and details in the card: ${path}`);
+    if (heading) same(await card.locator(".notice h3").textContent(), heading, path);
+    same(await card.locator(".notice").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).borderTopWidth)), await card.locator(".notice").evaluateAll(nodes => nodes.map(() => "0px")), `no inner frame: ${path}`);
+    for (const view of ["Side by side", "Unified"]) check(await button(view).isVisible(), `the view can be chosen: ${path}`);
+    if (path === "package-lock.json") await shot("closed-file");
+    await fold.click();
+    check(await card.locator(".notice, .facts").evaluateAll(nodes => nodes.every(node => node.getClientRects().length === 0)), `collapsed: ${path}`);
+    await fold.click();
+  }
+
+  // The view switch is in the header of the comparison, before `Details`.
+  check(await frame.locator(".viewer-toolbar > .view-switch + .session-details").count() === 1 && await frame.locator(".view-switch").count() === 1, "one view switch, before the details");
+  await selectFile(frame, "seven.js");
+  for (const width of [600, 900, 1100, 1101, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    const line = await firstRowTop(frame);
+    for (const message of messages) {
+      await writeStatus(frame, message);
+      const state = await headerState(frame);
+      check(state.complete && state.inside && state.separate && state.wide && state.titleLines === 1 && state.lines <= 2, `the header at ${width}: ${message}: ${JSON.stringify(state)}`);
+      check(await firstRowTop(frame) === line, `the code moved at ${width}: ${message}`);
+    }
+    await writeStatus(frame, "Comparison ready");
+    check(await frame.locator(".view-switch button").evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height < 40)), `the names of the view switch are one line at ${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+}
+
 async function main() {
   let failed = false;
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {
@@ -3350,7 +3665,10 @@ async function main() {
     let demo;
     let stage = "browser launch";
     try {
-      browser = await engine.launch({ headless: true, timeout: 10000 });
+      // For captures, Chromium draws each frame completely. Redrawing only parts
+      // of one can change the edge of a round corner by one level of color, so
+      // that two immediate captures of one page differ.
+      browser = await engine.launch({ headless: true, timeout: 10000, args: visual && name === "chromium" ? ["--disable-partial-raster"] : [] });
       console.log(name + " " + browser.version());
 
       stage = "malformed launch";
@@ -3440,6 +3758,7 @@ async function main() {
         ["hiding the list of files", ["HEAD", "INDEX"], "HEAD → staged changes", hidingList, prepareTree],
         ["international names", ["HEAD", "INDEX"], "HEAD → staged changes", internationalNames, prepareNames],
         ["names with spaces", ["HEAD", "INDEX"], "HEAD → staged changes", spacedNames, prepareSpaces],
+        ["a file as one card", ["HEAD", "INDEX"], "HEAD → staged changes", cardComparison, prepareCard],
         ["hostile names", ["HEAD", "INDEX"], "HEAD → staged changes", hostileInternationalNames, prepareHostileNames],
         ["hostile and deep names in the tree", ["HEAD", "INDEX"], "HEAD → staged changes", hostileTree, prepareHostileTree],
       ]) {
@@ -3486,8 +3805,11 @@ async function main() {
         stage = "repeated authorized read";
         check(operations.length === 3 && operations.every(item=>item.host), "initial RPCs from host");
         const selected = await selectFile(frame,"src/greeting.ts");
+        await frame.locator(".fold").click();
+        check(await frame.locator(".fold").getAttribute("aria-expanded") === "false", "collapsed before reading again");
         await frame.locator("#read").click();
         await frame.locator("#status").filter({ hasText: "Comparison ready" }).waitFor();
+        check(await frame.locator(".fold").getAttribute("aria-expanded") === "true", "reading again expands");
         check(operations.length === 7 && operations.every(item=>item.host), "repeated RPCs from host");
         check(operations.at(-1).call.fileId === selected, "reread requested previous selected detail");
         check(await frame.locator("#diff").textContent() === "Synthetic comparison A: added greeting", "repeated synthetic text");

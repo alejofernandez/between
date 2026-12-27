@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 
-const built = await build({ stdin: { contents: 'export * from "./src/text-diff.tsx"; export * from "./src/contract.ts"; export * from "./src/context.ts"; export { h, render, options } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
-const { TextDiff, ViewSwitch, joinPage, displayText, addLines, failLines, h, render, options } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const built = await build({ stdin: { contents: 'export * from "./src/text-diff.tsx"; export * from "./src/contract.ts"; export * from "./src/context.ts"; export * from "./src/file-card.tsx"; export { h, render, options } from "preact";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
+const { FileDetail, TextDiff, ViewSwitch, joinPage, displayText, addLines, failLines, h, render, options } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 
 class Node {
   constructor(type, name, data) { this.nodeType = type; this.localName = name; this.data = data; this.childNodes = []; this.parentNode = null; this.attributes = []; this.namespaceURI = "http://www.w3.org/1999/xhtml"; }
@@ -49,7 +49,7 @@ options.vnode = vnode => {
 let number = 0;
 const row = (kind, text, cut = null) => { number++; return { kind, old: kind === "addition" ? null : number, new: kind === "deletion" ? null : number, text, ending: "lf", cut }; };
 const page = (after, total, rows, continues = false) => ({ kind: "text", total, after, outline: null, rest: 0, hunks: [{ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }] });
-const show = (detail, root) => render(h(TextDiff, { detail, loading: false, more() {}, split: false, choose() {} }), root);
+const show = (detail, root) => render(h(TextDiff, { id: "f1", detail, loading: false, more() {}, split: false, choose() {} }), root);
 // US-042: line text as it is shown. A tab and a backslash stay, and each other
 // hidden character is written as `\u{…}`.
 const shownText = text => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char === "\t" ? char : `\\u{${char.codePointAt(0).toString(16)}}`);
@@ -218,7 +218,7 @@ test("the view switch marks the active view", () => {
     assert.deepEqual(group.childNodes.map(button => button.textContent), ["Side by side", "Unified"]);
     assert.deepEqual(group.childNodes.map(button => String(attribute(button, "aria-pressed"))), pressed);
   }
-  // It is in the bar of the file, not in the diff.
+  // It is in the header of the comparison, not in the diff.
   show(joinPage(undefined, page(0, 1, [row("context", "s")])), root);
   assert.equal(root.all("view-switch").length, 0);
 });
@@ -411,4 +411,52 @@ test("a row of hidden lines has its parts in order, and only other rows are rend
   showContext(detail, addLines(undefined, 1, "start", lines(1, 10)), root);
   assert.equal(created.length, 10, "only the new lines");
   assert.equal(root.all("function-row").length, 0);
+});
+
+// US-050: a file as one card.
+const file = (id, name) => ({ id, change: "modified", oldPath: Buffer.from(name).toString("hex"), newPath: Buffer.from(name).toString("hex"), oldMode: "100644", newMode: "100644", closed: null });
+const card = (id, name, detail, extra = {}) => h(FileDetail, { file: file(id, name), shown: detail && { fileId: id, generation: 1, detail }, collapsed: false, fold() {}, loading: false, load() {}, more() {}, show() {}, allowed: true, split: false, ...extra });
+const attributes = (root, name) => nodesOf(root).filter(node => node.nodeType === 1).map(node => node.getAttribute(name) ?? (name === "id" ? node.id : undefined)).filter(Boolean);
+const paged = () => joinPage(undefined, page(0, 5, [row("context", "s")]));
+
+test("two cards in one document have no ID twice, and each names its own parts", () => {
+  const root = new Node(1, "main");
+  render(h("div", {}, card("f1", "a.ts", paged()), card("f2", "b.ts", paged())), root);
+  const ids = attributes(root, "id");
+  assert.equal(new Set(ids).size, ids.length, JSON.stringify(ids));
+  const cards = root.all("card");
+  assert.equal(cards.length, 2);
+  for (const [at, name] of ["a.ts", "b.ts"].entries()) {
+    const [fold] = cards[at].all("fold");
+    assert.deepEqual([attribute(fold, "aria-label"), String(attribute(fold, "aria-expanded"))], [`Collapse ${name}`, "true"]);
+    const [more] = cards[at].all("show-more");
+    assert.deepEqual(attributes(cards[at], "id"), [attribute(more, "aria-describedby")]);
+    assert.equal(cards[at].all("rows-shown").length, 1);
+  }
+});
+
+test("a collapsed card keeps what it has, hidden below its header", () => {
+  const root = new Node(1, "main");
+  render(card("f1", "a.ts", paged(), { collapsed: true }), root);
+  const [fold] = root.all("fold");
+  assert.deepEqual([attribute(fold, "aria-label"), String(attribute(fold, "aria-expanded"))], ["Expand a.ts", "false"]);
+  const [body] = root.all("card-body");
+  assert.notEqual(attribute(body, "hidden"), null);
+  assert.equal(body.all("diff-row").length, 1);
+  render(card("f1", "a.ts", paged()), root);
+  assert.equal(root.all("card-body")[0].getAttribute("hidden"), null);
+});
+
+test("of more than 6 functions the first 5 are shown, and `Other` stays last", () => {
+  const range = { start: 1, count: 1 };
+  const outline = (count, other) => ({ functions: Array.from({ length: count }, (_, index) => ({ name: `f${index + 1}`, container: "", change: "changed", old: range, new: range, additions: 1, deletions: 1 })), other: { additions: other, deletions: 0 } });
+  for (const [count, other, expected] of [[6, 1, [1, 2, 3, 4, 5, 6, "Other"]], [6, 0, [1, 2, 3, 4, 5, 6]], [7, 1, [1, 2, 3, 4, 5, "Show all 7 functions", "Other"]], [7, 0, [1, 2, 3, 4, 5, "Show all 7 functions"]], [1, 0, [1]]]) {
+    const root = new Node(1, "main");
+    show(joinPage(undefined, { ...page(0, 1, [row("context", "s")]), outline: outline(count, other) }), root);
+    const items = root.all("function-list")[0].childNodes.map(item => {
+      const [name] = item.all("function-name");
+      return name ? Number(name.textContent.slice(1, -2)) : item.all("all-functions").length ? item.textContent : "Other";
+    });
+    assert.deepEqual(items, expected, `${count} functions, other ${other}`);
+  }
 });
