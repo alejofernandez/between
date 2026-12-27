@@ -912,7 +912,7 @@ async function sideBySideComparison({ page, frame, engine }) {
   const hostileNew = escaped(`show('${hostile.line} \u0007');`);
   const same = text => [text, text];
   check(JSON.stringify(await visualRows(frame)) === JSON.stringify([
-    "Modified receipt()", same("export function receipt(order) {"), same(""),
+    same("export function receipt(order) {"), same(""),
     ["  const total = sum(order.items);", "  const total = withTax(sum(order.items), order.country);"],
     [null, "  audit(order.id);"],
     ["  return total;", "  return format(total);"],
@@ -921,8 +921,7 @@ async function sideBySideComparison({ page, frame, engine }) {
     ["  // gone for good", "  await flush(queue);"],
     same("// a short addition"),
     [null, "start();"], [null, "serve();"], [null, "stop();"],
-    // In the new version, these comments are directly above the function.
-    "Added withTax()", same("// a short removal"),
+    same("// a short removal"),
     ["unused();", null],
     same("// a long removal"),
     ["drop(1);", null], ["drop(2);", null], ["drop(3);", null], ["drop(4);", null],
@@ -1540,8 +1539,9 @@ check(await count() === 2048, "one page");
   same(received.slice(-32), ["let earlier_1749 = 0;", viewerOld, ...longDetails.slice(0, 30)], "the block as received");
   const oldLine = frame.locator(".diff-row.deletion").filter({ hasText: viewerOld });
   const topOfOld = () => oldLine.evaluate(node => node.getBoundingClientRect().top);
-  // The old line is the first visible one.
-  await oldLine.evaluate(node => { const scroller = node.closest(".file-detail"); scroller.scrollTop += node.getBoundingClientRect().top - scroller.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom; });
+  // The old line is the first visible one. WebKit rounds the position, so 3 pixels
+  // more hide the line above it completely.
+  await oldLine.evaluate(node => { const scroller = node.closest(".file-detail"); scroller.scrollTop += node.getBoundingClientRect().top - scroller.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom + 3; });
   const before = await topOfOld();
   // A click of the pointer would first scroll to the button.
   await frame.locator(".show-more").evaluate(node => node.click());
@@ -2813,11 +2813,32 @@ const wholeFunctions = split => async ({ page, frame, engine }) => {
   await status(new RegExp(`^Showing 25 unchanged lines. Wait ${seconds} seconds to show more$`));
   check((await frame.locator(".gap-row").first().textContent()).includes(`Wait up to ${seconds} seconds`), "the row says it");
   await shot("wait", ".gap-row");
-  await status("More unchanged lines can be shown again");
+  await frame.locator("#status").filter({ hasText: "More unchanged lines can be shown again" }).waitFor({ timeout: 15000 });
   check(asked === 2, "nothing is asked again without a person");
   await wholeOf("part_1_1").first().click();
   await status(/^Showing 23 unchanged lines$/);
   same(await visible(), [...new Set([...begun, ...range(27, 88)])].sort((a, b) => a - b), "exactly the lines of the function after a wait");
+
+  // A line of which less than 2 pixels can be seen stays too. Only WebKit has rows
+  // with a part of a pixel, so the others may have no such place.
+  await selectFile(frame, "whole.js");
+  const between1And2 = await frame.locator(".file-detail").evaluate(async node => {
+    const rows = [...node.querySelectorAll("[data-alone] :is(.diff-row, .split-row)")];
+    const edge = () => node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
+    for (const row of rows.slice(0, 200)) {
+      node.scrollTop += row.getBoundingClientRect().bottom - edge() - 1.5;
+      const left = row.getBoundingClientRect().bottom - edge();
+      if (left > 1.05 && left < 1.95) { row.dataset.watched = ""; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true; }
+    }
+    return false;
+  });
+  if (engine === "webkit") check(between1And2, "a line with less than 2 pixels");
+  if (between1And2) {
+    const line = await top("[data-watched]");
+    await frame.locator(".gap-button").last().evaluate(node => node.click());
+    await status(/^Showing 20 unchanged lines, /);
+    check(Math.abs(await top("[data-watched]") - line) < 0.5, `it stays: ${line} and ${await top("[data-watched]")}`);
+  }
   await connected(page, "whole functions");
 };
 

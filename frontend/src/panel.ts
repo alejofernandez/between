@@ -34,7 +34,7 @@ const cardsOf = (panel: Element) => panel.querySelector(".cards")!.children;
 // gap, or a card. `offset` is from the top of the visible code. `end` is where a
 // card ends, for when it becomes too short to be seen. `followed` is for a card
 // whose header is above the panel, with other cards visible below it.
-type Line = { row: Element; offset: number; gap: string | null; numbers: (string | null | undefined)[] };
+type Line = { row: Element; offset: number; height: number; gap: string | null; numbers: (string | null | undefined)[] };
 type Anchor = { card: Element; offset: number; end?: number; followed?: boolean; line?: Line };
 
 // Where a card is, from the top of the panel.
@@ -56,7 +56,7 @@ function firstVisible(panel: Element): Anchor {
     const gap = row.getAttribute("data-gap");
     // When the gap is closed, its first hidden line takes its place.
     const numbers = gap ? [undefined, row.getAttribute("data-first")] : lineNumbers(row);
-    return { card, offset: offsetOf(panel, card), line: { row, offset: place.top - top, gap, numbers } };
+    return { card, offset: offsetOf(panel, card), line: { row, offset: place.top - top, height: place.height, gap, numbers } };
   }
   const at = Math.min(first, cards.length - 1);
   const offset = offsetOf(panel, cards[at]);
@@ -82,7 +82,7 @@ export function createPlace() {
   // Empty space below the cards, while the code can only stay with it.
   let room = 0;
   // How far the last position is from the wanted one, because of rounding. It is
-  // made good by the next change, so that many of them do not add up.
+  // made good by a later change, so that many of them do not add up.
   let owed = 0;
 
   const find = () => document.querySelector<HTMLElement>(".file-detail") ?? undefined;
@@ -122,12 +122,18 @@ export function createPlace() {
     const height = (row ?? card).getBoundingClientRect().height;
     // The panel itself moves when the list above it is hidden.
     const place = () => row ? row.getBoundingClientRect().top - visibleTop(panel) : offsetOf(panel, card);
-    const wanted = row ? Math.max(whole ? 0 : -Infinity, line!.offset - owed, 2 - height) :
+    // A distance of whole pixels needs no rounding. To make good for an earlier one
+    // would then be a movement of its own, so it waits for another change.
+    const due = (place() - (row ? line!.offset : offset)) % 1 === 0 ? 0 : owed;
+    // A line that became shorter stays in the visible part. Another one does not
+    // move, also if less than 2 pixels of it can be seen.
+    const least = row && height !== line!.height ? 2 - height : -Infinity;
+    const wanted = row ? Math.max(whole ? 0 : -Infinity, line!.offset - due, least) :
       // What follows a card stays. A card that became too short to be seen comes back
       // into view for the person who collapsed it.
-      followed || offset + height < barHeight(panel) + 2 ? (end === undefined ? 0 : end - height - owed) : offset - owed;
+      followed || offset + height < barHeight(panel) + 2 ? (end === undefined ? 0 : end - height - due) : offset - due;
     move(panel, place() - wanted);
-    const rest = place() - wanted;
+    const rest = place() - wanted + owed - due;
     owed = Math.abs(rest) < 1 ? rest : 0;
   }
 
