@@ -20,9 +20,11 @@ export function arrange(block: readonly Row[], pairs: readonly Pair[] | undefine
   const fill = (oldEnd: number, newEnd: number) => {
     while (i < oldEnd || j < newEnd) places.push({ old: i < oldEnd ? old[i++] : undefined, new: j < newEnd ? next[j++] : undefined });
   };
-  for (const [deleted, added] of pairs ?? []) {
+  for (const [deleted, added, olds = 1, news = 1] of pairs ?? []) {
     fill(deleted, added);
     places.push({ old: old[i++], new: next[j++] });
+    // The other lines of a group have nothing beside them.
+    fill(deleted + olds, added + news);
   }
   fill(old.length, next.length);
   return places;

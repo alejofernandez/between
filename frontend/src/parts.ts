@@ -8,7 +8,7 @@ export type Part = { rows: number[] };
 
 // A run of lines of one kind becomes a part of its own from this length.
 const ownPart = 3;
-const word = /[\p{L}\p{Nd}]/u;
+export const word = /[\p{L}\p{Nd}]/u;
 
 // Whether rows of one kind have every line of an added or removed function, with
 // the comments above it. The lines of their side follow each other, so the first
@@ -26,32 +26,34 @@ function holdsFunction(first: Row, last: Row, functions: readonly ChangedFunctio
 // are undefined while the block can continue on a page that is not loaded. The
 // functions are those of the outline, if there is one.
 //
-// Only a pair of two lines with a letter or digit holds its lines together. The
-// lines between such pairs must be of one kind, or nothing is divided: rewritten
-// code has both, and the pairs around it are often chance. A run of one kind is a
-// part of its own from 3 lines, or if it holds a whole added or removed
-// function, so that the function stays together. Inside a part the removed lines
-// come first, so the lines of each kind never change their order.
+// Only a pair or a group with a letter or digit on both sides holds its lines
+// together. The lines between such pairs must be of one kind, or nothing is
+// divided: rewritten code has both, and the pairs around it are often chance. A
+// run of one kind is a part of its own from 3 lines, or if it holds a whole added
+// or removed function, so that the function stays together.
+// Inside a part the removed lines come first, so the lines of each kind never
+// change their order.
 export function blockParts(block: readonly Row[], pairs: readonly Pair[] | undefined, functions: readonly ChangedFunction[] | undefined): Part[] {
   const old: number[] = [];
   const next: number[] = [];
   block.forEach((row, index) => (row.kind === "deletion" ? old : next).push(index));
   const whole = () => [{ rows: block.map((_, index) => index) }];
-  const anchors = (pairs ?? []).filter(([deleted, added]) => word.test(block[old[deleted]].text) && word.test(block[next[added]].text));
+  const named = (rows: number[]) => rows.some(index => word.test(block[index].text));
+  const anchors = (pairs ?? []).filter(([deleted, added, olds = 1, news = 1]) => named(old.slice(deleted, deleted + olds)) && named(next.slice(added, added + news)));
   if (anchors.length === 0) return whole();
   // Where the parts begin and end, as positions among the old and new lines.
   const bounds: Pair[] = [[0, 0]];
   let i = 0;
   let j = 0;
-  for (const [deleted, added] of [...anchors, [old.length, next.length]]) {
+  for (const [deleted, added, olds = 1, news = 1] of [...anchors, [old.length, next.length] as Pair]) {
     const removed = deleted - i;
     const inserted = added - j;
     if (removed > 0 && inserted > 0) return whole();
     const length = removed + inserted;
     const gap = removed > 0 ? old.slice(i, deleted) : next.slice(j, added);
     if (length >= ownPart || (length > 0 && functions && holdsFunction(block[gap[0]], block[gap[length - 1]], functions))) bounds.push([i, j], [deleted, added]);
-    i = deleted + 1;
-    j = added + 1;
+    i = deleted + olds;
+    j = added + news;
   }
   if (bounds.length === 1) return whole();
   bounds.push([old.length, next.length]);

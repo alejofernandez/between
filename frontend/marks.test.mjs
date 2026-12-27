@@ -4,7 +4,7 @@ import test from "node:test";
 import { build } from "esbuild";
 
 const built = await build({ stdin: { contents: 'export * from "./src/marks.ts"; export { joinPage } from "./src/contract.ts";', resolveDir: "." }, bundle: true, write: false, platform: "node", format: "esm" });
-const { markBlock, createMarker, joinPage } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const { compareBlock, markBlock, createMarker, joinPage } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 
 const row = (kind, text, cut = null) => ({ kind, old: null, new: null, text, ending: "lf", cut });
 const del = text => row("deletion", text);
@@ -150,6 +150,7 @@ test("generated blocks: unmarked parts are equal, and marks are ordered and on c
   const words = ["a", "b", "longer_name", "value", " ", "  ", "\t", "(", ")", ",", ";", "=", "é", "𝒜", "🚀"];
   const text = () => Array.from({ length: random(9) }, () => words[random(words.length)]).join("");
   let paired = 0;
+  let grouped = 0;
   for (let run = 0; run < 3000; run++) {
     const old = Array.from({ length: 1 + random(4) }, text);
     // Most added lines are a deleted line with one or two words replaced.
@@ -159,6 +160,8 @@ test("generated blocks: unmarked parts are equal, and marks are ordered and on c
       for (let edit = 1 + random(2); edit > 0; edit--) chars.splice(random(chars.length + 1), random(3), ...words[random(words.length)]);
       return chars.join("");
     });
+    // US-054: groups have their own complete search in groups.test.mjs.
+    if (compareBlock([...old.map(del), ...next.map(add)]).pairs.some(pair => pair.length > 2)) { grouped++; continue; }
     const expected = new Array(old.length + next.length);
     for (const [i, j] of referencePairs(old, next)) {
       [expected[i], expected[old.length + j]] = reference(old[i], next[j]);
@@ -167,6 +170,7 @@ test("generated blocks: unmarked parts are equal, and marks are ordered and on c
     assert.deepEqual([...markBlock([...old.map(del), ...next.map(add)])], [...expected], JSON.stringify([old, next]));
   }
   assert.ok(paired > 1000, "the generator produces pairs in blocks");
+  assert.ok(grouped < 300, `${grouped} blocks with a group`);
 });
 
 // Twice the length of the shared tokens, over the length of all tokens.

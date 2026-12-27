@@ -28,6 +28,7 @@ const treeDirectory = new URL("../../test-results/us-044/", import.meta.url);
 const namesDirectory = new URL("../../test-results/us-045/", import.meta.url);
 const editsDirectory = new URL("../../test-results/us-047/", import.meta.url);
 const namedDirectory = new URL("../../test-results/us-048/", import.meta.url);
+const groupsDirectory = new URL("../../test-results/us-054/", import.meta.url);
 const cardDirectory = new URL("../../test-results/us-050/", import.meta.url);
 const panelDirectory = new URL("../../test-results/us-052/", import.meta.url);
 const wholeDirectory = new URL("../../test-results/us-053/", import.meta.url);
@@ -1562,6 +1563,92 @@ check(await count() === 2048, "one page");
   for (const button of [sideButton, unifiedButton]) {
     await button.click();
     check(await visible(), "the first visible line stays visible");
+  }
+}
+
+// US-054: one line that became several, and several that became one. All code is invented.
+const scrollOld = 'const scroll = () => { if (by !== 0) panel.scrollBy({ top: target - panel.scrollTop, behavior: "instant" }); };';
+const scrollNew = ["const scroll = () => {", "  const by = target - panel.scrollTop;", '  if (by !== 0) panel.scrollBy({ top: by, behavior: "instant" });', "};"];
+const noticeOld = ["notify(", "  session.name,", '  "The panel was moved",', "  target,", ");"];
+const noticeNew = 'notify(session.id, "The panel was moved", target);';
+const importOld = 'import { choose, close, load, open, show } from "./panel.js";';
+const importNew = ["import {", "  choose,", "  close,", "  load,", "  open,", "  show,", '} from "./panel.js";'];
+const splitRest = ["", "// These lines stay as they are.", ""];
+
+function prepareSplit({ git, write }) {
+  write("panel.js", version(scrollOld, splitRest, noticeOld, splitRest, importOld, splitRest));
+  write("paged.js", version(earlierLines(0), scrollOld, viewerBody, laterLines(0)));
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "split");
+  write("panel.js", version(scrollNew, splitRest, noticeNew, splitRest, importNew, splitRest));
+  write("paged.js", version(earlierLines(1), pagedNew, viewerBody, laterLines(1)));
+  git("add", "--all");
+}
+// 28 added lines, so that the first page ends after two of the four lines.
+const pagedNew = [...Array.from({ length: 28 }, (_, index) => `rows.push(${index});`), ...scrollNew];
+
+async function splitLines({ page, frame, engine }) {
+  const capturing = visual && engine === "chromium";
+  const shot = name => capturing ? capture(page, name, groupsDirectory) : undefined;
+  const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
+  const unifiedButton = frame.getByRole("button", { name: "Unified", exact: true });
+  const sideButton = frame.getByRole("button", { name: "Side by side", exact: true });
+  const code = async () => (await visualRows(frame)).filter(row => Array.isArray(row));
+  const unifiedRows = () => frame.locator(".diff-row").evaluateAll(nodes => nodes.map(node => node.querySelector("[data-alone] .line-text").textContent));
+  // The marked text of each line with marks, by its change.
+  const marks = () => frame.locator(".line-text:has(.mark)").evaluateAll(nodes => nodes.map(node =>
+    [node.classList.contains("deletion") ? "-" : "+", ...[...node.querySelectorAll(".mark")].map(mark => mark.textContent)]));
+  const both = line => [line, line];
+  const atTop = async () => {
+    await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+    await frame.locator("body").evaluate(() => { document.activeElement.blur(); getSelection().removeAllRanges(); });
+  };
+
+  await selectFile(frame, "panel.js");
+  same(await code(), [[scrollOld, scrollNew[0]], ...scrollNew.slice(1).map(line => [null, line]), ...splitRest.map(both),
+    [noticeOld[0], noticeNew], ...noticeOld.slice(1).map(line => [line, null]), ...splitRest.map(both),
+    [importOld, importNew[0]], ...importNew.slice(1).map(line => [null, line]), ...splitRest.map(both)], "one line beside the first of several");
+  check(await fits(frame), "a long line beside a short one fits");
+  // The last comma of the call is gone, and that of the import is new.
+  same(await marks(), [["-", "target - panel.scrollTop"], ["+", "const by = target - panel.scrollTop;"], ["+", "by"], ["+", "id"], ["-", "name"], ["-", ","], ["+", ","]], "only what changed is marked");
+  await atTop();
+  await shot("side-by-side");
+  const cell = (side, text) => frame.locator(`.split-row .line-text[data-side=${side}]:not(.empty)`).filter({ hasText: text });
+  same(await dragged(page, frame, cell("new", scrollNew[0]), cell("new", scrollNew[2])), scrollNew.slice(0, 3).join("\n"), "copied from the new side");
+  same(await dragged(page, frame, cell("old", noticeOld[0]), cell("old", noticeOld[3])), noticeOld.slice(0, 4).join("\n"), "copied from the old side");
+  same(await dragged(page, frame, cell("old", scrollOld), cell("old", noticeOld[0])), [scrollOld, ...splitRest, noticeOld[0]].join("\n"), "copied across empty cells");
+
+  await unifiedButton.click();
+  same(await unifiedRows(), [scrollOld, ...scrollNew, ...splitRest, ...noticeOld, noticeNew, ...splitRest, importOld, ...importNew, ...splitRest], "the unified view");
+  await atTop();
+  await shot("unified");
+  const line = text => frame.locator(".diff-row code.line-text").filter({ hasText: text });
+  same(await dragged(page, frame, line(scrollOld), line(scrollNew[2])), [scrollOld, ...scrollNew.slice(0, 3)].join("\n"), "copied from both sides");
+
+  // A group that the second page completes. Until then nothing is matched.
+  for (const [button, rows] of [[unifiedButton, ".diff-row"], [sideButton, ".split-row"]]) {
+    await frame.locator("#refresh").click();
+    await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+    await selectFile(frame, "paged.js");
+    await button.click();
+    // Side by side, the old line stood beside the first added one, which stays.
+    const kept = frame.locator(rows).filter({ hasText: rows === ".diff-row" ? scrollOld : pagedNew[0] });
+    const view = async () => rows === ".diff-row" ? (await unifiedRows()).slice(-31) : (await code()).slice(-30);
+    same(await view(), rows === ".diff-row" ? [scrollOld, ...pagedNew.slice(0, 30)] : pagedNew.slice(0, 30).map((text, index) => [index === 0 ? scrollOld : null, text]), "the block as received");
+    // It is the first visible line.
+    await kept.evaluate(node => { const scroller = node.closest(".file-detail"); scroller.scrollTop += node.getBoundingClientRect().top - scroller.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom; });
+    const top = () => kept.evaluate(node => node.getBoundingClientRect().top);
+    const before = await top();
+    await frame.locator(".show-more").evaluate(node => node.click());
+    await frame.locator(rows).filter({ hasText: scrollNew[2] }).waitFor();
+    check(Math.abs(await top() - before) <= 1, "the first visible line stays in place");
+    const all = rows === ".diff-row" ? await unifiedRows() : await code();
+    const start = all.findIndex(row => String(row).includes(pagedNew[0]));
+    const expected = rows === ".diff-row" ? [...pagedNew.slice(0, 28), scrollOld, ...scrollNew] :
+      [...pagedNew.slice(0, 28).map(text => [null, text]), [scrollOld, scrollNew[0]], ...scrollNew.slice(1).map(text => [null, text])];
+    same(all.slice(start, start + expected.length), expected, "the group once the block is complete");
+    await frame.locator(rows).filter({ hasText: scrollOld }).evaluate(node => node.scrollIntoView({ block: "center" }));
+    await shot(rows === ".diff-row" ? "across-pages-unified" : "across-pages-side-by-side");
   }
 }
 
@@ -4937,6 +5024,7 @@ async function main() {
         ["side by side view", ["HEAD", "INDEX"], "HEAD → staged changes", sideBySideComparison, prepareSides],
         ["functions that changed", ["HEAD", "INDEX"], "HEAD → staged changes", outlineComparison, prepareOutline],
         ["edited lines next to their new version", ["HEAD", "INDEX"], "HEAD → staged changes", editedLines, prepareEdits],
+        ["a line beside the lines it was split into", ["HEAD", "INDEX"], "HEAD → staged changes", splitLines, prepareSplit],
         ["names in the rows of hidden lines", ["HEAD", "INDEX"], "HEAD → staged changes", namedRows, prepareNamed],
         ["unchanged lines on request", ["HEAD", "INDEX"], "HEAD → staged changes", contextComparison, prepareContext],
         ["the wait after many unchanged lines", ["HEAD", "INDEX"], "HEAD → staged changes", contextWait, prepareContext],
