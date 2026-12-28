@@ -44,13 +44,14 @@ Every request must have the exact `Host` of the server and no query string. Both
 
 - The only authority is the name of the tunnel, `<label>.trycloudflare.com`, and the only origin is `https://` with that name. Loopback names are refused. Headers that the edge adds give no authority.
 - The session never has `diff:refresh`, for any endpoints.
+- A page can [continue its session](#continuing-a-shared-session) after a reload. Two more routes, `POST /api/session/challenge` and `POST /api/session/continue`, exist only here. A local session answers `404` to them, and its policy does not list them.
 - A request gets `503` before the session exists, or above 32 requests at once.
 - At most 64 headers and 16 KiB of them, else `431`. A request has 5 seconds, else `408`.
 - Cloudflare ends the encrypted connection, so it can read and change everything, also the ticket and the token.
 
 The host page shows "Shared through Cloudflare" when its address is not `127.0.0.1`.
 
-The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait until both name servers of `trycloudflare.com` have the name and then 1 second more (at most 25 seconds; after that the link is shown with a line that it may need a minute), create the session and the ticket, write what is shared and the address of [the safety page](SAFETY.md) to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. Standard error later says once that the link was opened. No reply tells this.
+The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait until both name servers of `trycloudflare.com` have the name and then 1 second more (at most 25 seconds; after that the link is shown with a line that it may need a minute), create the session and the ticket, write what is shared and the address of [the safety page](SAFETY.md) to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. Standard error later says once that the link was opened, and each time that the visitor continued the session after a reload. Between two of these lines are at least 10 seconds. What happens in the meantime becomes one line with a number. No reply tells any of this.
 
 ### Browser protections
 
@@ -71,14 +72,15 @@ Errors carry no detail, so that they reveal nothing about the session or the rep
 | `404`, `405` | Unknown path, or wrong method |
 | `413`, `431` | Body or headers too large |
 | `500` | Internal error while building a response |
+| `503` | With `--public` only: more than 32 requests at once, no session yet, or a valid request to [continue](#continuing-a-shared-session) while another request still runs |
 
-The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
+The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. While it continues a shared session, it asks again a few times, as described there. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
 
 ## Session
 
 1. `between` captures the comparison first. Later changes in the repository do not change it, unless the user asks for a [refresh](#diffrefresh). Only then does it listen, create the ticket, and print or open `http://127.0.0.1:<port>/#ticket=<64 hex digits>`. The ticket is in the fragment, so the browser does not send it with the page request. The host removes it from the address bar.
 2. The host sends `{"ticket": "<64 hex digits>"}` to `/api/session/redeem` and receives `{"token": "<64 hex digits>"}`. A ticket works once.
-3. The host keeps the token in memory only.
+3. The host keeps the token in memory only. A reload loses it, and only a [shared session](#continuing-a-shared-session) can continue.
 
 | Default lifetime | Value |
 | --- | --- |
@@ -91,6 +93,35 @@ The host treats any error as final. It ends the session in the page and asks for
 If the comparison cannot be captured, `between` prints one line on standard error and exits with a failure code, without a URL. An interruption during the capture does the same.
 
 An `unavailable` detail, unchanged lines that were not sent, a failed refresh or a rejected request does not count as activity. A running request does not extend a lifetime either: when one ends during a refresh, the refresh stops and gets no reply.
+
+### Continuing a shared session
+
+Only with `--public` ([ADR 0039](adr/0039-device-key.md)). A reload loses the token, so the page proves with a signature that it is in the browser that opened the link.
+
+1. Before it redeems the ticket, the host creates an ECDSA key pair on P-256 whose private key cannot be exported, and stores it in IndexedDB. It sends the public key with the ticket: `{"ticket": "<64 hex digits>", "key": "<130 hex digits>"}`. The key is the uncompressed point, 65 bytes that start with `04`, in lowercase. The field can be left out, and then the session cannot continue. A malformed key, or a point that is not on the curve, gets `400`, and the ticket is not used. The key cannot be changed later.
+2. A page without a ticket sends `{"key": "<130 hex digits>"}` to `/api/session/challenge` and receives `{"challenge": "<64 hex digits>"}`. A challenge works once, for 30 seconds, and only the latest one is valid.
+3. The page sends `{"signature": "<128 hex digits>"}` to `/api/session/continue` and receives `{"token": "<64 hex digits>"}`. The signature is ECDSA with SHA-256, as r and s with 32 bytes each. The earlier token stops working at once. The result of work that still runs with it is refused.
+
+The signed text is UTF-8, with a line feed between the lines and none at the end:
+
+```text
+between continue-session v1
+https://<label>.trycloudflare.com
+<challenge, 64 hex digits>
+```
+
+The backend builds this text from its own origin, never from the request.
+
+| Answer | When |
+| --- | --- |
+| `503` | The request is valid, but a request of the session still runs. Nothing changes, and the challenge can still be used |
+| `403` | Everything else: another key, a wrong or malformed signature, no challenge or an old one, no key in the session, or an ended session. A wrong signature uses up the challenge |
+
+Both routes have the same checks as the redemption. Continuing changes no lifetime, scope or allowance, and does not count as activity.
+
+The host asks again after `503`, once each second and at most 35 times. It asks up to 4 times after `403`, with random pauses below a second, because another page of the same browser can replace the challenge. When the challenge is denied to the end, it deletes the key and says that the session has ended. It also deletes the key when the viewer breaks a rule, when a reply is invalid or a request is denied. It keeps the key when the page is closed, when the connection fails, and when the viewer does not start in time. A ticket in the address replaces a stored key.
+
+Only one page can use the session. When a second tab continues it, the next request of the first tab is denied. The first tab then leaves the key to the second one.
 
 ## RPC
 

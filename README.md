@@ -47,7 +47,7 @@ cargo install --path . --locked --root ~/.local --features tunnel
 between HEAD~1 --public
 ```
 
-Between captures the comparison, opens the tunnel, asks Cloudflare's own name servers until its name exists (at most 25 seconds, then it says that the link may need a minute), says what is shared and where to read about the risks, and prints a link. Send that link to one person. It works once and expires after 10 minutes if it is not used. The terminal says when it was opened. The visitor cannot refresh, so they do not see later changes. Press Ctrl+C to stop sharing.
+Between captures the comparison, opens the tunnel, asks Cloudflare's own name servers until its name exists (at most 25 seconds, then it says that the link may need a minute), says what is shared and where to read about the risks, and prints a link. Send that link to one person. It works once and expires after 10 minutes if it is not used. The terminal says when it was opened. The visitor can reload the page in the same browser until the session ends, and the terminal says that too. The visitor cannot refresh, so they do not see later changes. Press Ctrl+C to stop sharing.
 
 **Cloudflare carries the connection and can technically read and change what is shared.** With `WORK`, the comparison includes new files that were never committed. Read [what you share with `--public`](docs/SAFETY.md#when-you-share-with---public) first.
 

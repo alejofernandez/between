@@ -26,7 +26,7 @@ M0 accepts positive integers with explicit units (`s`, `m`, `h`). The ticket lif
 
 Agreed: the idle timer begins on ticket redemption and is reset by successful authenticated and authorized viewer operations. Background health checks, rejected requests and unauthenticated traffic do not reset it. This measures session activity, and the absolute lifetime applies even if an active viewer keeps making requests.
 
-The CLI stays in the foreground while the session is active. Session expiration or termination closes the listener and revokes authorization. If no session is created before ticket expiry, terminate the process. Reloading the browser page requires a new CLI invocation.
+The CLI stays in the foreground while the session is active. Session expiration or termination closes the listener and revokes authorization. If no session is created before ticket expiry, terminate the process. Reloading the browser page requires a new CLI invocation, except [with `--public`](#sharing-with---public).
 
 For controlled termination, report the reason on standard error without exposing credentials. The diagnostic must distinguish unredeemed ticket expiry, idle timeout, maximum session duration, user interruption, and initialization or server failures. For example, `Between stopped: idle timeout (15m).` The exact diagnostic format and exit codes remain technical choices. An abrupt operating-system kill may prevent the CLI from reporting its cause.
 
@@ -50,6 +50,8 @@ between --demo --public --open
 `--public` works with the demo and with every repository comparison. It shares through a Cloudflare quick tunnel and opens no loopback listener. The default ticket lifetime is 10 minutes, within the same limits as above. The session never has `diff:refresh`.
 
 The comparison is captured first. A failed capture opens no tunnel. The link is shown when the name of the tunnel exists. Between asks the two name servers of Cloudflare for `trycloudflare.com` over UDP, never a resolver, because a resolver would remember "not found" for the visitor too. It waits at most 25 seconds after the connection. If the name was not seen, for example because UDP is blocked, the link is shown with one more line: it may need a minute before it works. A tunnel that cannot start is an error, never a local session instead. Before the link, standard error says what is shared, that the working copy is included if a side is `WORK`, that Cloudflare can read and change it, the address of [the safety page](SAFETY.md), and how to stop. There is no question to confirm. Untrusted names in that text are escaped. With `--open`, standard error then says that the link is used up. It says once when the link was opened.
+
+The visitor can reload the page and continue in the same session, within the same limits. Standard error then says `The visitor continued the session after a reload.` Between two such lines are at least 10 seconds. What happens in the meantime becomes one line with the number of times, so that many reloads cannot fill the terminal. A continuation in the last seconds before Ctrl+C may not be reported.
 
 ## Standalone comparison commands (M1 and later)
 

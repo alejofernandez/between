@@ -2,6 +2,8 @@
 
 The viewer uses Preact 11.3.0, TypeScript 5.9.3 and esbuild 0.27.2. The Preact dependency is bundled in the viewer only. The host and viewer share the runtime comparison validator without sharing authority or UI state. The embedded JavaScript includes the Preact MIT license. Rust embeds the generated `src/web/host.js`, `src/web/viewer.js` and `src/web/style.css`; Cargo builds require neither Node nor network access.
 
+`src/device-key.ts` is only for a page that came through the tunnel of `--public`. It stores a key in IndexedDB, with which the host continues the session after a reload ([API](../docs/API.md#continuing-a-shared-session)). A local page never calls it. `revoke` in `src/host.js` deletes the key by default. Only the callers that a reload can repair keep it.
+
 ## Build and verification
 
 Run from the repository root with Node and npm installed:
@@ -124,7 +126,7 @@ The host accepts a request only for a gap in the pages it has checked for that f
 - A screen is compact up to 640 pixels of width or up to 480 pixels of height (US-069). The list is then closed at first, and `File list` opens it over the whole workspace. The code keeps its size and place behind it and is `inert`. Choosing a file closes the list and moves the focus to the button, and so does `Escape`, except in a filter with text. Whether the list is open there and whether it is hidden on a larger screen are kept separately.
 - On a compact screen the bar is one row with buttons of at least 40 pixels, and the status takes no room. A running action, a problem, a wait and an ended session are seen in a strip over the lower edge. Other messages are only for screen readers. Up to 640 pixels of width there is no choice of view and the diff is unified. The chosen view comes back with more room.
 - `Details`, `Refresh` and `Read again` are buttons with a picture, at every size, with their names as `aria-label` and `title`.
-- `overscroll-behavior` stops the pull that reloads the page on a phone, which would end the session.
+- `overscroll-behavior` stops the pull that reloads the page on a phone, which would end a local session and start a shared one again at the top.
 - It shows `Reading changed files… N of M` and displays the list only when complete. For an unlisted comparison it shows the total and the limits, and `Read again` stays available.
 - All files are in one panel, and the list marks the one at its top with `aria-current`. Choosing a file expands it and puts its header at the top of the panel. It can be chosen at any time, and a loaded file is not read again.
 - `Read again` returns an opened file to its closed description, and hides shown lines.

@@ -21,7 +21,7 @@
 | Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata, loose and packed SHA-1 object access, committed revision resolution, and committed, index and working-copy captures. See [ADR 0005](adr/0005-git-library-investigation.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md), [ADR 0009](adr/0009-committed-revision-resolution.md), [ADR 0010](adr/0010-committed-tree-capture.md), [ADR 0011](adr/0011-staged-index-capture.md) and [ADR 0012](adr/0012-working-copy-capture.md) |
 | Frontend | Selected, computed synthetic viewer implemented | Preact, TypeScript and esbuild. See [ADR 0016](adr/0016-frontend-framework-investigation.md), [ADR 0017](adr/0017-synthetic-diff-viewer.md) and [ADR 0018](adr/0018-computed-synthetic-diff-contract.md) |
 | OS sandbox | Future | Deferred until after the initial release |
-| Public tunnel | Optional build, not reviewed independently | `--public` with the Cargo feature `tunnel`: a Cloudflare quick tunnel with `libcfd` instead of the listener, with the same request checks and no refresh. See the [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) and [ADR 0037](adr/0037-public-tunnel-trial.md) |
+| Public tunnel | Optional build, not reviewed independently | `--public` with the Cargo feature `tunnel`: a Cloudflare quick tunnel with `libcfd` instead of the listener, with the same request checks and no refresh. A page can continue its session after a reload. See the [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) and [ADR 0037](adr/0037-public-tunnel-trial.md) |
 | MCP access | Future | Separate threat model required |
 
 The M0 session, transport and synthetic browser flow have automated tests. Full browser boundary and release security acceptance remain pending. See [STATUS.md](STATUS.md) for current evidence and limitations.
@@ -70,7 +70,9 @@ The port is a transport boundary, not a security boundary. The sandbox, CSP, ses
 7. The backend enforces session lifetime, idle timeout, scopes, and resource constraints on every operation.
 8. When an unredeemed ticket or the active session expires, the backend revokes its authority, terminates the CLI process, and closes the listener. Controlled shutdown reports its specific cause without exposing credentials.
 
-The agreed defaults are 60 seconds for the ticket, 2 hours for the absolute session lifetime, and 15 minutes for inactivity. All three are configurable. Refreshing the host page requires a new CLI invocation.
+The agreed defaults are 60 seconds for the ticket, 2 hours for the absolute session lifetime, and 15 minutes for inactivity. All three are configurable. Refreshing the host page requires a new CLI invocation, except with `--public`.
+
+A page that came through the tunnel stores a device key, a private key that scripts can use but not read. Its public key belongs to the session from the redemption on. After a reload the host signs a random challenge and the public origin with it, and the backend gives it a new token in exchange for the old one. The lifecycle of the session decides this under the same lock as every other use of a token, so its deadlines, scopes and allowance stay as they are. A request takes the only worker under that lock too. So a request of the earlier page either runs before the session continues, and the new page waits for it, or it is refused. `ring` checks the signatures. It is only in a build with the `tunnel` feature. See [ADR 0039](adr/0039-device-key.md) and [API.md](API.md#continuing-a-shared-session).
 
 ## Capability model
 

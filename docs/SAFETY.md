@@ -48,6 +48,8 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 | The networks of you and the visitor | That a tunnel to Cloudflare is used, not the content. Your network can also see the random name of the tunnel |
 
 - **The connection is not encrypted from end to end.** If Cloudflare must not see the code, do not use `--public`.
+- **The visitor can reload the page.** For this, their browser keeps a key for the address of the tunnel. Scripts can use this key but not read it. It is of use only until the session ends, but it can stay in the browser after that.
+- **A closed tab can be opened again** in the same browser, until the session ends. So someone else who uses that browser can see the comparison too. The terminal says when the session continued. Reloading gives no extra time.
 - **What was shared cannot be taken back.** Between does not look for secrets. Replace a password that you shared.
 - **`WORK` includes new files that were never committed.** The terminal says so before the link.
 - **A fault in the tunnel library or in Between** could give a stranger what your user account can read, not only the repository. There is no sandbox of the operating system.
@@ -56,7 +58,7 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 - **About your computer.** The tunnel library also sends Cloudflare the address of this computer on its local network, the operating system and the processor type.
 - **Name lookups.** Before the link is shown, Between asks Cloudflare's name servers if the name of the tunnel exists. These queries are not encrypted, so your network sees the random name. The tunnel library can start the system program `scutil` and ask the public name server `1.1.1.1`.
 
-Stop sharing with Ctrl+C. The session also ends after 15 minutes without use, or after 2 hours. You may need the permission of others, such as an employer, before you share. Between cannot check that. The [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) has the details.
+Stop sharing with Ctrl+C. After that, a reload shows nothing. The session also ends after 15 minutes without use, or after 2 hours. You may need the permission of others, such as an employer, before you share. Between cannot check that. The [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) has the details.
 
 ## What is not protected
 
