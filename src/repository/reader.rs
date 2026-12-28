@@ -405,6 +405,14 @@ fn validate_config(
     cancelled: &AtomicBool,
 ) -> Result<u8, ReaderError> {
     budget.check(cancelled)?;
+    // Gitoxide reads these bytes as spaces since 0.63, and refused many such
+    // files before. Refuse them all instead of accepting more than it did.
+    let lone_return = |(at, &byte)| byte == b'\r' && input.get(at + 1) != Some(&b'\n');
+    if input.iter().any(|byte| matches!(byte, 0x0b | 0x0c))
+        || input.iter().enumerate().any(lone_return)
+    {
+        return Err(ReaderError::InvalidConfig);
+    }
     let config = gix_config::File::from_bytes_no_includes(
         input,
         gix_config::file::Metadata::api(),
@@ -479,6 +487,13 @@ fn validate_config(
 fn parse_bool(value: Option<gix_object::bstr::BString>) -> Result<bool, ReaderError> {
     match value {
         None => Ok(true),
+        // Gitoxide also reads numbers such as `0x1` and `1k`. Only the decimal
+        // ones that it read before are accepted.
+        Some(value) if value.iter().any(u8::is_ascii_digit) => std::str::from_utf8(&value)
+            .ok()
+            .and_then(|text| text.parse::<i64>().ok())
+            .map(|number| number != 0)
+            .ok_or(ReaderError::InvalidConfig),
         Some(value) => gix_config::Boolean::try_from(value)
             .map(bool::from)
             .map_err(|_| ReaderError::InvalidConfig),

@@ -101,6 +101,26 @@ fn config_includes_redirections_and_unsupported_formats_are_rejected() {
     }
 }
 
+// Gitoxide reads more than it did. These forms were refused before and stay so.
+#[test]
+fn config_forms_that_were_refused_stay_refused() {
+    let repo = Repo::new();
+    for input in [
+        b"[core]\nbare=0x0\n".as_slice(),
+        b"[core]\nbare=0b0\n",
+        b"[core]\nbare=0k\n",
+        b"[core]\nbare=false\n\x0c\n",
+        b"[core]\nbare=false\nkey=\x0b\x0c\n\x0c\n",
+        b"[core]\nbare=\rfalse\n",
+        b"[core]\nbare=false\nkey=\r\n\r",
+    ] {
+        fs::write(repo.git.join("config"), input).unwrap();
+        expect_open_error(&repo, ReaderError::InvalidConfig);
+    }
+    fs::write(repo.git.join("config"), b"[core]\r\nbare=0\r\n").unwrap();
+    assert!(repo.open().is_ok());
+}
+
 #[test]
 fn worktree_specific_config_is_validated_through_explicit_grants() {
     let fixture = Fixture::new();

@@ -43,3 +43,4 @@ Individual decision records will be added as the design and technical investigat
 - [0035 — Recognize functions with a small scanner](0035-recognize-functions.md)
 - [0036 — Read unchanged lines](0036-context-read.md)
 - [0037 — Trial of a public tunnel](0037-public-tunnel-trial.md)
+- [0038 — Use the current Gitoxide](0038-current-gitoxide.md)
