@@ -110,7 +110,7 @@ These are separate projects, not extensions to enable casually:
 
 - headless, structured access for automation;
 - MCP tools and MCP App hosting;
-- authenticated tunnel access for remote or mobile use;
+- authenticated tunnel access for remote or mobile use, starting with [US-056](stories/US-056.md);
 - OS-level sandboxing;
 - merge conflict detection between branches;
 - higher-level change-comprehension features.
