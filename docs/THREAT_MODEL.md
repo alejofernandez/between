@@ -8,7 +8,7 @@ This is the initial threat model for the planned standalone CLI. It describes th
 
 A user starts Between from a repository or worktree and authorizes a comparison. Between starts one HTTP listener on a dynamic loopback port and returns a single-use launch URL, or opens the browser when requested. A trusted host page authenticates to the Rust backend. It embeds the diff UI in a sandboxed, opaque-origin iframe. The UI requests allowed operations through a controlled message channel.
 
-MCP hosts and OS-level sandboxing are outside this model. Remote access is outside it too, except for the [trial of a public tunnel](#trial-of-a-public-tunnel), which shows only synthetic data.
+MCP hosts and OS-level sandboxing are outside this model. Remote access is outside it too, except for the [trial of a public tunnel](#trial-of-a-public-tunnel), which shows only synthetic data, and the plan for [sharing a real comparison](#sharing-a-real-comparison-through-a-tunnel).
 
 ## Assets
 
@@ -123,6 +123,35 @@ With `--public`, the same process opens connections to Cloudflare, and Cloudflar
 | TP-08 | The edge stores the page or an answer | `Cache-Control: no-store` on every answer | Only what the edge promises to do with it |
 
 A page on the public address is also in a secure context and has a public origin. The protections in the browser were tested on a loopback address. [ADR 0037](adr/0037-public-tunnel-trial.md) has the few checks that the trial repeated on the public address. The isolation checks were not repeated there.
+
+## Sharing a real comparison through a tunnel
+
+This section is for [US-060](stories/US-060.md), which is planned and not built. The threats TP-01 to TP-08 of the trial apply here too. With real code, some of them have other consequences.
+
+**Who decides.** Between does not judge which code may be shared. It says what the risks are, and the person who shares decides for each comparison (maintainer, 2026-12-28). That person may need the permission of others, such as an employer. Between cannot check that.
+
+**Who can see what**
+
+| Who | What they can see or do | What limits it |
+| --- | --- | --- |
+| The visitor | The complete comparison: names of files, the title with the folder and the names of the two sides, all changes, and hidden lines of changed files if the session permits them. They can copy or photograph it | No other file, no refresh, read-only. The end of the session stops new reads, not what they already have |
+| Someone else who opens the link first | The same as the visitor | The link works once and expires. [US-061](stories/US-061.md) would add a confirmation of the person |
+| Cloudflare, and whoever can act through it, such as an attacker inside it or an authority | Everything the visitor receives, the ticket and the session token. They can use the session, and change the page that the visitor sees | **Nothing in Between.** Only the end of the session, and not sharing |
+| A stranger on the Internet | That the address runs Between, and its static page. They can try to overload it | The ticket and the token. A large attack can still block the viewer |
+| Places where the link was sent, such as a chat or a mail service | The link, and with it the comparison if they open it first | Single use and expiry |
+| The network of either person | That a tunnel to Cloudflare or its address is used, not the content | Encryption up to Cloudflare |
+
+**New threats with real code**
+
+| ID | Threat | Expected control | What remains |
+| --- | --- | --- | --- |
+| TP-09 | The comparison holds a secret, such as a password in a change or in a new file | The person sees the comparison before sharing it. The terminal names what is shared | Between does not look for secrets. What was shared cannot be taken back, so a shared secret must be replaced |
+| TP-10 | A fault in the tunnel library or in the server gives a stranger control of the process | Memory-safe code, limits, few features, and a review before a wide use | The process can read what the user can read, not only the repository. There is no sandbox of the operating system |
+| TP-11 | A repository prepared by an attacker is shared, and attacks the browser of the visitor | The same protections as for the local viewer, checked again on the public address | The visitor takes the risk of [ADR 0031](adr/0031-browser-isolation-review.md) too, without having chosen it |
+| TP-12 | The person forgets that a comparison is shared | The lifetimes of the session, and a terminal that says when the link was used | Up to 2 hours of access by default |
+| TP-13 | The visitor believes that the page is private or comes from a trusted place | The page says that it is shared through Cloudflare | Cloudflare could remove that sentence. A name under `trycloudflare.com` proves nothing about who shares |
+
+**What is not claimed.** The tunnel is not end-to-end encrypted. Encrypting the content for the visitor inside the page would not change that, because the page itself comes through Cloudflare, which could change it. A person who does not accept this should not use `--public`.
 
 ## Adversarial test themes
 

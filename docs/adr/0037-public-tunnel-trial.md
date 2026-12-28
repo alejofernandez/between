@@ -39,7 +39,7 @@ Five tunnels were open, each for about 10 seconds to 2 minutes. The browser and 
 The approach works, and `libcfd` is a possible way to do it. It should not be merged as it is. Before a real comparison can be shared:
 
 1. Raise the Rust version of the project, as the maintainer wants for security in any case. Done in [US-058](../stories/US-058.md).
-2. The maintainer decides if Cloudflare may technically read and change the comparisons that are shared. No control of Between prevents it.
+2. Document that Cloudflare can technically read and change the comparisons that are shared, which no control of Between prevents. The person who shares decides (maintainer, 2026-12-28, [US-060](../stories/US-060.md)).
 3. Show the link only when its name exists.
 4. Decide about `scutil` and `1.1.1.1`: accept them, or ask the project for an option.
 5. Read the rest of the library, and check advisories again for the version that is used.
