@@ -72,7 +72,8 @@ export const FileList = memo(function ({ files, active, choose, closed, filter, 
       {files.length > 0 && <input type="search" class="file-filter" aria-label="Filter files" placeholder="Filter files" autocomplete="off" autocapitalize="off" spellcheck={false} value={filter}
         onInput={event => setFilter(event.currentTarget.value)}
         onKeyDown={event => {
-          if (event.key !== "Escape") return;
+          // An empty filter leaves the key to the viewer, which can close the list.
+          if (event.key !== "Escape" || event.currentTarget.value === "") return;
           event.preventDefault();
           setFilter("");
         }} />}

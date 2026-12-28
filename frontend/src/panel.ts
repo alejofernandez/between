@@ -84,6 +84,8 @@ export function createPlace() {
   // How far the last position is from the wanted one, because of rounding. It is
   // made good by a later change, so that many of them do not add up.
   let owed = 0;
+  // What was first visible, for a change of size.
+  let noted: Anchor | undefined;
 
   const find = () => document.querySelector<HTMLElement>(".file-detail") ?? undefined;
   function setRoom(panel: Element, value: number) {
@@ -146,6 +148,18 @@ export function createPlace() {
       left = panel.scrollTop;
       owed = 0;
       return true;
+    },
+    /** Remembers what is first visible, or with `wanted` false forgets it. */
+    note(wanted: boolean) {
+      const panel = wanted ? find() : undefined;
+      noted = panel && firstVisible(panel);
+    },
+    /** `keep` for a change of the size of the window. The code already has its new
+     * width when anyone hears of it, so what was noted before stays in place. */
+    resized(change: () => void) {
+      const panel = find();
+      if (!panel) return change();
+      hold(panel, noted?.card.isConnected ? noted : firstVisible(panel), change, true);
     },
     /** For a panel that was created again. */
     reset() { left = find()?.scrollTop ?? 0; room = 0; owed = 0; },

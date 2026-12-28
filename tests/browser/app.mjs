@@ -34,11 +34,14 @@ const cardDirectory = new URL("../../test-results/us-050/", import.meta.url);
 const panelDirectory = new URL("../../test-results/us-052/", import.meta.url);
 const wholeDirectory = new URL("../../test-results/us-053/", import.meta.url);
 const innerDirectory = new URL("../../test-results/us-055/", import.meta.url);
+const phoneDirectory = new URL("../../test-results/us-069/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
   const child = page.frames().find(frame => frame !== page.mainFrame());
   if (child) await child.evaluate(() => document.fonts.ready);
+  // What was just scrolled into view is painted with the next frames.
+  if (child) await child.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const options = { animations: "disabled", caret: "hide" };
   const first = await page.screenshot(options);
   const second = await page.screenshot(options);
@@ -114,6 +117,15 @@ async function context(browser, callback) {
     const page = await isolated.newPage();
     page.setDefaultTimeout(8000);
     page.setDefaultNavigationTimeout(8000);
+    // US-069: across 640 pixels of width the viewer changes its view, and it hears
+    // of a new size with the next frame. So a resize waits for two frames.
+    const resize = page.setViewportSize.bind(page);
+    page.setViewportSize = async size => {
+      await resize(size);
+      for (const frame of page.frames().filter(frame => frame !== page.mainFrame())) {
+        await frame.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      }
+    };
     await callback(page);
   } finally {
     await isolated.close();
@@ -198,16 +210,21 @@ const kindOf = button => {
 };
 
 // The chosen file is the current one, and its detail is there.
-async function fileShown(frame, button) {
-  await button.and(frame.locator("[aria-current=true]")).waitFor();
+// In a list that is closed, the row of the chosen file is there but not seen.
+async function fileShown(frame, button, state = "visible") {
+  await button.and(frame.locator("[aria-current=true]")).waitFor({ state });
   await frame.locator(`.card[data-file-id="${await button.getAttribute("data-file-id")}"]:not(:has(.loading))`).waitFor();
 }
 
 async function selectFile(frame, path, keyboard = false) {
   const button = fileButton(frame, path);
   check(await button.count() === 1, "unique changed file");
+  // US-069: on a compact screen the list is opened first, and the choice closes it.
+  const list = frame.locator(".list-button[aria-expanded=false]");
+  const compact = await frame.locator("body").evaluate(() => matchMedia("(max-width: 640px), (max-height: 480px)").matches);
+  if (compact && await list.count() === 1) await list.click();
   if (keyboard) await button.press("Enter"); else await button.click();
-  await fileShown(frame, button);
+  await fileShown(frame, button, compact ? "attached" : "visible");
   return await button.getAttribute("data-file-id");
 }
 
@@ -1950,7 +1967,7 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
 
   // The bar. At the top, in the middle and at the end, in a wide and a narrow window.
   await page.setViewportSize({ width: 1280, height: 720 });
-  for (const width of [1280, 600]) {
+  for (const width of [1280, 641, 600]) {
     await page.setViewportSize({ width, height: 720 });
     for (const [path, expected] of [[deepPath, { folderCut: true, nameCut: false }], [widePath, { nameCut: true }], [renamedPath, undefined], ["code.js", { nameCut: false }], ["image.bin", { nameCut: false }]]) {
       await selectFile(frame, path);
@@ -1980,6 +1997,11 @@ async function codeAsItIs({ page, frame, engine, repository: { git } }) {
       if (path === renamedPath) await shot(`rename-${width}`);
     }
     await selectFile(frame, "code.js");
+    if (width <= 640) {
+      await frame.locator(".split-row").first().waitFor({ state: "detached" });
+      await shot(`code-${width}`);
+      continue;
+    }
     await unifiedButton.click();
     await shot(`code-${width}`);
     await sideButton.click();
@@ -2173,6 +2195,26 @@ const headerState = frame => frame.locator(".viewer-toolbar").evaluate(header =>
 // The status text is changed where it is, so that Preact can change it again.
 const writeStatus = (frame, text) => frame.locator("#status").evaluate((node, text) => { node.firstChild.data = text; }, text);
 
+// US-069: every message is complete on a phone, and moves neither code nor bar.
+async function phoneMessages(page, frame) {
+  await page.setViewportSize(phone);
+  await frame.locator(".split-row").first().waitFor({ state: "detached" });
+  const status = frame.locator("#status");
+  // The text is changed where it is, so a quiet message has to be made a seen one.
+  await status.evaluate(node => node.classList.remove("quiet"));
+  const place = await firstRowTop(frame);
+  for (const message of messages) {
+    await writeStatus(frame, message);
+    await seenAsStrip(frame, `the message on a phone: ${message}`);
+    check(await status.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight + 1), `complete on a phone: ${message}`);
+    const bar = await phoneBar(frame);
+    check(bar.oneRow && bar.height <= 48, `the bar with a message: ${JSON.stringify(bar)}`);
+    check(await firstRowTop(frame) === place, `the code moved on a phone: ${message}`);
+  }
+  await writeStatus(frame, "Comparison ready");
+  await status.evaluate(node => node.classList.add("quiet"));
+}
+
 // Where the open panel is, and whether it is in front.
 const panelState = frame => frame.locator(".details-panel").evaluate(panel => {
   const box = panel.getBoundingClientRect();
@@ -2271,8 +2313,10 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
   check(await frame.getByRole("status").count() === 1 && await frame.locator("#status").getAttribute("role") === "status", "announced as a status");
   // US-050: the view switch is in the header, so the status needs its own row
   // in wider windows than before.
-  for (const width of [600, 900, 1100, 1101, 1280]) {
+  await phoneMessages(page, frame);
+  for (const width of [900, 1100, 1101, 1280]) {
     await page.setViewportSize({ width, height: 720 });
+    await frame.locator(".split-row").first().waitFor();
     const place = await firstRowTop(frame);
     for (const message of messages) {
       await writeStatus(frame, message);
@@ -2291,6 +2335,7 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
   check(!await frame.locator("#scopes").isVisible() && !await frame.locator("#comparison").isVisible(), "not shown while closed");
   for (const width of [1280, 900, 600]) {
     await page.setViewportSize({ width, height: 720 });
+    await frame.locator(".split-row").first().waitFor({ state: width > 640 ? "visible" : "detached" });
     const place = await firstRowTop(frame);
     await summary.focus();
     await page.keyboard.press("Enter");
@@ -2349,8 +2394,11 @@ async function slimHeaders({ page, frame, engine, repository: { git, write, conf
     await page.setViewportSize({ width, height: 720 });
     await frame.locator("#refresh").click();
     await frame.locator("#status").filter({ hasText: "such as unresolved conflicts" }).waitFor();
-    const state = await headerState(frame);
-    check(state.complete && state.inside && state.separate, `the failure at ${width}: ${JSON.stringify(state)}`);
+    await frame.locator(".split-row").first().waitFor({ state: width > 640 ? "visible" : "detached" });
+    if (width > 640) {
+      const state = await headerState(frame);
+      check(state.complete && state.inside && state.separate, `the failure at ${width}: ${JSON.stringify(state)}`);
+    } else await seenAsStrip(frame, `the failure at ${width}`);
     const place = await firstRowTop(frame);
     await selectFile(frame, "fresh-plain.txt");
     await selectFile(frame, "middle.txt");
@@ -2385,6 +2433,300 @@ const firstView = width => async (page, launch, engine) => {
     check(await frame.locator(".view-switch").count() === 1, "the buttons stay for every file");
   }
 };
+
+// US-069: on a small screen the code gets the room.
+const phone = { width: 390, height: 664 }, heldSideways = { width: 844, height: 390 };
+// Where the code is, from the top left of the window of the page.
+const codeBox = async frame => {
+  const { x, y, width, height } = await frame.locator(".file-detail").boundingBox();
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+};
+// The bar of the comparison: whether it is one row, and its buttons.
+const phoneBar = frame => frame.locator(".viewer-toolbar").evaluate(header => {
+  const shown = node => node.getClientRects().length > 0;
+  const parts = [...header.children].filter(node => shown(node) && node.id !== "status").map(node => node.getBoundingClientRect());
+  const middle = box => (box.top + box.bottom) / 2;
+  return {
+    height: header.getBoundingClientRect().height,
+    oneRow: parts.every((box, index) => Math.abs(middle(box) - middle(parts[0])) <= 1 && box.right <= innerWidth && (index === 0 || parts[index - 1].right <= box.left)),
+    small: [...header.querySelectorAll("button, summary")].filter(shown).filter(node => node.getBoundingClientRect().width < 40 || node.getBoundingClientRect().height < 40).length,
+  };
+});
+// Whether the status can be seen, and where it then is.
+const statusState = frame => frame.locator("#status").evaluate(node => {
+  const box = node.getBoundingClientRect();
+  return { seen: box.width > 1 && box.height > 1, below: innerHeight - box.bottom, inside: box.left >= 0 && box.right <= innerWidth && box.top > innerHeight / 2, input: getComputedStyle(node).pointerEvents };
+});
+const seenAsStrip = async (frame, name) => {
+  const state = await statusState(frame);
+  check(state.seen && state.inside && state.below <= 16 && state.input === "none", `${name}: ${JSON.stringify(state)}`);
+};
+// Whether the list lies over the whole workspace, and the code is out of reach.
+const coverState = frame => frame.locator(".workspace").evaluate(workspace => {
+  const panel = workspace.querySelector(".file-panel"), detail = workspace.querySelector(".file-detail");
+  const all = workspace.getBoundingClientRect(), box = panel.getBoundingClientRect();
+  return {
+    over: ["left", "top", "width", "height"].every(side => Math.abs(box[side] - all[side]) <= 1),
+    front: [0.1, 0.5, 0.9].every(part => panel.contains(document.elementFromPoint(box.left + box.width * part, box.top + box.height * part))),
+    inert: detail.inert,
+  };
+});
+const overscroll = (locator, side = "Y") => locator.evaluate((node, side) => getComputedStyle(node)[`overscrollBehavior${side}`], side);
+const iconButton = async (locator, name) => check(await locator.count() === 1 && await locator.getAttribute("title") === name && await locator.getAttribute("aria-label") === name &&
+  (await locator.textContent()).trim() === "" && await locator.locator("svg[aria-hidden=true]").count() === 1, `the button with a picture: ${name}`);
+
+// A capture shows the panel with all of its files, as a person sees it.
+async function phoneShot(page, frame, name) {
+  const neighbors = on => frame.locator("html").evaluate((node, on) => node.toggleAttribute("data-neighbors", on), on);
+  await neighbors(true);
+  await frame.locator(".file-detail:not(:has(.card:nth-child(-n + 3) .loading))").waitFor();
+  await capture(page, name, phoneDirectory);
+  await neighbors(false);
+}
+
+// The demo, loaded at the size of a phone.
+async function phoneStart(page, launch, engine) {
+  const capturing = visual && engine === "chromium";
+  await page.setViewportSize(phone);
+  const frame = await ready(page, launch);
+  const toggle = frame.getByRole("button", { name: "File list", exact: true });
+  check(await toggle.getAttribute("aria-expanded") === "false" && !await frame.locator(".file-panel").isVisible(), "the list is closed at first");
+  const code = await codeBox(frame);
+  console.log(`  code at ${phone.width}x${phone.height}: top ${code.y}, height ${code.height}`);
+  check(code.y <= 80 && code.height >= 580 && code.width === phone.width, `the room of the code: ${JSON.stringify(code)}`);
+  const bar = await phoneBar(frame);
+  check(bar.oneRow && bar.height <= 48 && bar.small === 0, `the bar on a phone: ${JSON.stringify(bar)}`);
+  check(!await frame.locator(".view-switch").isVisible(), "no view to choose");
+
+  // The names of the buttons with pictures.
+  await iconButton(frame.locator(".viewer-toolbar summary"), "Details");
+  await iconButton(frame.getByRole("button", { name: "Read again", exact: true }), "Read again");
+
+  // The host bar stays low also when it says that the comparison is shared.
+  const shared = hidden => page.locator("#shared").evaluate((node, hidden) => { node.hidden = hidden; }, hidden);
+  await shared(false);
+  check((await page.locator(".host-bar").boundingBox()).height <= 32 && (await codeBox(frame)).y <= 80, "the host bar of a shared comparison on a phone");
+  await shared(true);
+
+  // A quiet message is for screen readers only.
+  check(await frame.getByRole("status").count() === 1 && await frame.locator("#status").textContent() === "Comparison ready" && !(await statusState(frame)).seen, "a quiet status takes no room");
+  if (capturing) await phoneShot(page, frame, "closed-390");
+
+  await toggle.click();
+  if (capturing) await phoneShot(page, frame, "open-390");
+  const link = fileButton(frame, "src/greeting.ts");
+  await link.click();
+  await frame.locator(".diff-row").first().waitFor();
+  check(await toggle.getAttribute("aria-expanded") === "false" && await frame.locator(".split-row").count() === 0, "unified on a phone");
+
+  // Nothing that scrolls lets a pull reload the page.
+  for (const [name, node] of [["host page", page.locator("html")], ["host body", page.locator("body")], ["viewer", frame.locator("html")], ["viewer body", frame.locator("body")]]) {
+    check(await overscroll(node) === "none", `no reload by a pull: ${name}`);
+  }
+  for (const selector of [".file-detail", ".file-panel", ".details-panel"]) check(await overscroll(frame.locator(selector)) === "contain", `a pull stays in ${selector}`);
+  // Code scrolls sideways alone, and a swipe up and down goes on to the panel.
+  const rows = frame.locator("[data-alone] .diff-rows");
+  check(await overscroll(rows, "X") === "contain" && await overscroll(rows) === "auto", "a swipe on the code");
+
+  await frame.locator(".viewer-toolbar summary").click();
+  const panel = await panelState(frame);
+  check(panel.inside && panel.corners, `Details on a phone: ${JSON.stringify(panel)}`);
+  await frame.locator(".viewer-toolbar summary").click();
+
+  await page.setViewportSize(heldSideways);
+  await frame.locator(".view-switch").waitFor();
+  const low = await codeBox(frame), lowBar = await phoneBar(frame);
+  console.log(`  code at ${heldSideways.width}x${heldSideways.height}: top ${low.y}, height ${low.height}`);
+  check(lowBar.oneRow && lowBar.height <= 48 && lowBar.small === 0 && low.y <= 80 && low.width === heldSideways.width, `held sideways: ${JSON.stringify([lowBar, low])}`);
+  check(await toggle.getAttribute("aria-expanded") === "false", "closed when held sideways");
+  if (capturing) await phoneShot(page, frame, "sideways-844");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await frame.locator(".file-panel").waitFor();
+  await iconButton(frame.locator(".viewer-toolbar summary"), "Details");
+  if (capturing) await phoneShot(page, frame, "large-1280");
+  // Forced colors keep the pictures.
+  await page.emulateMedia({ forcedColors: "active" });
+  for (const button of [frame.locator(".viewer-toolbar summary"), frame.locator("#read")]) {
+    check(await button.evaluate(node => {
+      const picture = node.querySelector("svg");
+      return getComputedStyle(picture.querySelector("path")).stroke === getComputedStyle(node).color && picture.getBoundingClientRect().width >= 14 && getComputedStyle(node).borderTopStyle === "solid";
+    }), "a picture with forced colors");
+  }
+  await page.emulateMedia({ forcedColors: "none" });
+}
+
+async function phoneList({ page, frame, engine, repository: { git, write, conflict } }) {
+  const capturing = visual && engine === "chromium";
+  const large = { width: 1280, height: 720 };
+  const toggle = frame.getByRole("button", { name: "File list", exact: true });
+  const panel = frame.locator(".file-panel");
+  const filter = frame.getByRole("searchbox", { name: "Filter files", exact: true });
+  const focused = () => toggle.evaluate(node => node === document.activeElement);
+  const expanded = async () => await toggle.getAttribute("aria-expanded") === "true";
+  const splitRows = () => frame.locator(".split-row").count();
+  const isOpen = async name => {
+    const state = await coverState(frame);
+    check(await expanded() && await panel.isVisible() && state.over && state.front && state.inert, `${name}: ${JSON.stringify(state)}`);
+  };
+  const isClosed = async name => check(!await expanded() && !await panel.isVisible() && !await frame.locator(".file-detail").evaluate(node => node.inert), name);
+  const size = async (viewport, rows) => {
+    await page.setViewportSize(viewport);
+    await frame.locator(rows).first().waitFor();
+  };
+  // The first line below the bar of the file, and how far it is from the bar.
+  const place = () => frame.locator(".file-detail").evaluate(scroller => {
+    const top = scroller.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
+    const row = [...scroller.querySelectorAll("[data-alone] .diff-row, [data-alone] .split-row")].find(row => row.getBoundingClientRect().bottom > top + 1);
+    return [row.querySelector(".new-number").textContent || row.querySelector(".old-number").textContent, Math.round(row.getBoundingClientRect().top - top)];
+  });
+  const open = async () => { await toggle.click(); await isOpen("opened with the button"); };
+
+  await selectFile(frame, "src/session/mod.rs");
+  check(await splitRows() > 0, "side by side at first");
+  // The same line stays first, although the two sides wrap when they get narrow.
+  await frame.locator(".file-detail").evaluate(node => {
+    const bar = node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
+    node.scrollTop += node.querySelectorAll("[data-alone] .split-row")[40].getBoundingClientRect().top - bar;
+  });
+  const [line] = await place();
+  await size(phone, ".diff-row");
+  check(await splitRows() === 0, "unified on a narrow screen");
+  same((await place())[0], line, "the line, after the screen got narrow");
+  await size(large, ".split-row");
+  same((await place())[0], line, "the line, side by side again");
+  await size(phone, ".diff-row");
+  await isClosed("closed on a phone");
+
+  // Opening and closing do not move the code.
+  await frame.locator(".file-detail").evaluate(node => {
+    const bar = node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
+    const rows = node.querySelectorAll("[data-alone] .diff-row");
+    node.scrollTop += rows[Math.floor(rows.length / 2)].getBoundingClientRect().top - bar + 7;
+  });
+  const before = await place(), box = await codeBox(frame);
+  const unmoved = async name => {
+    same(await place(), before, `the line, ${name}`);
+    same(await codeBox(frame), box, `the size of the code, ${name}`);
+  };
+  await open();
+  check(await focused(), "the button keeps the focus");
+  await unmoved("with the list open");
+  check(await frame.locator("[data-alone] .fold").evaluate(node => { node.focus(); return document.activeElement !== node; }), "the covered code cannot be focused");
+  check(await filter.evaluate(node => getComputedStyle(node).fontSize === "16px"), "a filter that a phone does not enlarge");
+  check(await overscroll(panel) === "contain", "a pull stays in the list");
+
+  // Escape clears a filter that has text, and else closes the list.
+  await filter.fill("mod");
+  await filter.press("Escape");
+  check(await filter.inputValue() === "" && await expanded(), "Escape clears the filter first");
+  await filter.press("Escape");
+  await isClosed("Escape closes from the empty filter");
+  check(await focused(), "the focus after Escape");
+  await unmoved("after closing");
+  await open();
+  await page.keyboard.press("Escape");
+  await isClosed("Escape closes from the button");
+
+  // A folder and the filter do not close it, the button does.
+  await open();
+  await folder(frame, "web").click();
+  await isOpen("a folder keeps it open");
+  await folder(frame, "web").click();
+  await filter.fill("README");
+  await isOpen("the filter keeps it open");
+  await filter.fill("");
+  await toggle.click();
+  await isClosed("closed with the button");
+  await unmoved("after closing with the button");
+
+  // A chosen file closes the list, and is at the top. Every card is in the panel
+  // here, so that there is room to move.
+  const neighbors = on => frame.locator("html").evaluate((node, on) => node.toggleAttribute("data-neighbors", on), on);
+  await neighbors(true);
+  for (const [path, keyboard] of [["README.md", false], ["src/session/mod.rs", true]]) {
+    await open();
+    if (keyboard) await fileButton(frame, path).press("Enter"); else await fileButton(frame, path).click();
+    await isClosed(`closed by the choice of ${path}`);
+    check(await focused(), "the focus goes to the list button");
+    const card = frame.locator(`.file-detail [data-file-id][aria-label="${path}"]`);
+    await card.locator(".loading").waitFor({ state: "detached" });
+    check(await card.evaluate(node => Math.abs(node.getBoundingClientRect().top - node.closest(".file-detail").getBoundingClientRect().top) < 1), `${path} is at the top`);
+  }
+  await neighbors(false);
+
+  // Each size keeps its own state of the list.
+  await open();
+  await size(large, ".split-row");
+  check(await panel.isVisible() && await expanded() && !(await coverState(frame)).inert && !(await coverState(frame)).over, "a list that was open is beside the code, not over it");
+  check(await frame.getByRole("button", { name: "Side by side", exact: true }).getAttribute("aria-pressed") === "true", "side by side comes back");
+  await toggle.click();
+  await isClosed("hidden on a large screen");
+  await size(phone, ".diff-row");
+  await isOpen("still open on a phone, although hidden on a large screen");
+  await toggle.click();
+  await size(large, ".split-row");
+  await isClosed("still hidden on a large screen, although closed on a phone");
+  await toggle.click();
+  await size(phone, ".diff-row");
+  await isClosed("still closed on a phone, although shown on a large screen");
+  await size(large, ".split-row");
+  check(await panel.isVisible() && await expanded(), "shown on a large screen");
+
+  // A low screen is compact, and has room for two columns.
+  await page.setViewportSize(heldSideways);
+  await frame.locator(".file-panel").waitFor({ state: "hidden" });
+  check(await splitRows() > 0 && await frame.locator(".view-switch").isVisible(), "side by side when held sideways");
+  await size(phone, ".diff-row");
+  // A choice of unified on a large screen stays.
+  await size(large, ".split-row");
+  await frame.getByRole("button", { name: "Unified", exact: true }).click();
+  await size(phone, ".diff-row");
+  await size(large, ".diff-row");
+  check(await splitRows() === 0, "the chosen view comes back");
+  await size(phone, ".diff-row");
+
+  // An action of the person is seen while it runs, and its quiet end is not.
+  let hold;
+  await page.route("**/api/rpc", async route => { await hold?.(route.request().postDataJSON()); await route.continue(); });
+  const held = gate(call => call.op === "diff:refresh");
+  hold = held.hold;
+  await iconButton(frame.getByRole("button", { name: "Refresh", exact: true }), "Refresh");
+  const still = await codeBox(frame);
+  await open();
+  await frame.locator("#refresh").click();
+  await within(held.waiting, 8000);
+  await frame.locator("#status").filter({ hasText: "Refreshing comparison…" }).waitFor();
+  await seenAsStrip(frame, "a refresh that runs is seen");
+  same(await codeBox(frame), still, "the status moves no code");
+  held.release();
+  await frame.locator("#status").filter({ hasText: "Comparison refreshed" }).waitFor();
+  check(!(await statusState(frame)).seen, "a quiet end is not seen");
+  await isOpen("open after a refresh");
+  await toggle.click();
+
+  // An empty comparison has no list to open.
+  hold = undefined;
+  git("reset", "--quiet", "HEAD");
+  await open();
+  await frame.locator("#refresh").click();
+  await frame.locator(".empty-detail").filter({ hasText: "No changes to display" }).waitFor();
+  check(await toggle.count() === 0 && !await panel.isVisible(), "no list over an empty comparison");
+  git("add", "--all");
+  await frame.locator("#refresh").click();
+  await frame.locator(".file-detail .diff-row").first().waitFor({ state: "attached" });
+  await isClosed("closed after an empty comparison");
+
+  // A problem stays visible.
+  conflict("conflicted.txt");
+  const kept = await codeBox(frame);
+  await frame.locator("#refresh").click();
+  await frame.locator("#status").filter({ hasText: "such as unresolved conflicts" }).waitFor();
+  await seenAsStrip(frame, "a problem is seen");
+  same(await codeBox(frame), kept, "a problem moves no code");
+  if (capturing) await phoneShot(page, frame, "problem-390");
+  await open();
+  await seenAsStrip(frame, "a problem over the list");
+}
 
 // Generated RPC responses for lists the synthetic demo does not contain. The
 // actual host and viewer validate them; the backend paging has its own HTTP test.
@@ -2753,13 +3095,16 @@ async function contextComparison({ page, frame, engine }) {
   await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
   await shot("unavailable");
 
-  // A narrow window.
+  // A narrow window, where a problem is seen over the lower edge. Side by side
+  // needs more than 640 pixels.
   await page.setViewportSize({ width: 600, height: 720 });
-  for (const split of [false, true]) {
-    await button(split ? "Side by side" : "Unified").click();
+  await seenAsStrip(frame, "lines that cannot be shown are seen");
+  for (const [width, split] of [[600, false], [641, true]]) {
+    await page.setViewportSize({ width, height: 720 });
+    if (split) await button("Side by side").click();
     await scrollTo(frame, "[data-gap='46']", null, 200);
     check(await frame.locator("body").evaluate(() => document.documentElement.scrollWidth <= innerWidth) && await frame.locator(".gap-row button").evaluateAll(nodes => nodes.every(node => { const box = node.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; })), "every button is in a narrow window");
-    await shot(`${split ? "side-by-side" : "unified"}-600`);
+    await shot(`${split ? "side-by-side" : "unified"}-${width}`);
   }
 }
 const scrollerTop = frame => frame.locator(".file-detail").evaluate(node => node.scrollTop);
@@ -2779,6 +3124,10 @@ async function contextWait({ page, frame, engine }) {
   check(seconds >= 5 && seconds <= 12, "the time that the lines need");
   const disabled = () => frame.locator(".gap-button, .expand").evaluateAll(nodes => nodes.length > 0 && nodes.every(node => node.getAttribute("aria-disabled") === "true"));
   check(await disabled() && await last.evaluate(node => document.activeElement === node), "every button is disabled, and the focus stays");
+  // US-069: a wait is seen on a small screen.
+  await page.setViewportSize(phone);
+  await seenAsStrip(frame, "a wait is seen");
+  await page.setViewportSize({ width: 1280, height: 720 });
   if (visual && engine === "chromium") { await frame.locator(".gap-row").scrollIntoViewIfNeeded(); await capture(page, "wait", contextDirectory); }
   const sent = calls.filter(op => op === "context:read").length;
   await last.press("Enter");
@@ -2795,6 +3144,8 @@ async function contextWait({ page, frame, engine }) {
   check(Date.now() - started >= seconds * 1000 - 500, "the buttons wait long enough");
   await frame.getByRole("button", { name: "Show all 12 unchanged lines, 703 to 714" }).click();
   await frame.locator("#status").filter({ hasText: "Showing 12 unchanged lines, 703 to 714" }).waitFor();
+  await page.setViewportSize(phone);
+  check(!(await statusState(frame)).seen, "lines that arrived are not announced on a small screen");
   check(await page.locator("#status").textContent() === "Session connected", "the session goes on");
 }
 
@@ -3139,6 +3490,8 @@ async function largeList(page, launch, engine) {
   // longest count.
   const filter = frame.getByRole("searchbox", { name: "Filter files", exact: true });
   await filter.fill("file-");
+  await page.setViewportSize({ width: 640, height: 720 });
+  await frame.getByRole("button", { name: "File list", exact: true }).click();
   for (const width of [640, 320]) {
     await page.setViewportSize({ width, height: 720 });
     const head = await listHead(frame);
@@ -3163,11 +3516,12 @@ async function unlistedList(page, launch, engine) {
   check(await frame.locator(".list-button").count() === 0, "no button to hide a list that is not there");
   check(await frame.locator(".view-switch").count() === 0, "no view to choose without a list");
   check(await page.locator("#status").textContent() === "Session connected", "session stays connected");
-  for (const width of [600, 1280]) {
-    await page.setViewportSize({ width, height: 720 });
-    const state = await headerState(frame);
-    check(state.complete && state.inside && state.separate && (width < 901 || state.height <= 48), `the header without a list at ${width}: ${JSON.stringify(state)}`);
-  }
+  await page.setViewportSize({ width: 600, height: 720 });
+  const bar = await phoneBar(frame);
+  check(bar.oneRow && bar.height <= 48 && bar.small === 0 && !(await statusState(frame)).seen, `the header without a list at 600: ${JSON.stringify(bar)}`);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const state = await headerState(frame);
+  check(state.complete && state.inside && state.separate && state.height <= 48, `the header without a list at 1280: ${JSON.stringify(state)}`);
   if (visual && engine === "chromium") await capture(page, "list-unlisted", listDirectory);
   await frame.locator("#read").click();
   await ready();
@@ -3358,9 +3712,13 @@ async function treeComparison({ page, frame, engine, repository: { git, write } 
     check((await listState(frame)).width === expected, `the width at ${width}: ${(await listState(frame)).width}`);
   }
   await page.setViewportSize({ width: 600, height: 720 });
-  check((await listState(frame)).above, "above the code up to 640 pixels");
+  await frame.locator(".file-panel").waitFor({ state: "hidden" });
+  await frame.locator(".list-button").click();
+  const covering = await coverState(frame);
+  check(covering.over && covering.front, `over the code up to 640 pixels: ${JSON.stringify(covering)}`);
   const narrow = await listHead(frame);
   check(narrow.height <= 41 && narrow.oneRow && narrow.complete && narrow.margin === "40px", `one row above the files at 600: ${JSON.stringify(narrow)}`);
+  await frame.locator(".list-button").click();
   await page.setViewportSize({ width: 1280, height: 720 });
 
   // Forced colors keep the icon of the button and the mark.
@@ -3389,7 +3747,7 @@ async function hidingList({ page, frame, engine, repository: { git } }) {
   await selectFile(frame, "src/session/mod.rs");
 
   for (const view of ["Side by side", "Unified"]) {
-    for (const width of [1280, 900, 600]) {
+    for (const width of [1280, 900, 641]) {
       await page.setViewportSize({ width, height: 720 });
       await frame.getByRole("button", { name: view, exact: true }).click();
       const scroller = frame.locator(".file-detail");
@@ -3413,7 +3771,7 @@ async function hidingList({ page, frame, engine, repository: { git } }) {
       check(shown.shown && await focused() && await toggle.getAttribute("aria-expanded") === "true", "shown again with the keyboard");
       const again = await place();
       check(again[0] === after[0] && Math.abs(again[1] - Math.max(after[1], 2 - again[2])) <= 1, `reading place when showing, ${view} at ${width}: ${after} to ${again}`);
-      check(width > 640 ? !shown.above : shown.above, `the place of the list at ${width}`);
+      check(!shown.above, `the list is beside the code at ${width}`);
     }
   }
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -3461,6 +3819,7 @@ async function hostileTree({ page, frame, engine }) {
   check((await fileButton(frame, deepest).getAttribute("class")).includes("depth-8") && await frame.locator(".file-list [class*=depth-9]").count() === 0, "at most 8 levels");
   for (const width of [1280, 600]) {
     await page.setViewportSize({ width, height: 720 });
+    if (width <= 640) await frame.locator(".list-button").click();
     const state = await listState(frame);
     same(state.heights, [28], `one line for each row at ${width}`);
     check(!state.sideways, `no sideways scroll at ${width}`);
@@ -3707,6 +4066,7 @@ async function internationalNames({ page, frame, engine }) {
   const deep = "docs/مجلد/תיקייה/قسم/ملف 2024.txt";
   for (const width of [1280, 600]) {
     await page.setViewportSize({ width, height: 720 });
+    if (width <= 640) await frame.locator(".list-button").click();
     const state = await listState(frame);
     same(state.heights, [28], `one line for each row at ${width}`);
     check(!state.sideways, `no sideways scroll at ${width}`);
@@ -3773,6 +4133,7 @@ async function hostileInternationalNames({ page, frame, engine }) {
   check(await facts(frame) === "", "no fact for a written-out name");
   for (const width of [1280, 600]) {
     await page.setViewportSize({ width, height: 720 });
+    if (width <= 640) await frame.locator(".list-button").click();
     same((await listState(frame)).heights, [28], `one line for each row at ${width}`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -4129,8 +4490,10 @@ async function cardComparison({ page, frame, engine }) {
   // The view switch is in the header of the comparison, before `Details`.
   check(await frame.locator(".viewer-toolbar > .view-switch + .session-details").count() === 1 && await frame.locator(".view-switch").count() === 1, "one view switch, before the details");
   await selectFile(frame, "seven.js");
-  for (const width of [600, 900, 1100, 1101, 1280]) {
+  await phoneMessages(page, frame);
+  for (const width of [900, 1100, 1101, 1280]) {
     await page.setViewportSize({ width, height: 720 });
+    await frame.locator(".split-row").first().waitFor();
     const line = await firstRowTop(frame);
     for (const message of messages) {
       await writeStatus(frame, message);
@@ -5020,17 +5383,20 @@ async function panelCaptures({ page, frame, engine }) {
   await idle();
   for (const width of [1280, 600]) {
     await page.setViewportSize({ width, height: 720 });
-    for (const split of [true, false]) {
+    // Up to 640 pixels there is one view.
+    for (const split of width > 640 ? [true, false] : [false]) {
       const shot = async name => { await inside(() => window.tools.frames(2)); await capture(page, `${name}-${split ? "side-by-side" : "unified"}-${width}`, panelDirectory); };
       const scrollToFile = (number, below) => inside(([path, below]) => { const { tools } = window; tools.panel().scrollTop += tools.from(tools.cards().find(card => card.getAttribute("aria-label") === path)) - below; }, [nameOf(number), below]);
       const place = async (number, below) => { for (let turn = 0; turn < 3; turn++) { await scrollToFile(number, below); await inside(() => window.tools.frames(2)); await idle(); } };
-      await frame.getByRole("button", { name: split ? "Side by side" : "Unified", exact: true }).click();
+      if (width > 640) await frame.getByRole("button", { name: split ? "Side by side" : "Unified", exact: true }).click();
       await refreshed(frame);
       await inside(() => { window.tools.panel().scrollTop = 0; });
       await idle();
       await shot("start");
       await place(2, 24);
       await shot("next-file");
+      // There the list is opened first, and the choice closes it.
+      if (width <= 640) await frame.locator(".list-button").click();
       await frame.locator(".file-button").and(frame.getByTitle(nameOf(68), { exact: true })).click();
       await idle();
       await shot("jump");
@@ -5122,7 +5488,7 @@ async function main() {
       for (const [title, scenario] of [["2,000 file list through generated pages", largeList], ["2,000 files in one panel", largePanel], ["unlisted comparison state", unlistedList], ["closed files", closedFiles], ["long diff in pages", longDiff],
         ["the deepest tree through generated pages", deepTree],
         ["2,000 long Korean names through generated pages", koreanList],
-        ["first view at 1099 pixels", firstView(1099)], ["first view at 1100 pixels", firstView(1100)]]) {
+        ["first view on a phone", phoneStart], ["first view at 1099 pixels", firstView(1099)], ["first view at 1100 pixels", firstView(1100)]]) {
         stage = title;
         demo = await startDemo();
         await context(browser, page => scenario(page, demo.launch, name));
@@ -5155,6 +5521,7 @@ async function main() {
         ["headers that give space to the code", ["HEAD", "INDEX"], "HEAD → staged changes", slimHeaders, prepareHeaders],
         ["the changed files as a tree", ["HEAD", "INDEX"], "HEAD → staged changes", treeComparison, prepareTree],
         ["hiding the list of files", ["HEAD", "INDEX"], "HEAD → staged changes", hidingList, prepareTree],
+        ["the list and the bar on a phone", ["HEAD", "INDEX"], "HEAD → staged changes", phoneList, prepareTree],
         ["international names", ["HEAD", "INDEX"], "HEAD → staged changes", internationalNames, prepareNames],
         ["names with spaces", ["HEAD", "INDEX"], "HEAD → staged changes", spacedNames, prepareSpaces],
         ["a file as one card", ["HEAD", "INDEX"], "HEAD → staged changes", cardComparison, prepareCard],

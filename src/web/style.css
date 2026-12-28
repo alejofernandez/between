@@ -223,6 +223,30 @@ div.function-entry:focus { outline: 2px solid #0969da; outline-offset: -2px; }
 /* The status has its own row, with room for two lines, so that no longer message
    moves the code. Beside the title and the buttons it needs a wide window. */
 @media (max-width: 1100px) { .viewer-toolbar { flex-wrap: wrap; padding-top: 6px; row-gap: 6px; } .viewer-status { order: 1; flex-basis: 100%; max-width: none; min-height: 38px; } }
-@media (max-width: 640px) { .function-entry { grid-template-columns: 74px minmax(0, 1fr); } .function-entry > :nth-child(n+3) { grid-column: 2; text-align: left; } .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100px, 35%) minmax(0, 1fr); } .file-panel { border-right: 0; border-bottom: 1px solid #d0d7de; } .facts { padding-inline: 12px; } .card { margin: 12px; } }
-/* Above the code the list is low, so the count and the filter share a row. */
-@media (max-width: 640px) { .file-panel { --list-head: 40px; } .file-head { display: flex; align-items: center; } .file-panel h2 { flex: none; gap: 8px; padding: 0 8px 0 12px; white-space: nowrap; } .file-filter { flex: 1; width: auto; min-width: 0; margin: 0 8px 0 0; } }
+/* One column, also if two were chosen: the viewer then shows the unified view. */
+@media (max-width: 640px) { .view-switch { display: none; } .function-entry { grid-template-columns: 74px minmax(0, 1fr); } .function-entry > :nth-child(n+3) { grid-column: 2; text-align: left; } .facts { padding-inline: 12px; } .card { margin: 12px; } }
+/* US-069: a compact screen, where the code gets the room. It comes after the
+   rules for the widths, and wins over them. */
+@media (max-width: 640px), (max-height: 480px) {
+  /* One line also when the bar says that the comparison is shared. */
+  .host-bar { gap: 10px; padding-inline: 10px; }
+  .host-bar h1, #shared { flex: none; }
+  /* One row, with buttons that a finger can hit. */
+  .viewer-toolbar { flex-wrap: nowrap; gap: 8px; padding: 0 8px; }
+  .viewer-toolbar :is(.list-button, .icon-button) { width: 40px; height: 40px; }
+  .view-switch { padding: 0; }
+  .view-switch button { min-width: 40px; min-height: 40px; }
+  .details-panel { right: 8px; width: min(460px, calc(100% - 16px)); }
+  /* The status takes no room. It lies over the lower edge and lets input pass. */
+  .viewer-status { position: fixed; z-index: 11; right: 8px; bottom: 8px; left: 8px; max-width: none; padding: 8px 12px; background: #fff; border: 1px solid #8c959f; border-radius: 6px; box-shadow: 0 8px 24px #1f23282e; pointer-events: none; }
+  .viewer-status.quiet { right: auto; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }
+  /* The list and the code share one place, so the code keeps its size. */
+  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .workspace > * { grid-area: 1 / 1; }
+  /* Above the bars of the files. The count and the filter share a row. */
+  .file-panel { --list-head: 40px; z-index: 3; border-right: 0; }
+  .file-head { display: flex; align-items: center; }
+  .file-panel h2 { flex: none; gap: 8px; padding: 0 8px 0 12px; white-space: nowrap; }
+  /* Safari on a phone enlarges the page for a smaller font. */
+  .file-filter { flex: 1; width: auto; min-width: 0; height: 32px; margin: 0 8px 0 0; font-size: 16px; }
+}

@@ -15,6 +15,8 @@ type Props = {
   busyFile?: string;
   split: boolean;
   allowed: boolean;
+  /** Whether the list of files lies over the cards. */
+  covered: boolean;
   wait?: number;
   /** The visible part can be another one, or the cards have another height. */
   look: () => void;
@@ -22,7 +24,7 @@ type Props = {
   touch: () => void;
 } & CardActions;
 
-export const Cards = memo(function ({ files, details, collapsed, busy, busyFile, split, allowed, wait, look, touch, ...actions }: Props) {
+export const Cards = memo(function ({ files, details, collapsed, busy, busyFile, split, allowed, covered, wait, look, touch, ...actions }: Props) {
   const panel = useRef<HTMLDivElement>(null);
   // A selection that starts in code has only code, in every card, and one that
   // starts on one side stays on it: the style depends on this attribute. It is set
@@ -50,7 +52,7 @@ export const Cards = memo(function ({ files, details, collapsed, busy, busyFile,
     for (const node of [panel.current!, panel.current!.firstElementChild!]) observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  return <div class="file-detail" ref={panel} onScroll={look} onPointerDown={touch}>
+  return <div class="file-detail" ref={panel} inert={covered} onScroll={look} onPointerDown={touch}>
     <div class="cards">{files.map(file => {
       const shown = details.get(file.id);
       // A card without a detail has no code and no buttons that wait, so nothing
