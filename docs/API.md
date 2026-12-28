@@ -2,6 +2,8 @@
 
 This is the contract between the `between` process and the page it serves. It covers RPC version 10. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
 
+With [`--public`](#public-mode), the same routes are reached through a Cloudflare tunnel instead of `127.0.0.1`.
+
 The API is internal. The only supported client is the viewer embedded in the same binary, so a version is replaced, not kept alongside older ones.
 
 **This page is tested.** Each `request` below is sent to the demo backend, and the answer must equal the `reply` that follows it. The demo has no `unavailable` detail, so that example is compared with another synthetic file. The demo cannot refresh or show unchanged lines, so the `refresh_request` and `context_request` examples are sent to the backend of a synthetic repository, and the demo must deny them. The browser validator must accept every example. The limits block must equal the constants in the browser code, and those that the backend shares. See [Changing the API](#changing-the-api).
@@ -36,6 +38,20 @@ Every request must have the exact `Host` of the server and no query string. Both
 
 `/api/rpc` also needs `Authorization: Bearer <token>`.
 
+### Public mode
+
+`--public` exists only in a build with the `tunnel` feature. It is optional until an independent review. Between then listens on no port. Requests arrive through a tunnel from Cloudflare over HTTP/2, and pass through the same checks as above, with these differences:
+
+- The only authority is the name of the tunnel, `<label>.trycloudflare.com`, and the only origin is `https://` with that name. Loopback names are refused. Headers that the edge adds give no authority.
+- The session never has `diff:refresh`, for any endpoints.
+- A request gets `503` before the session exists, or above 32 requests at once.
+- At most 64 headers and 16 KiB of them, else `431`. A request has 5 seconds, else `408`.
+- Cloudflare ends the encrypted connection, so it can read and change everything, also the ticket and the token.
+
+The host page shows "Shared through Cloudflare" when its address is not `127.0.0.1`.
+
+The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait 5 seconds until the name exists, create the session and the ticket, write what is shared to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. Standard error later says once that the link was opened. No reply tells this.
+
 ### Browser protections
 
 Every response that Between builds has `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and `X-DNS-Prefetch-Control: off`.
@@ -66,7 +82,7 @@ The host treats any error as final. It ends the session in the page and asks for
 
 | Default lifetime | Value |
 | --- | --- |
-| Unused ticket | 60 seconds |
+| Unused ticket | 60 seconds, with `--public` 10 minutes |
 | Session without successful activity | 15 minutes |
 | Session in total | 2 hours |
 

@@ -36,7 +36,20 @@ By default, Between writes the single-use launch URL to standard output and keep
 
 The launch URL contains the ticket in its fragment. Treat it as a credential. Deliver it once through the selected launch mechanism, and never include it in diagnostic logs or error messages. M0 writes one URL line on standard output, flushed immediately, with credential-free diagnostics on standard error. When `--open` is used, do not print the credential-bearing URL. The initial implementation supports the macOS opener. Other platforms report an unsupported-platform error. Automated tests use an injected opener; launching the actual default browser still needs manual verification.
 
-The default 60-second ticket lifetime also applies to the launch URL. The caller can configure it before launch. The URL is intended for a browser on the same machine as Between. Remote access requires a separately designed and authorized transport.
+The default 60-second ticket lifetime also applies to the launch URL. The caller can configure it before launch. The URL is intended for a browser on the same machine as Between, except with `--public`. Other remote access requires a separately designed and authorized transport.
+
+## Sharing with `--public`
+
+Implemented as an optional build, with the Cargo feature `tunnel`, before an independent review ([US-060](stories/US-060.md)). A build without it refuses the option and says how to get it.
+
+```sh
+between HEAD~1 --public
+between --demo --public --open
+```
+
+`--public` works with the demo and with every repository comparison. It shares through a Cloudflare quick tunnel and opens no loopback listener. The default ticket lifetime is 10 minutes, within the same limits as above. The session never has `diff:refresh`.
+
+The comparison is captured first. A failed capture opens no tunnel. A tunnel that cannot start is an error, never a local session instead. Before the link, standard error says what is shared, that the working copy is included if a side is `WORK`, that Cloudflare can read and change it, and how to stop. There is no question to confirm. Untrusted names in that text are escaped. With `--open`, standard error then says that the link is used up. It says once when the link was opened.
 
 ## Standalone comparison commands (M1 and later)
 

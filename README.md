@@ -38,6 +38,19 @@ To use it as a normal command, install a release build in a folder on your `PATH
 cargo install --path . --locked --root ~/.local
 ```
 
+### Share with one person
+
+`--public` shares a comparison with one person on another computer, through a Cloudflare quick tunnel. It is an optional build, and it has had no independent review. Without the option, only this computer can reach Between.
+
+```sh
+cargo install --path . --locked --root ~/.local --features tunnel
+between HEAD~1 --public
+```
+
+Between captures the comparison, opens the tunnel, waits a few seconds until its name exists, says what is shared and prints a link. Send that link to one person. It works once and expires after 10 minutes if it is not used. The terminal says when it was opened. The visitor cannot refresh, so they do not see later changes. Press Ctrl+C to stop sharing.
+
+**Cloudflare carries the connection and can technically read and change what is shared.** With `WORK`, the comparison includes new files that were never committed. Read [what you share with `--public`](docs/SAFETY.md#when-you-share-with---public) first.
+
 Name a commit by a branch, a tag, or 4 or more digits of its ID. `~2` after it goes back two commits, and `^2` takes the second parent of a merge. Some shells need quotes around names with `^`, as in `'v1.2^'`.
 
 Run it from the top folder of the repository, or name that folder with `--repo`. New files that Git ignores are left out, including those in your personal `~/.config/git/ignore`. Press **Refresh** to read staged and unstaged changes again. A linked worktree needs explicit permission for its Git data: Between prints the option to add. Open only repositories you trust. [How Between protects you](docs/SAFETY.md) explains why, and what is and is not protected.
@@ -48,7 +61,7 @@ On macOS, `--open` opens the launch URL using the system opener. Other platforms
 
 | Option | Default | Allowed range |
 | --- | --- | --- |
-| `--ticket-ttl` | `60s` | `1s`–`10m` |
+| `--ticket-ttl` | `60s`, with `--public` `10m` | `1s`–`10m` |
 | `--session-ttl` | `2h` | `1s`–`24h` |
 | `--idle-timeout` | `15m` | `1s`–`24h` |
 
@@ -100,7 +113,9 @@ The initial release will:
 - display repository content without executing it; and
 - avoid network access other than its local loopback connection.
 
-It will not initially provide remote access, an MCP App, repository mutation, AI-generated analysis, or an OS-level sandbox.
+The optional `--public` mode, in a build with the `tunnel` feature, is an explicit exception: it opens connections to Cloudflare and binds no loopback port. It is for trying out before an independent review.
+
+It will not initially provide other remote access, an MCP App, repository mutation, AI-generated analysis, or an OS-level sandbox.
 
 ## License
 

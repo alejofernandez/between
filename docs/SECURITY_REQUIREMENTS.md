@@ -6,16 +6,16 @@ These requirements are the target for the standalone release. They are not secur
 
 ## Session establishment
 
-- **SR-01** Between must bind exactly one dynamically selected loopback port in standalone mode. It must not bind a wildcard or non-loopback interface.
+- **SR-01** Between must bind exactly one dynamically selected loopback port in standalone mode. It must not bind a wildcard or non-loopback interface. **Exception:** with `--public`, only in a build with the `tunnel` feature, Between binds no port and receives requests through a tunnel that it opens to Cloudflare.
 - **SR-02** Starting the CLI must create an opaque, cryptographically random, single-use ticket for that process instance.
 - **SR-03** Ticket redemption must be atomic. If a valid, unused ticket is redeemed concurrently, at most one attempt may succeed.
-- **SR-04** The ticket lifetime must be configurable through the CLI and default to 60 seconds. M0 accepts 1 second to 10 minutes.
+- **SR-04** The ticket lifetime must be configurable through the CLI and default to 60 seconds, or 10 minutes with `--public`. M0 accepts 1 second to 10 minutes.
 - **SR-05** Deliver the ticket only through the single-use launch URL and its redemption request. The CLI may deliberately print that URL once as its launch result, or open it in a browser with `--open`. Between must not otherwise log or persist the ticket, place it in a query string, or send it to the sandboxed UI. The trusted host must remove the fragment immediately after reading it.
 - **SR-06** Successful redemption must replace the ticket with a separate cryptographically random opaque session token. Store credentials only in backend memory and trusted-host JavaScript memory. Transmit the session token only in the redemption response and authorization headers on host-to-backend requests.
 - **SR-07** The session token must not use cookies, local storage, session storage, URLs, or repository-controlled content.
 - **SR-08** Session maximum lifetime and idle timeout must be configurable through the CLI and enforced by the backend. Defaults are 2 hours and 15 minutes, respectively. M0 accepts 1 second to 24 hours for either setting. Only successful authenticated and authorized viewer operations reset the idle timer. Background heartbeats, rejected requests and unauthenticated traffic must not extend it.
 - **SR-09** Process termination must revoke all tickets and sessions and close the listener. An unredeemed ticket or session expiration must terminate the process. Controlled shutdown must report the specific cause without exposing credentials. Refreshing the host page requires a new session.
-- **SR-36** The HTTP server must validate the expected loopback host and port. Cross-origin requests, including DNS rebinding attempts, must not establish a session or access protected data.
+- **SR-36** The HTTP server must validate the expected loopback host and port. Cross-origin requests, including DNS rebinding attempts, must not establish a session or access protected data. **Exception:** with `--public`, the only expected host is the name of the tunnel and the only origin is `https://` with that name. No loopback host is accepted.
 
 ## Authorization
 
@@ -45,7 +45,7 @@ These requirements are the target for the standalone release. They are not secur
 ## Repository and filesystem access
 
 - **SR-25** Reading a repository must not execute hooks, filters, external diff or merge tools, credential helpers, pagers, editors, shell commands, or binaries selected by Git configuration.
-- **SR-26** Between must not access the external network implicitly. Features that fetch remotes, submodules, large-file content, includes, or dependencies are outside the initial scope.
+- **SR-26** Between must not access the external network implicitly. Features that fetch remotes, submodules, large-file content, includes, or dependencies are outside the initial scope. **Exception:** `--public` is an explicit choice to use the network. It connects to Cloudflare and serves the comparison through it; its library can also start `scutil` and ask `1.1.1.1` for names. It is an optional build before an independent review, and no guarantee covers what Cloudflare does with the content.
 - **SR-27** Worktree access must be explicitly authorized. Linked working directories, worktree-specific metadata, and shared Git metadata and objects must be separately validated and authorized as needed. Repository pointers may identify additional required grants, but their destinations must not be accessed until the caller grants them. Authorization of shared metadata must not grant access to sibling working directories.
 - **SR-28** Display repository-content symlinks as target text without dereferencing them, including links whose destinations are within the worktree. Display submodule commit references without recursive inspection, initialization, or fetching.
 - **SR-29** Validate filesystem paths and resource pointers before access. Containment must survive concurrent path replacement and symlink races. A display path or one-time canonicalization alone is insufficient.
@@ -74,7 +74,7 @@ These requirements are the target for the standalone release. They are not secur
 Separate requirements and threat models are required before enabling:
 
 - MCP App or other third-party host integration;
-- an Internet-accessible or tunneled viewer;
+- an Internet-accessible or tunneled viewer, other than the optional `--public` build ([US-060](stories/US-060.md)), which still needs an independent review;
 - repository mutation or code execution;
 - persistent or recoverable browser sessions;
 - OS-level sandboxing; or

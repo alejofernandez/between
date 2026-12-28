@@ -11,7 +11,7 @@ A short explanation for people who use Between. The [threat model](THREAT_MODEL.
 
 The page first receives the changed lines and three lines around them. When you press a button to show more, it also receives those unchanged lines, only from files that changed.
 
-It never changes your repository. It does not run Git, hooks, filters or any other program from the repository. Between itself makes no connections to the internet, and has no telemetry.
+It never changes your repository. It does not run Git, hooks, filters or any other program from the repository. Between itself has no telemetry. It makes no connections to the internet, except when you [share with `--public`](#when-you-share-with---public).
 
 `WORK` includes new files that Git does not ignore. Such a file can contain something you never meant to commit, such as a password.
 
@@ -21,7 +21,7 @@ Repository content is treated as hostile, even in a repository you trust.
 
 | Risk | Protection |
 | --- | --- |
-| Another website or device reaches Between | It listens only on this computer, at a random port. The link works once and expires after a minute if it is not used. Every later read needs a secret that the diff viewer never receives |
+| Another website or device reaches Between | It listens only on this computer, at a random port. The link works once and expires after a minute if it is not used. Every later read needs a secret that the diff viewer never receives. `--public` is different, see below |
 | Code in a file runs in the page | Content is inserted as text only. The browser is told to refuse any script that is not part of Between |
 | A script runs anyway | It is confined to the viewer, which can ask only for the comparison you opened. It cannot read other files, change the repository or reach other websites' data |
 | A link in the repository points to another file | It is shown as text and never followed |
@@ -31,6 +31,31 @@ Repository content is treated as hostile, even in a repository you trust.
 A session ends when you press Ctrl+C, after 15 minutes without use, or after 2 hours.
 
 Automated tests cover these protections with invented repositories, in the engines behind Chrome, Firefox and Safari. Tests can show that a known attack fails. They cannot prove that no attack exists.
+
+## When you share with `--public`
+
+This mode is only in a build with the `tunnel` feature. It is optional and has had no independent review. Without the option, nothing in this section applies.
+
+Between then opens no port on your computer. It connects out to Cloudflare, and Cloudflare forwards requests from the internet to it.
+
+| Who | What they can see or do |
+| --- | --- |
+| The visitor | The complete comparison: names of files, the title, all changes, and hidden lines of changed files within the rate limit. They can copy or photograph it. They cannot read other files, change anything or refresh |
+| Someone else who opens the link first | The same as the visitor. The link works once and expires after 10 minutes if it is not used |
+| Cloudflare, and whoever can act through it | Everything the visitor receives, and the secrets of the session. They can use the session and change the page. **Nothing in Between prevents this** |
+| A stranger on the internet | That the address runs Between, and its static page. They can try to overload it |
+| Where you send the link, such as a chat or a mail service | The link, and with it the comparison if they open it first |
+| The networks of you and the visitor | That a tunnel to Cloudflare is used, not the content |
+
+- **The connection is not encrypted from end to end.** If Cloudflare must not see the code, do not use `--public`.
+- **What was shared cannot be taken back.** Between does not look for secrets. Replace a password that you shared.
+- **`WORK` includes new files that were never committed.** The terminal says so before the link.
+- **A fault in the tunnel library or in Between** could give a stranger what your user account can read, not only the repository. There is no sandbox of the operating system.
+- **The browser of the visitor** has the same protections and the same [small leak](#what-is-not-protected). The isolation tests ran on the address of this computer, not on a public address.
+- **The page says "Shared through Cloudflare".** Cloudflare could remove it. An address under `trycloudflare.com` does not show who shares.
+- **Name lookups.** The tunnel library can start the system program `scutil` and ask the public name server `1.1.1.1`.
+
+Stop sharing with Ctrl+C. The session also ends after 15 minutes without use, or after 2 hours. You may need the permission of others, such as an employer, before you share. Between cannot check that. The [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) has the details.
 
 ## What is not protected
 
@@ -47,4 +72,4 @@ Between does none of those things. That makes it one of the smaller risks when y
 
 ## Current limits
 
-Between is accepted only for its maintainer's own repositories, on macOS. It has had no independent security audit and no public release.
+Between is accepted only for its maintainer's own repositories, on macOS. It has had no independent security audit and no public release. `--public` is an optional build for trying out before an independent review.

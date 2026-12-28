@@ -8,7 +8,7 @@ This is the initial threat model for the planned standalone CLI. It describes th
 
 A user starts Between from a repository or worktree and authorizes a comparison. Between starts one HTTP listener on a dynamic loopback port and returns a single-use launch URL, or opens the browser when requested. A trusted host page authenticates to the Rust backend. It embeds the diff UI in a sandboxed, opaque-origin iframe. The UI requests allowed operations through a controlled message channel.
 
-MCP hosts and OS-level sandboxing are outside this model. Remote access is outside it too, except for the [trial of a public tunnel](#trial-of-a-public-tunnel), which shows only synthetic data, and the plan for [sharing a real comparison](#sharing-a-real-comparison-through-a-tunnel).
+MCP hosts and OS-level sandboxing are outside this model. Remote access is outside it too, except for [sharing through a public tunnel](#sharing-a-real-comparison-through-a-tunnel) with `--public`, an optional build before an independent review.
 
 ## Assets
 
@@ -107,7 +107,7 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 
 ## Trial of a public tunnel
 
-This section is for the trial of [US-056](stories/US-056.md). It was written before the code. The trial is in a branch that is not merged and serves only the synthetic demo. It gives no permission to share a real repository.
+This section is for the trial of [US-056](stories/US-056.md). It was written before the code. The trial was in a branch that is not merged and served only the synthetic demo. It gave no permission to share a real repository.
 
 With `--public`, the same process opens connections to Cloudflare, and Cloudflare forwards requests from the Internet to it. The loopback binding (T-01) then no longer limits who can send a request. The controls that remain are the ticket, the session token, the checks of each request and the limits.
 
@@ -126,7 +126,9 @@ A page on the public address is also in a secure context and has a public origin
 
 ## Sharing a real comparison through a tunnel
 
-This section is for [US-060](stories/US-060.md), which is planned and not built. The threats TP-01 to TP-08 of the trial apply here too. With real code, some of them have other consequences.
+This section is for [US-060](stories/US-060.md). It was written before the code. The mode is built, as `--public` in a build with the Cargo feature `tunnel`. It is optional and has had no independent review ([US-064](stories/US-064.md)). The tests run without a tunnel, so nothing here was verified on a public address after the trial. The threats TP-01 to TP-08 of the trial apply here too. With real code, some of them have other consequences.
+
+The tunnel library `libcfd` can start the system program `scutil`, found through `PATH`, if `/etc/resolv.conf` names no server. It also asks the public name server `1.1.1.1` if the others give no answer (maintainer accepted, 2026-12-28).
 
 **Who decides.** Between does not judge which code may be shared. It says what the risks are, and the person who shares decides for each comparison (maintainer, 2026-12-28). That person may need the permission of others, such as an employer. Between cannot check that.
 
@@ -145,7 +147,7 @@ This section is for [US-060](stories/US-060.md), which is planned and not built.
 
 | ID | Threat | Expected control | What remains |
 | --- | --- | --- | --- |
-| TP-09 | The comparison holds a secret, such as a password in a change or in a new file | The person sees the comparison before sharing it. The terminal names what is shared | Between does not look for secrets. What was shared cannot be taken back, so a shared secret must be replaced |
+| TP-09 | The comparison holds a secret, such as a password in a change or in a new file | The person can look at the comparison without `--public` first. The terminal names what is shared | Between does not look for secrets. What was shared cannot be taken back, so a shared secret must be replaced |
 | TP-10 | A fault in the tunnel library or in the server gives a stranger control of the process | Memory-safe code, limits, few features, and a review before a wide use | The process can read what the user can read, not only the repository. There is no sandbox of the operating system |
 | TP-11 | A repository prepared by an attacker is shared, and attacks the browser of the visitor | The same protections as for the local viewer, checked again on the public address | The visitor takes the risk of [ADR 0031](adr/0031-browser-isolation-review.md) too, without having chosen it |
 | TP-12 | The person forgets that a comparison is shared | The lifetimes of the session, and a terminal that says when the link was used | Up to 2 hours of access by default |

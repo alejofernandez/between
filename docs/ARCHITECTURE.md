@@ -21,7 +21,8 @@
 | Git implementation | Selected, initial reader implemented | Gitoxide byte-oriented metadata, loose and packed SHA-1 object access, committed revision resolution, and committed, index and working-copy captures. See [ADR 0005](adr/0005-git-library-investigation.md), [ADR 0007](adr/0007-gitoxide-byte-oriented-reader.md), [ADR 0008](adr/0008-packed-object-reader.md), [ADR 0009](adr/0009-committed-revision-resolution.md), [ADR 0010](adr/0010-committed-tree-capture.md), [ADR 0011](adr/0011-staged-index-capture.md) and [ADR 0012](adr/0012-working-copy-capture.md) |
 | Frontend | Selected, computed synthetic viewer implemented | Preact, TypeScript and esbuild. See [ADR 0016](adr/0016-frontend-framework-investigation.md), [ADR 0017](adr/0017-synthetic-diff-viewer.md) and [ADR 0018](adr/0018-computed-synthetic-diff-contract.md) |
 | OS sandbox | Future | Deferred until after the initial release |
-| MCP and tunnel access | Future | Separate threat models required |
+| Public tunnel | Optional build, not reviewed independently | `--public` with the Cargo feature `tunnel`: a Cloudflare quick tunnel with `libcfd` instead of the listener, with the same request checks and no refresh. See the [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) and [ADR 0037](adr/0037-public-tunnel-trial.md) |
+| MCP access | Future | Separate threat model required |
 
 The M0 session, transport and synthetic browser flow have automated tests. Full browser boundary and release security acceptance remain pending. See [STATUS.md](STATUS.md) for current evidence and limitations.
 
@@ -53,6 +54,8 @@ Sandboxed viewer
   |-- strict CSP; no direct network access
   `-- renders untrusted repository data as text
 ```
+
+With `--public`, the listener is replaced by connections that Between opens to Cloudflare, and the browser of another person loads the pages from there. Cloudflare can then read and change the traffic.
 
 The port is a transport boundary, not a security boundary. The sandbox, CSP, session authentication, message validation, and backend authorization must work together.
 
@@ -167,4 +170,4 @@ The maintainer selected Preact with TypeScript and esbuild for its component and
 
 The core authorization model may later support a headless CLI, MCP tools, an MCP App, or a remotely opened browser. The authentication and transport will differ for each interface. The proposed MCP mode uses only stdio between the host and the Between process, with the host supplying the viewer environment.
 
-An MCP host controls browser isolation and communication. A tunnel makes the service Internet-facing and may expose source code to a provider that terminates TLS. A bearer link authenticates its holder, not a named user. These modes must not inherit the standalone security claims without new analysis and tests.
+An MCP host controls browser isolation and communication. A tunnel makes the service Internet-facing and may expose source code to a provider that terminates TLS. A bearer link authenticates its holder, not a named user. These modes must not inherit the standalone security claims without new analysis and tests. The tunnel of `--public` is such a mode, as an optional build before an independent review.
