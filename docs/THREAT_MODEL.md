@@ -126,7 +126,7 @@ A page on the public address is also in a secure context and has a public origin
 
 ## Sharing a real comparison through a tunnel
 
-This section is for [US-060](stories/US-060.md). It was written before the code. The mode is built, as `--public` in a build with the Cargo feature `tunnel`. It is optional and has had no independent review ([US-064](stories/US-064.md)). The tests run without a tunnel, so nothing here was verified on a public address after the trial. The threats TP-01 to TP-08 of the trial apply here too. With real code, some of them have other consequences.
+This section is for [US-060](stories/US-060.md). It was written before the code. The mode is built, as `--public` in a build with the Cargo feature `tunnel`. It is optional and has had no independent review ([US-064](stories/US-064.md)). The automated tests run without a tunnel. [US-060](stories/US-060.md#outcome) lists what was checked by hand on a public address, and what was not. The threats TP-01 to TP-08 of the trial apply here too. With real code, some of them have other consequences.
 
 The tunnel library `libcfd` can start the system program `scutil`, found through `PATH`, if `/etc/resolv.conf` names no server. It also asks the public name server `1.1.1.1` if the others give no answer (maintainer accepted, 2026-12-28). When it registers the tunnel, `libcfd` also sends Cloudflare the address of this computer on its local network, the operating system and the processor type.
 

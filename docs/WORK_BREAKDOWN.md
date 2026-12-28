@@ -125,7 +125,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-057](stories/US-057.md) | Share a comparison on the local network | US-056 | `planned` | Not assigned |
 | [US-058](stories/US-058.md) | Use a current version of Rust | Approval of the maintainer | `landed` | Claude Sonnet agent, Lead review |
 | [US-059](stories/US-059.md) | Use the current Gitoxide | US-058 | `landed` | Claude Sonnet agent, Lead review |
-| [US-060](stories/US-060.md) | Share a real comparison through a tunnel | US-056, decisions of the maintainer | `assigned` | Claude Sonnet agent, Lead review |
+| [US-060](stories/US-060.md) | Share a real comparison through a tunnel | US-056, decisions of the maintainer | `landed` | Claude Sonnet agent, Lead review |
 | [US-061](stories/US-061.md) | Confirm who opened the link | US-060, a decision of the maintainer | `planned` | Not assigned |
 | [US-062](stories/US-062.md) | Show what the page can see | None | `planned` | Not assigned |
 | [US-063](stories/US-063.md) | Reduce the remaining browser risk | None | `planned` | Not assigned |
@@ -220,6 +220,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-055:** Claude Sonnet sub-agent. The Lead made a prototype of the scanner and the outline, which the implementer checked and completed. Branch `feat/m2-us-055-inner-functions`, dedicated worktree `between-us-055/Code diff tool`, base `c9c24d7`. The Lead read the change, compared its names again with the TypeScript parser, and ran all checks on `main`.
 - **US-056:** Claude Sonnet agent, reviewed by the Lead, who alone opened the tunnels. Branch `spike/us-056-tunnel` at `3a2e50c`, local and not merged. Outcome in [ADR 0037](adr/0037-public-tunnel-trial.md).
 - **US-058 and US-059:** Claude Sonnet agent, Lead review. Branch `chore/us-058-rust`, two commits, `b24cdff` and `46531e3`.
+- **US-060:** Claude Sonnet agent, reviewed by the Lead, who alone opened the tunnels. Branch `feat/us-060-public`, `4d9e8e2` to `580e595`. The review with real tunnels found that a fixed wait for the name was wrong.
 
 ## Later milestones
 
