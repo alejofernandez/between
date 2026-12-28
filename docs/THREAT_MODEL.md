@@ -8,7 +8,7 @@ This is the initial threat model for the planned standalone CLI. It describes th
 
 A user starts Between from a repository or worktree and authorizes a comparison. Between starts one HTTP listener on a dynamic loopback port and returns a single-use launch URL, or opens the browser when requested. A trusted host page authenticates to the Rust backend. It embeds the diff UI in a sandboxed, opaque-origin iframe. The UI requests allowed operations through a controlled message channel.
 
-Remote access, MCP hosts, and OS-level sandboxing are outside this model.
+MCP hosts and OS-level sandboxing are outside this model. Remote access is outside it too, except for the [trial of a public tunnel](#trial-of-a-public-tunnel), which shows only synthetic data.
 
 ## Assets
 
@@ -104,6 +104,25 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 | T-12 | DNS rebinding or host-header confusion | Validate request destination and host assumptions; test across supported browsers |
 | T-13 | Dependency or build compromise | Reviewable dependencies and reproducible builds |
 | T-14 | Misleading comparison data | Diff fidelity tests, text-safe rendering, and explicit errors for unavailable input |
+
+## Trial of a public tunnel
+
+This section is for the trial of [US-056](stories/US-056.md). It was written before the code. The trial is in a branch that is not merged and serves only the synthetic demo. It gives no permission to share a real repository.
+
+With `--public`, the same process opens connections to Cloudflare, and Cloudflare forwards requests from the Internet to it. The loopback binding (T-01) then no longer limits who can send a request. The controls that remain are the ticket, the session token, the checks of each request and the limits.
+
+| ID | New threat | Control in the trial | What remains |
+| --- | --- | --- | --- |
+| TP-01 | A stranger finds the address and sends requests | Without a session, only the static page and the redemption answer. The ticket has 256 random bits | The stranger learns that Between runs there. The address is not a secret |
+| TP-02 | A stranger sends many or slow requests | Limits on the size and time of requests, and on requests at the same time | A stranger can keep the viewer from working. No control identifies who sends a request |
+| TP-03 | The link reaches the wrong person, who opens it first | Single use, short lifetime, and the end of access when the command stops | That person sees the comparison. The second person is refused, but nobody is told who was first |
+| TP-04 | Cloudflare, or someone with access to it, reads or changes the traffic | None. The encrypted connection ends there | It can read the ticket, the token and all content, and can change the scripts of the page, and so all protections in the browser |
+| TP-05 | Input from the edge attacks the tunnel library | One pinned version, only the features needed, and synthetic data | The library runs in the process that would read a repository. A fault in it has the authority of that process |
+| TP-06 | A request gets another `Host`, `Origin` or path than the browser sent | The session accepts exactly one public authority and origin, and no loopback authority. Headers added by the edge give no authority | The values pass through Cloudflare (TP-04) |
+| TP-07 | The tunnel stays open after the session, or the command continues without it | The tunnel and the session end together. If the tunnel cannot start, the command stops with an error | The edge can keep the address for a time after the process ends |
+| TP-08 | The edge stores the page or an answer | `Cache-Control: no-store` on every answer | Only what the edge promises to do with it |
+
+A page on the public address is also in a secure context and has a public origin. The protections in the browser were tested only on a loopback address, so the trial must check them again.
 
 ## Adversarial test themes
 
