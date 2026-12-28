@@ -73,6 +73,7 @@ fn help_describes_demo_and_lifecycle_options() {
         "--allow-common-git-dir PATH",
         "--demo",
         "--open",
+        "--public",
         "--ticket-ttl",
         "--session-ttl",
         "--idle-timeout",
@@ -80,4 +81,21 @@ fn help_describes_demo_and_lifecycle_options() {
         assert!(help.contains(option), "missing option from help");
     }
     assert!(!help.contains("not available yet"));
+}
+
+// Never run --public in a tunnel build: it would open a public tunnel.
+#[cfg(not(feature = "tunnel"))]
+#[test]
+fn public_is_refused_without_the_tunnel_feature() {
+    for args in [
+        &["--public"][..],
+        &["--demo", "--public"],
+        &["HEAD", "WORK", "--public"],
+    ] {
+        let output = run(args);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).expect("UTF-8 diagnostic");
+        assert!(error.contains("--features tunnel"), "{error}");
+    }
 }

@@ -5,7 +5,14 @@ edition = "2024"
 rust-version = "1.101"
 license = "MIT"
 
+[features]
+# `--public`: sharing through a Cloudflare tunnel. Optional until an independent
+# review (US-064).
+tunnel = ["dep:libcfd", "dep:futures-io", "tokio/sync"]
+
 [dependencies]
+futures-io = { version = "0.3", optional = true }
+libcfd = { version = "=0.4.1", optional = true, default-features = false, features = ["quick-tunnel", "h2-edge"] }
 getrandom = "=0.4.4"
 subtle = "=2.6.1"
 http-body-util = "0.1"
@@ -15,6 +22,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "net", "time", "signal", "macros", "process"] }
 gix-hash = { version = "=0.29.0", default-features = false, features = ["sha1"] }
+
+[dev-dependencies]
+# Paused time, to test the waits of `--public`.
+tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.7", features = ["fs"] }

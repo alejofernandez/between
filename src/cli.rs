@@ -1,5 +1,5 @@
 use between::session::TimeLimits;
-use between::transport::{Mode, RepositoryOptions};
+use between::transport::{Mode, NO_TUNNEL, RepositoryOptions};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -39,7 +39,9 @@ Repository options, not available with --demo:
 Options:
   --demo               Start a synthetic comparison without a repository
   --open               Open the browser instead of printing the launch URL
-  --ticket-ttl TIME    Ticket lifetime (default 60s, maximum 10m)
+  --public             Share with one person through a public Cloudflare tunnel
+                       (only in a build with the tunnel feature)
+  --ticket-ttl TIME    Ticket lifetime (default 60s, with --public 10m, maximum 10m)
   --session-ttl TIME   Absolute session lifetime (default 2h, maximum 24h)
   --idle-timeout TIME  Inactivity timeout (default 15m, maximum 24h)
   --help               Show this help
@@ -56,6 +58,7 @@ pub enum Invocation {
 
 pub struct SessionOptions {
     pub open: bool,
+    pub public: bool,
     pub limits: TimeLimits,
 }
 
@@ -63,13 +66,15 @@ const INVALID: &str = "unsupported arguments or invalid option value";
 const NO_REPOSITORY: &str = "opening a repository is available only on macOS";
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, &'static str> {
-    parse_on(args, cfg!(target_os = "macos"))
+    parse_on(args, cfg!(target_os = "macos"), cfg!(feature = "tunnel"))
 }
 
-/// `repositories` tells whether this platform may open one.
+/// `repositories` tells whether this platform may open one, and `tunnel`
+/// whether this build can share through a tunnel.
 fn parse_on(
     args: impl Iterator<Item = OsString>,
     repositories: bool,
+    tunnel: bool,
 ) -> Result<Invocation, &'static str> {
     let args = args.collect::<Vec<_>>();
     match args.as_slice() {
@@ -81,6 +86,7 @@ fn parse_on(
     let mut args = args.into_iter();
     let mut session = SessionOptions {
         open: false,
+        public: false,
         limits: TimeLimits::default(),
     };
     let (mut repo, mut mode, mut git_dir, mut common_dir) = (None, None, None, None);
@@ -97,6 +103,7 @@ fn parse_on(
         match arg.to_str().ok_or(INVALID)? {
             "--demo" => {}
             "--open" => session.open = true,
+            "--public" => session.public = true,
             "--ticket-ttl" => session.limits.ticket = duration(args.next(), 600)?,
             "--session-ttl" => session.limits.absolute = duration(args.next(), 86400)?,
             "--idle-timeout" => session.limits.idle = duration(args.next(), 86400)?,
@@ -113,6 +120,15 @@ fn parse_on(
             _ => return Err(INVALID),
         }
         seen.push(arg);
+    }
+    if session.public {
+        if !tunnel {
+            return Err(NO_TUNNEL);
+        }
+        // A person who receives a link needs longer than a local browser.
+        if !seen.iter().any(|arg| arg == "--ticket-ttl") {
+            session.limits.ticket = Duration::from_secs(600);
+        }
     }
     if seen.iter().any(|arg| arg == "--demo") {
         let repository = [
@@ -245,7 +261,7 @@ mod tests {
     }
 
     fn repository(args: &[OsString]) -> Result<(RepositoryOptions, SessionOptions), &'static str> {
-        match parse_on(args.iter().cloned(), true)? {
+        match parse_on(args.iter().cloned(), true, true)? {
             Invocation::Repository(options, session) => Ok((options, session)),
             _ => panic!("expected a repository"),
         }
@@ -337,9 +353,54 @@ mod tests {
         }
     }
 
+    // US-060: the demo and every repository comparison, in a tunnel build only.
+    #[test]
+    fn public_needs_a_tunnel_build_and_has_a_longer_ticket() {
+        let parse = |args: &[&str], tunnel| parse_on(words(args).into_iter(), true, tunnel);
+        for (args, demo, ttl) in [
+            (vec!["--public"], false, 600),
+            (vec!["--demo", "--public"], true, 600),
+            (vec!["--public", "--open", "--demo"], true, 600),
+            (vec!["HEAD~1", "--public"], false, 600),
+            (vec!["main", "HEAD", "--public", "--repo", "."], false, 600),
+            (vec!["HEAD", "INDEX", "--public"], false, 600),
+            (vec!["HEAD", "WORK", "--public", "--open"], false, 600),
+            (vec!["INDEX", "WORK", "--public"], false, 600),
+            (vec!["WORK", "--public"], false, 600),
+            (vec!["--demo", "--public", "--ticket-ttl", "60s"], true, 60),
+            (vec!["--ticket-ttl", "5s", "--public"], false, 5),
+        ] {
+            let options = match parse(&args, true) {
+                Ok(Invocation::Demo(options)) if demo => options,
+                Ok(Invocation::Repository(_, options)) if !demo => options,
+                _ => panic!("unexpected result: {args:?}"),
+            };
+            assert!(options.public);
+            assert_eq!(options.limits.ticket.as_secs(), ttl, "{args:?}");
+            assert_eq!(options.limits.absolute.as_secs(), 7200);
+            assert_eq!(options.limits.idle.as_secs(), 900);
+            assert_eq!(parse(&args, false).err(), Some(NO_TUNNEL), "{args:?}");
+        }
+        for args in [
+            vec!["--public", "--public"],
+            vec!["--demo", "--public", "--repo", "."],
+            vec!["--public", "--lan"],
+            vec!["a", "b", "c", "--public"],
+        ] {
+            assert_eq!(parse(&args, true).err(), Some(INVALID), "{args:?}");
+        }
+        for args in [vec!["--demo"], vec!["HEAD", "WORK"]] {
+            let options = match parse(&args, true) {
+                Ok(Invocation::Demo(options) | Invocation::Repository(_, options)) => options,
+                _ => panic!("unexpected result: {args:?}"),
+            };
+            assert!(!options.public && options.limits.ticket.as_secs() == 60);
+        }
+    }
+
     #[test]
     fn other_platforms_have_only_the_demo() {
-        let parse = |args: &[&str]| parse_on(words(args).into_iter(), false);
+        let parse = |args: &[&str]| parse_on(words(args).into_iter(), false, false);
         for args in [
             vec![],
             vec!["main", "HEAD"],

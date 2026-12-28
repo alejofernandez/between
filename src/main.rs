@@ -15,10 +15,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Invocation::Demo(session)) => {
-            transport::run_demo(session.limits, session.open).map_err(String::from)
+            transport::run_demo(session.limits, session.open, session.public).map_err(String::from)
         }
         Ok(Invocation::Repository(repository, session)) => {
-            transport::run_repository(repository, session.limits, session.open)
+            transport::run_repository(repository, session.limits, session.open, session.public)
         }
         Err(message) => Err(format!("{message}; use --help.")),
     };

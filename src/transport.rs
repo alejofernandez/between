@@ -47,6 +47,30 @@ mod repository;
 #[cfg(feature = "tunnel")]
 mod tunnel;
 
+/// Shown when `--public` is used in a build without the feature.
+pub const NO_TUNNEL: &str =
+    "--public is not in this build; to get it, install with `--features tunnel`";
+
+/// Stands in for the tunnel in a build without it. The command line refuses
+/// `--public` first.
+#[cfg(not(feature = "tunnel"))]
+mod tunnel {
+    use super::{NO_TUNNEL, RepositoryOptions, TimeLimits};
+
+    pub(super) async fn share_demo(_: TimeLimits, _: bool) -> Result<&'static str, &'static str> {
+        Err(NO_TUNNEL)
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn share_repository(
+        _: RepositoryOptions,
+        _: TimeLimits,
+        _: bool,
+    ) -> Result<&'static str, String> {
+        Err(NO_TUNNEL.into())
+    }
+}
+
 type Reply = Response<Full<Bytes>>;
 
 enum Backend {
@@ -69,6 +93,15 @@ impl Backend {
             Self::Demo(manager) => manager.poll(),
             #[cfg(unix)]
             Self::Repository(manager) => manager.poll(),
+        }
+    }
+
+    #[cfg(feature = "tunnel")]
+    fn redeemed(&self) -> Result<bool, crate::session::Error> {
+        match self {
+            Self::Demo(manager) => manager.redeemed(),
+            #[cfg(unix)]
+            Self::Repository(manager) => manager.redeemed(),
         }
     }
 
@@ -154,25 +187,20 @@ pub enum Mode {
     Direct,
 }
 
-/// Run the standalone synthetic demo with the selected lifetime and launch options.
-pub fn run_demo(limits: TimeLimits, open: bool) -> Result<&'static str, &'static str> {
-    block_on(run_async(
-        limits,
-        open,
-        &mut io::stdout().lock(),
-        open_browser,
-    ))
-}
-
-/// Share the synthetic demo through a public tunnel, without a local listener.
-#[cfg(feature = "tunnel")]
-pub fn run_public_demo(limits: TimeLimits, open: bool) -> Result<&'static str, &'static str> {
-    block_on(tunnel::run(limits, open))
-}
-
-#[cfg(not(feature = "tunnel"))]
-pub fn run_public_demo(_: TimeLimits, _: bool) -> Result<&'static str, &'static str> {
-    Err("--public is not available in this build")
+/// Run the standalone synthetic demo with the selected lifetime and launch
+/// options. With `public`, it is shared through a tunnel without a local listener.
+pub fn run_demo(
+    limits: TimeLimits,
+    open: bool,
+    public: bool,
+) -> Result<&'static str, &'static str> {
+    block_on(async {
+        if public {
+            tunnel::share_demo(limits, open).await
+        } else {
+            run_async(limits, open, &mut io::stdout().lock(), open_browser).await
+        }
+    })
 }
 
 /// Capture the selected comparison, then serve it until the session ends.
@@ -181,8 +209,12 @@ pub fn run_repository(
     options: RepositoryOptions,
     limits: TimeLimits,
     open: bool,
+    public: bool,
 ) -> Result<&'static str, String> {
     block_on(async {
+        if public {
+            return tunnel::share_repository(options, limits, open).await;
+        }
         repository::run(
             move |cancelled| repository::capture(&options, cancelled),
             interrupt_signal()?,
@@ -199,6 +231,7 @@ pub fn run_repository(
 pub fn run_repository(
     _: RepositoryOptions,
     _: TimeLimits,
+    _: bool,
     _: bool,
 ) -> Result<&'static str, String> {
     Err("opening a repository is unsupported on this platform".into())

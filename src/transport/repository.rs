@@ -12,6 +12,7 @@ use std::future::Future;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -25,6 +26,27 @@ const NAME_LIMIT: usize = 154;
 pub(super) struct Captured {
     owner: SnapshotOwner,
     text: String,
+}
+
+#[cfg(feature = "tunnel")]
+impl Captured {
+    /// What the person who shares is told before the link.
+    pub(super) fn notice(&self) -> super::tunnel::Notice {
+        let comparison = self.owner.current().comparison();
+        super::tunnel::Notice {
+            title: self.text.clone(),
+            work: [comparison.effective_base, comparison.target].contains(&SnapshotEndpoint::Work),
+        }
+    }
+
+    /// The session for a visitor, without `diff:refresh`.
+    pub(super) fn shared_session(
+        self,
+        limits: TimeLimits,
+    ) -> Result<(Backend, crate::session::Credential), crate::session::Error> {
+        RepositorySessionManager::create_shared(self.owner, self.text, limits)
+            .map(|(manager, ticket)| (Backend::Repository(Arc::new(manager)), ticket))
+    }
 }
 
 /// Read everything the comparison needs. This can take up to 30 seconds.
@@ -61,7 +83,33 @@ fn personal_ignore_file(home: Option<OsString>) -> Option<PathBuf> {
     home.is_absolute().then(|| home.join(".config/git/ignore"))
 }
 
-/// Create the ticket only after `capture` succeeds. An interruption stops it.
+/// Capture first, and call `then` only when that succeeds. So a failed capture
+/// creates no session, listener or tunnel. An interruption stops the capture.
+pub(super) async fn capture_then<'a, I, Fut>(
+    capture: impl FnOnce(&AtomicBool) -> Result<Captured, String> + Send + 'static,
+    mut interrupt: Pin<&'a mut I>,
+    then: impl FnOnce(Captured, Pin<&'a mut I>) -> Fut,
+) -> Result<&'static str, String>
+where
+    I: Future<Output = Result<(), &'static str>>,
+    Fut: Future<Output = Result<&'static str, &'static str>>,
+{
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancelled);
+    let worker = tokio::task::spawn_blocking(move || capture(&flag));
+    let captured = tokio::select! {
+        biased;
+        signal = interrupt.as_mut() => {
+            cancelled.store(true, Ordering::Relaxed);
+            signal?;
+            return Err("interrupted before the comparison was ready".into());
+        }
+        result = worker => result.map_err(|_| "comparison capture failed")??,
+    };
+    Ok(then(captured, interrupt).await?)
+}
+
+/// Create the ticket only after `capture` succeeds, and serve it on loopback.
 pub(super) async fn run<F, Fut>(
     capture: impl FnOnce(&AtomicBool) -> Result<Captured, String> + Send + 'static,
     interrupt: impl Future<Output = Result<(), &'static str>>,
@@ -75,30 +123,22 @@ where
     Fut: Future<Output = Result<(), &'static str>>,
 {
     tokio::pin!(interrupt);
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&cancelled);
-    let worker = tokio::task::spawn_blocking(move || capture(&flag));
-    let Captured { owner, text } = tokio::select! {
-        biased;
-        signal = &mut interrupt => {
-            cancelled.store(true, Ordering::Relaxed);
-            signal?;
-            return Err("interrupted before the comparison was ready".into());
-        }
-        result = worker => result.map_err(|_| "comparison capture failed")??,
-    };
-    let create = || {
-        // The session keeps the last one only when an endpoint can change.
-        let scopes = [
-            Scope::SessionRead,
-            Scope::DiffRead,
-            Scope::ContextRead,
-            Scope::DiffRefresh,
-        ];
-        RepositorySessionManager::create(owner, text, &scopes, limits)
-            .map(|(manager, ticket)| (Backend::Repository(Arc::new(manager)), ticket))
-    };
-    Ok(launch(create, interrupt, open, stdout, opener).await?)
+    capture_then(capture, interrupt, |captured, interrupt| async move {
+        let Captured { owner, text } = captured;
+        let create = || {
+            // The session keeps the last one only when an endpoint can change.
+            let scopes = [
+                Scope::SessionRead,
+                Scope::DiffRead,
+                Scope::ContextRead,
+                Scope::DiffRefresh,
+            ];
+            RepositorySessionManager::create(owner, text, &scopes, limits)
+                .map(|(manager, ticket)| (Backend::Repository(Arc::new(manager)), ticket))
+        };
+        launch(create, interrupt, open, stdout, opener).await
+    })
+    .await
 }
 
 fn layout_message(error: &LayoutError) -> String {
@@ -387,6 +427,39 @@ mod tests {
             text("HEAD~1", "WORK", local),
             format!("f: HEAD~1 ({old}) → working copy")
         );
+    }
+
+    // US-060: what follows the capture, such as a tunnel, needs its success.
+    #[tokio::test]
+    async fn only_a_successful_capture_reaches_the_next_step() {
+        let interrupt = std::pin::pin!(std::future::pending());
+        let result = capture_then(
+            |_| Err("synthetic failure".to_owned()),
+            interrupt,
+            |_, _| async { panic!("reached after a failed capture") },
+        )
+        .await;
+        assert_eq!(result, Err("synthetic failure".to_owned()));
+
+        let interrupt = std::pin::pin!(async { Ok(()) });
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let result = capture_then(
+            move |_| {
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                Err("late".to_owned())
+            },
+            interrupt,
+            |_, _| async { panic!("reached after an interruption") },
+        )
+        .await;
+        let _ = release.send(());
+        assert!(result.unwrap_err().starts_with("interrupted"));
+
+        let (_repo, ready) = captured();
+        let interrupt = std::pin::pin!(std::future::pending());
+        let next = |_, _| async { Ok("next step") };
+        let result = capture_then(move |_| Ok(ready), interrupt, next).await;
+        assert_eq!(result, Ok("next step"));
     }
 
     // SR-02, SR-05: no ticket or listener exists while the capture runs.
