@@ -125,7 +125,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-057](stories/US-057.md) | Share a comparison on the local network | US-056 | `planned` | Not assigned |
 | [US-058](stories/US-058.md) | Use a current version of Rust | Approval of the maintainer | `landed` | Claude Sonnet agent, Lead review |
 | [US-059](stories/US-059.md) | Use the current Gitoxide | US-058 | `landed` | Claude Sonnet agent, Lead review |
-| [US-060](stories/US-060.md) | Share a real comparison through a tunnel | US-056, decisions of the maintainer | `planned` | Not assigned |
+| [US-060](stories/US-060.md) | Share a real comparison through a tunnel | US-056, decisions of the maintainer | `assigned` | Claude Sonnet agent, Lead review |
 | [US-061](stories/US-061.md) | Confirm who opened the link | US-060, a decision of the maintainer | `planned` | Not assigned |
 | [US-062](stories/US-062.md) | Show what the page can see | None | `planned` | Not assigned |
 | [US-063](stories/US-063.md) | Reduce the remaining browser risk | None | `planned` | Not assigned |
