@@ -123,6 +123,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-055](stories/US-055.md) | Name the inner function that changed | US-053, US-054 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-056](stories/US-056.md) | Try sharing a comparison through a tunnel | Approval of the maintainer | `landed` (investigation, code not merged) | Claude Sonnet agent, Claude (Lead) |
 | [US-057](stories/US-057.md) | Share a comparison on the local network | US-056 | `planned` | Not assigned |
+| [US-058](stories/US-058.md) | Use a current version of Rust | Approval of the maintainer | `assigned` | Claude Sonnet agent, Lead review |
+| [US-059](stories/US-059.md) | Use the current Gitoxide | US-058 | `assigned` | Claude Sonnet agent, Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
