@@ -18,7 +18,8 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .read-button { border: 1px solid #d0d7de; border-radius: 6px; padding: 8px 14px; background: #f6f8fa; white-space: nowrap; }
 .read-button:not(:disabled):hover { background: #eaeef2; }
 .viewer-status { flex: 0 1 auto; min-width: 0; max-width: 32rem; color: #57606a; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
-.session-details summary { border: 1px solid #d0d7de; border-radius: 6px; padding: 8px 14px; background: #f6f8fa; white-space: nowrap; cursor: pointer; }
+.session-details summary { list-style: none; cursor: pointer; }
+.session-details summary::-webkit-details-marker { display: none; }
 .session-details summary:hover { background: #eaeef2; }
 .session-details summary:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 /* Over the content, also over the bar of the file, and placed by the header. */
@@ -33,7 +34,8 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .viewer-status.problem { color: #805100; font-weight: 650; }
 .workspace { display: grid; grid-template-columns: clamp(220px, 22%, 320px) minmax(0, 1fr); min-height: 0; flex: 1; }
 .workspace.list-hidden { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.list-button { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; }
+/* The buttons of the bar that show a picture. */
+.list-button, .icon-button { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; }
 .list-button:hover { background: #eaeef2; }
 .list-button[aria-expanded=false] { background: #fff; }
 .file-panel { min-height: 0; overflow: auto; background: #ffffff; border-right: 1px solid #d0d7de; }

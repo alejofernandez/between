@@ -7,6 +7,7 @@ import { missingLines } from "./context";
 import { createViewerChannel, type Action, type ChannelState, type Ended } from "./channel";
 import type { CardActions } from "./file-card";
 import { FileList, ListButton, type ListState } from "./file-list";
+import { InfoIcon, RefreshIcon } from "./icons";
 import { createPlace } from "./panel";
 import { count, unchangedLines, ViewSwitch } from "./text-diff";
 import { samePath, wantedFiles } from "./wanted";
@@ -100,7 +101,7 @@ function Unlisted({ total }: { total: number }) {
 // The same information at any time, which opens over the content.
 function Details({ view: { session, comparison } }: { view: View }) {
   return <details class="session-details">
-    <summary>Details</summary>
+    <summary class="icon-button" aria-label="Details" title="Details"><InfoIcon /></summary>
     <dl class="details-panel">
       <dt>Comparison</dt><dd id="comparison">{session?.comparison ?? "–"}</dd>
       <dt>Scopes</dt><dd>{session ? <ul id="scopes">{session.scopes.map(scope => <li key={scope}><code>{scope}</code><span>{scopeWords[scope]}</span></li>)}</ul> : <span id="scopes">–</span>}</dd>
@@ -119,8 +120,8 @@ function Viewer({ view, reading, read, refresh, list, toggleList, split, chooseV
       {view.comparison?.listed && view.comparison.files.length > 0 && <ViewSwitch key="view" split={split} choose={chooseView} />}
       <Details view={view} />
       {view.session?.scopes.includes("diff:refresh") ?
-        <button key="refresh" id="refresh" class="read-button" type="button" aria-disabled={isFull(view)} onClick={refresh}>Refresh</button> :
-        <button key="read" id="read" class="read-button" type="button" disabled={isFull(view)} onClick={read}>Read again</button>}
+        <button key="refresh" id="refresh" class="read-button icon-button" type="button" aria-label="Refresh" title="Refresh" aria-disabled={isFull(view)} onClick={refresh}><RefreshIcon /></button> :
+        <button key="read" id="read" class="read-button icon-button" type="button" aria-label="Read again" title="Read again" disabled={isFull(view)} onClick={read}><RefreshIcon /></button>}
     </header>
     {view.comparison && !view.comparison.listed ? <Unlisted total={view.comparison.total} /> : view.comparison ? <Workspace key={`${view.comparison.id}:${view.comparison.generation}`} view={{ ...view, comparison: view.comparison }} reading={reading} list={list} split={split} wait={wait} {...actions} /> :
       <div class="notice empty-detail"><h2>{view.status === "closed" ? "Comparison unavailable" : "Waiting for comparison"}</h2></div>}
