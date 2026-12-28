@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node app.mjs",
+    "shared": "node shared.mjs",
     "isolation": "node isolation.mjs",
     "unit": "node --test host.test.mjs"
   },
