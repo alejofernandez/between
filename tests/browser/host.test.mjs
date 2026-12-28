@@ -25,13 +25,14 @@ function jsonResponse(result) {
   }) } };
 }
 
-async function setup({ fragment = "#ticket=" + ticket, rpc } = {}) {
+async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", rpc } = {}) {
   const handlers = {};
   const frameHandlers = {};
   const sent = [];
   const calls = [];
   const status = {};
-  const location = { hash: fragment };
+  const location = { hash: fragment, hostname };
+  const shared = { hidden: true };
   let frame;
   let removed = false;
   let pending;
@@ -45,7 +46,7 @@ async function setup({ fragment = "#ticket=" + ticket, rpc } = {}) {
   const container = { append(value) { frame = value; } };
   const ctx = {
     document: {
-      getElementById: name => name === "status" ? status : container,
+      getElementById: name => name === "status" ? status : name === "shared" ? shared : container,
       createElement: () => ({
         contentWindow: frameWindow,
         setAttribute(name, value) { this[name] = value; },
@@ -80,7 +81,7 @@ async function setup({ fragment = "#ticket=" + ticket, rpc } = {}) {
   vm.runInNewContext(source, ctx);
   await tick();
   return {
-    frame, calls, sent, status, location, delays,
+    frame, calls, sent, status, location, delays, shared,
     get removed() { return removed; },
     get pending() { return pending; },
     load: () => frameHandlers.load(),
@@ -131,6 +132,23 @@ test("launch clears fragment, iframe receives only marker and RPC mediates crede
   assert.equal(JSON.stringify(channel.messages).includes(token), false);
   host.unload();
   assert.equal(channel.closed, true);
+});
+
+// US-060: the visitor is told. Only the address of the page decides it.
+test("a page that is not on 127.0.0.1 says that it is shared", async () => {
+  for (const [hostname, hidden] of [
+    ["127.0.0.1", true],
+    ["synthetic-demo.trycloudflare.com", false],
+    ["localhost", false],
+    ["127.0.0.1.example.org", false],
+  ]) {
+    const host = await setup({ hostname });
+    assert.equal(host.shared.hidden, hidden, hostname);
+    const failed = await setup({ hostname, fragment: "#ticket=invalid" });
+    assert.equal(failed.shared.hidden, hidden, hostname);
+  }
+  const html = await readFile(new URL("../../src/web/host.html", import.meta.url), "utf8");
+  assert.match(html, /<p id="shared" hidden>Shared through Cloudflare<\/p>/);
 });
 
 test("malformed launch creates no viewer or backend request", async () => {

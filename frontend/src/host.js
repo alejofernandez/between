@@ -5,6 +5,9 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
 
   const status = document.getElementById("status");
   const container = document.getElementById("viewer");
+  // Between listens on 127.0.0.1. A page from anywhere else came through the
+  // tunnel of `--public`, and tells its visitor that it is shared.
+  if (location.hostname !== "127.0.0.1") document.getElementById("shared").hidden = false;
   const timeoutMs = 5000;
   // The backend can capture the comparison for 30 seconds.
   const refreshTimeoutMs = 35000;
