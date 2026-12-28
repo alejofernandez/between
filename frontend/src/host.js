@@ -1,4 +1,5 @@
 import { exact, validRequest, validReply, createListAssembly, createDetailAssembly, limits } from "./contract";
+import { claimKey, createKey, deleteKey, deleteKeys, loadKey, signChallenge } from "./device-key";
 
 (() => {
   "use strict";
@@ -7,12 +8,21 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
   const container = document.getElementById("viewer");
   // Between listens on 127.0.0.1. A page from anywhere else came through the
   // tunnel of `--public`, and tells its visitor that it is shared.
-  if (location.hostname !== "127.0.0.1") document.getElementById("shared").hidden = false;
+  const shared = location.hostname !== "127.0.0.1";
+  if (shared) document.getElementById("shared").hidden = false;
   const timeoutMs = 5000;
   // The backend can capture the comparison for 30 seconds.
   const refreshTimeoutMs = 35000;
+  // How often a reloaded page asks again, with a pause of a second in between,
+  // while a request of the page before it still runs. The longest takes 30 seconds.
+  const busyAttempts = 35;
+  // Another page of this browser can replace a challenge, and a redemption can
+  // still be on its way. So one denial is not the end.
+  const deniedAttempts = 4;
   let state = "loading";
   let token;
+  // Only in a shared page, and only if the browser can store it.
+  let key;
   let iframe;
   let marker;
   let port;
@@ -28,9 +38,15 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
     return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
   }
 
-  function revoke(message) {
+  const keep = () => {};
+  const deleteOwn = () => key ? deleteKey(key) : deleteKeys();
+
+  // By default the device key is deleted, so that a reload is no way back for a
+  // viewer that broke a rule. This starts first, because the page can be closing.
+  function revoke(message, forget = deleteKeys) {
     if (state === "revoked") return;
     state = "revoked";
+    if (shared) void forget();
     clearTimeout(timer);
     pending?.abort();
     pending = undefined;
@@ -44,6 +60,11 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
     iframe?.remove();
     iframe = undefined;
     status.textContent = message;
+  }
+
+  // For an end that a reload can repair, if this page has a key.
+  function interrupt(message) {
+    revoke(message + (key ? " Reload this page to try again." : " Start a new Between invocation."), keep);
   }
 
   async function post(path, body, authorization, limit = timeoutMs) {
@@ -63,7 +84,7 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
         signal: controller.signal,
       });
       if (response.status === 403) return null;
-      if (!response.ok) throw new Error("backend unavailable");
+      if (!response.ok) throw Object.assign(new Error("backend unavailable"), { status: response.status });
       return await readJson(response);
     } finally {
       clearTimeout(deadline);
@@ -161,7 +182,8 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       const reply = await post("/api/rpc", request, token, request.op === "diff:refresh" ? refreshTimeoutMs : timeoutMs);
       if (state !== "connected" || port !== channel) return;
       if (reply === null) {
-        revoke("Request denied or session expired. Start a new Between invocation.");
+        // Also when another page of this browser continued the session.
+        revoke("Request denied or session expired. Start a new Between invocation.", deleteOwn);
       } else if (validReply(reply, request, file || undefined, gap) && follows(request, reply.result)) {
         if (request.op === "session:read") session = reply.result;
         channel.postMessage(reply);
@@ -169,7 +191,7 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
         revoke("Invalid backend response. Start a new Between invocation.");
       }
     } catch {
-      revoke("Backend unavailable. Start a new Between invocation.");
+      interrupt("Backend unavailable.");
     }
   }
 
@@ -203,7 +225,9 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
       revoke("Viewer message invalid. Start a new Between invocation.");
     }
   });
-  window.addEventListener("pagehide", () => revoke("Session closed. Start a new Between invocation."));
+  window.addEventListener("pagehide", () => revoke("Session closed. Start a new Between invocation.", keep));
+  // A page that the back button brings back as it was has already ended.
+  if (shared) window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 
   function takeTicket() {
     const fragment = location.hash;
@@ -211,23 +235,87 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
     return /^#ticket=([0-9a-f]{64})$/.exec(fragment)?.[1];
   }
 
+  // Prove with the device key that this browser opened the link. Returns when there
+  // is a new token, or after the page was ended.
+  async function proceed() {
+    let busy = 0;
+    let denied = 0;
+    status.textContent = "Continuing the session…";
+    while (true) {
+      // Not the same in two pages, which would else replace each other's challenge again.
+      let wait = 200 + 800 * Math.random();
+      try {
+        const granted = await post("/api/session/challenge", { key: key.publicKey });
+        if (state === "revoked") return;
+        if (granted === null) {
+          if (++denied === deniedAttempts) {
+            revoke("This session has ended. Ask for a new link.", deleteOwn);
+            return;
+          }
+        } else {
+          if (!exact(granted, ["challenge"]) || !credential(granted.challenge)) {
+            revoke("Invalid backend response. Ask for a new link.");
+            return;
+          }
+          const signature = await signChallenge(key, granted.challenge);
+          const reply = await post("/api/session/continue", { signature });
+          if (state === "revoked") return;
+          if (reply !== null) {
+            if (!exact(reply, ["token"]) || !credential(reply.token)) {
+              revoke("Invalid backend response. Ask for a new link.");
+              return;
+            }
+            token = reply.token;
+            await claimKey(key);
+            return;
+          }
+          // The challenge shows that the session is there, so the key stays.
+          if (++denied === deniedAttempts) {
+            interrupt("The session could not be continued.");
+            return;
+          }
+        }
+      } catch (error) {
+        if (error?.status !== 503 || ++busy === busyAttempts) {
+          interrupt("The session could not be continued.");
+          return;
+        }
+        status.textContent = "Waiting for an earlier request to end…";
+        wait = 1000;
+      }
+      await new Promise(resolve => setTimeout(resolve, wait));
+      if (state === "revoked") return;
+    }
+  }
+
   async function start() {
     let ticket;
     try {
       ticket = takeTicket();
-      if (!ticket) {
-        revoke("Missing or invalid launch ticket. Start a new Between invocation.");
-        return;
+      if (ticket) {
+        if (shared) {
+          key = await createKey();
+          if (state === "revoked") return;
+        }
+        const redemption = post("/api/session/redeem", key ? { ticket, key: key.publicKey } : { ticket });
+        ticket = undefined;
+        const reply = await redemption;
+        if (state === "revoked") return;
+        if (!exact(reply, ["token"]) || !credential(reply.token)) {
+          revoke("Launch ticket denied or expired. Start a new Between invocation.");
+          return;
+        }
+        token = reply.token;
+      } else {
+        if (shared) key = await loadKey();
+        if (state === "revoked") return;
+        if (!key) {
+          revoke("Missing or invalid launch ticket. Start a new Between invocation.", keep);
+          return;
+        }
+        await proceed();
+        if (state === "revoked") return;
       }
-      const redemption = post("/api/session/redeem", { ticket });
-      ticket = undefined;
-      const reply = await redemption;
-      if (state === "revoked") return;
-      if (!exact(reply, ["token"]) || !credential(reply.token)) {
-        revoke("Launch ticket denied or expired. Start a new Between invocation.");
-        return;
-      }
-      token = reply.token;
       marker = crypto.randomUUID();
       iframe = document.createElement("iframe");
       iframe.setAttribute("sandbox", "allow-scripts");
@@ -241,11 +329,12 @@ import { exact, validRequest, validReply, createListAssembly, createDetailAssemb
         state = "awaiting";
         iframe.contentWindow.postMessage({ v: 1, kind: "probe", nonce: marker }, "*");
       });
-      timer = setTimeout(() => revoke("Viewer initialization timed out. Start a new Between invocation."), timeoutMs);
+      timer = setTimeout(() => interrupt("Viewer initialization timed out."), timeoutMs);
       status.textContent = "Initializing viewer…";
       container.append(iframe);
     } catch {
-      revoke("Session initialization failed. Start a new Between invocation.");
+      // The backend can have accepted the ticket and the key before that.
+      interrupt("Session initialization failed.");
     } finally {
       ticket = undefined;
     }

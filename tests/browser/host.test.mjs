@@ -25,13 +25,13 @@ function jsonResponse(result) {
   }) } };
 }
 
-async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", rpc } = {}) {
+async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", rpc, globals = {}, session } = {}) {
   const handlers = {};
   const frameHandlers = {};
   const sent = [];
   const calls = [];
   const status = {};
-  const location = { hash: fragment, hostname };
+  const location = { hash: fragment, hostname, origin: "https://" + hostname, reloads: 0, reload() { this.reloads++; } };
   const shared = { hidden: true };
   let frame;
   let removed = false;
@@ -71,6 +71,7 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
     fetch: async (path, options) => {
       assert.equal(location.hash, "");
       calls.push({ path, body: JSON.parse(options.body), headers: options.headers });
+      if (session && path !== "/api/rpc") return session(path, calls.at(-1).body, options);
       if (path === "/api/session/redeem") return jsonResponse({ token });
       pending = options.signal;
       return rpc ? rpc(options) : jsonResponse({
@@ -78,16 +79,19 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
       });
     },
   };
+  Object.defineProperties(ctx, Object.getOwnPropertyDescriptors(globals));
   vm.runInNewContext(source, ctx);
   await tick();
   return {
-    frame, calls, sent, status, location, delays, shared,
+    calls, sent, status, location, delays, shared,
+    get frame() { return frame; },
     get removed() { return removed; },
     get pending() { return pending; },
     load: () => frameHandlers.load(),
     message: (data, ports = [], source = frameWindow, origin = "null") =>
       handlers.message({ data, ports, source, origin }),
     unload: () => handlers.pagehide(),
+    show: persisted => handlers.pageshow?.({ persisted }),
     expire: () => {
       for (const [id, callback] of timers) {
         timers.delete(id);
@@ -1006,4 +1010,318 @@ test("the positions of 2,000 files use a bounded amount of memory, until the ses
   t.diagnostic(`kept ${kept.toFixed(1)} MiB, ${left.toFixed(1)} MiB after the end`);
   assert.ok(kept < 200, `${kept} MiB`);
   assert.ok(left < 5, `${left} MiB after the end of the session`);
+});
+
+// ---- US-070: the device key of a shared page. SR-06, SR-16, SR-41, SR-42; TD-06 ----
+
+const publicHost = "synthetic-demo.trycloudflare.com";
+const challenge = "c".repeat(64);
+const settle = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setTimeout(resolve, 1)); };
+
+/** As much of IndexedDB as the host uses. The records outlive a page, as in a browser. */
+function createStorage({ failing } = {}) {
+  const storage = { records: new Map(), next: 1, opened: 0, log: [] };
+  const later = action => setImmediate(action);
+  storage.indexedDB = {
+    open(name) {
+      storage.opened++;
+      const request = {};
+      if (failing === "hangs") return request;
+      later(() => {
+        if (failing === "open") return request.onerror();
+        request.result = {
+          close() {},
+          transaction(_name, mode) {
+            const transaction = { commit() {} };
+            const work = [];
+            const queue = action => { const inner = {}; work.push(() => { inner.result = action(); }); return inner; };
+            transaction.objectStore = () => ({
+              clear: () => { storage.log.push("clear"); return queue(() => storage.records.clear()); },
+              delete: id => { storage.log.push("delete"); return queue(() => { storage.records.delete(id); }); },
+              add: value => { storage.log.push("add"); if (failing === "add") throw new Error("not storable"); return queue(() => { storage.records.set(storage.next, value); return storage.next++; }); },
+              openCursor: () => queue(() => { const [first] = storage.records; return first ? { primaryKey: first[0], value: first[1] } : null; }),
+            });
+            assert.ok(["readonly", "readwrite"].includes(mode));
+            later(() => { for (const action of work) action(); transaction.oncomplete?.(); });
+            return transaction;
+          },
+        };
+        request.onsuccess();
+      });
+      return request;
+    },
+  };
+  return storage;
+}
+
+const refused = status => ({ ok: false, status });
+const answers = { challenge: () => jsonResponse({ challenge }), continue: () => jsonResponse({ token }), redeem: () => jsonResponse({ token }) };
+
+/** A shared page. `replies` can replace the answer of a route by its last word. */
+async function visit(storage, { ticket: withTicket = false, replies = {}, ...options } = {}) {
+  const host = await setup({
+    hostname: publicHost,
+    fragment: withTicket ? "#ticket=" + ticket : "",
+    session: (path, body) => ({ ...answers, ...replies })[path.split("/").at(-1)](body),
+    globals: { crypto: { subtle: globalThis.crypto.subtle, randomUUID: () => marker }, CryptoKey, indexedDB: storage.indexedDB },
+    ...options,
+  });
+  await settle();
+  return host;
+}
+
+/** A page that has opened the link and connected its viewer. */
+async function visited(options) {
+  const storage = createStorage();
+  const host = await visit(storage, { ticket: true, ...options });
+  assert.equal(storage.records.size, 1);
+  return { storage, host };
+}
+
+const paths = host => host.calls.map(call => call.path.split("/").at(-1));
+
+test("a shared page stores a key that cannot be exported, and only then redeems with its public part", async () => {
+  const storage = createStorage();
+  storage.records.set(storage.next++, { old: true });
+  let stored;
+  const host = await visit(storage, { ticket: true, replies: { redeem: () => { stored = [...storage.records.values()]; return answers.redeem(); } } });
+  assert.deepEqual(paths(host), ["redeem"]);
+  assert.equal(stored.length, 1, "stored before the redemption, and the old one is gone");
+  const [{ privateKey, publicKey }] = stored;
+  assert.deepEqual(Object.keys(stored[0]).sort(), ["privateKey", "publicKey"]);
+  assert.deepEqual([privateKey.type, privateKey.extractable, [...privateKey.usages]], ["private", false, ["sign"]]);
+  await assert.rejects(globalThis.crypto.subtle.exportKey("pkcs8", privateKey));
+  assert.match(publicKey, /^04[0-9a-f]{128}$/);
+  assert.deepEqual(host.calls[0].body, { ticket, key: publicKey });
+  assert.ok(host.frame);
+});
+
+test("without usable storage or keys a shared page redeems the ticket alone", async () => {
+  for (const failing of ["open", "add"]) {
+    const storage = createStorage({ failing });
+    const host = await visit(storage, { ticket: true });
+    assert.deepEqual(host.calls[0].body, { ticket }, failing);
+    assert.equal(storage.records.size, 0);
+    assert.ok(host.frame);
+    host.unload();
+  }
+  const storage = createStorage();
+  const host = await visit(storage, { ticket: true, globals: { crypto: { randomUUID: () => marker }, CryptoKey, indexedDB: storage.indexedDB } });
+  assert.deepEqual(host.calls[0].body, { ticket });
+  assert.equal(storage.records.size, 0);
+
+  const hanging = await visit(createStorage({ failing: "hangs" }), { ticket: true });
+  assert.equal(hanging.calls.length, 0);
+  assert.deepEqual(hanging.delays, [2000], "the wait is bounded");
+  hanging.expire();
+  await settle();
+  assert.deepEqual(hanging.calls[0].body, { ticket });
+  const reloaded = await visit(createStorage());
+  assert.equal(reloaded.status.textContent, "Missing or invalid launch ticket. Start a new Between invocation.");
+  assert.equal(reloaded.calls.length, 0);
+});
+
+test("a reloaded shared page signs the challenge and continues", async () => {
+  const { storage, host } = await visited();
+  connect(host);
+  host.unload();
+  await settle();
+  const [[id, { publicKey }]] = storage.records;
+  const next = await visit(storage);
+  assert.deepEqual(paths(next), ["challenge", "continue"]);
+  assert.deepEqual(next.calls[0].body, { key: publicKey });
+  const { signature, ...rest } = next.calls[1].body;
+  assert.deepEqual(rest, {});
+  const bytes = text => Uint8Array.from(Buffer.from(text, "hex"));
+  const verifier = await globalThis.crypto.subtle.importKey("raw", bytes(publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const text = `between continue-session v1\nhttps://${publicHost}\n${challenge}`;
+  assert.equal(await globalThis.crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, verifier, bytes(signature), new TextEncoder().encode(text)), true);
+  const channel = connect(next);
+  await channel.request({ v: 10, id: 1, op: "session:read", resource: null });
+  assert.equal(next.calls[2].headers.Authorization === "Bearer " + token, true);
+  // The viewer gets the marker and the replies, as without a key.
+  const received = JSON.stringify([next.sent, channel.messages, next.frame.src]);
+  for (const secret of [token, challenge, publicKey, signature]) assert.equal(received.includes(secret), false);
+  assert.deepEqual([...storage.records.values()].map(value => value.publicKey), [publicKey]);
+  assert.equal(storage.records.has(id), false, "the key now belongs to this page");
+});
+
+test("a busy session is asked again for a limited time and keeps the key", async () => {
+  const { storage, host } = await visited();
+  host.unload();
+  let busy = 2;
+  const next = await visit(storage, { replies: { continue: () => busy-- > 0 ? refused(503) : answers.continue() } });
+  assert.equal(next.status.textContent, "Waiting for an earlier request to end…");
+  assert.equal(next.delays.at(-1), 1000);
+  for (let turn = 0; turn < 2; turn++) { next.expire(); await settle(); }
+  assert.deepEqual(paths(next), ["challenge", "continue", "challenge", "continue", "challenge", "continue"]);
+  assert.ok(next.frame);
+  next.unload();
+
+  const never = await visit(storage, { replies: { challenge: () => refused(503) } });
+  for (let turn = 0; turn < 40; turn++) { never.expire(); await settle(); }
+  assert.equal(never.calls.length, 35);
+  assert.equal(never.status.textContent, "The session could not be continued. Reload this page to try again.");
+  assert.equal(storage.records.size, 1);
+});
+
+test("a denied challenge ends the session and deletes the key", async () => {
+  const { storage, host } = await visited();
+  host.unload();
+  const denied = await visit(storage, { replies: { challenge: () => refused(403) } });
+  assert.equal(storage.records.size, 1, "one denial can come from an earlier page that is still opening the link");
+  for (let turn = 0; turn < 4; turn++) { denied.expire(); await settle(); }
+  assert.equal(denied.calls.length, 4);
+  const waits = denied.delays.filter(delay => delay !== 5000 && delay !== 2000);
+  assert.ok(waits.length === 3 && new Set(waits).size === 3 && waits.every(delay => delay >= 200 && delay < 1000), "two pages do not stay in step");
+  assert.equal(denied.status.textContent, "This session has ended. Ask for a new link.");
+  assert.equal(storage.records.size, 0);
+  assert.equal(denied.frame, undefined);
+});
+
+test("a denied signature gets another challenge, because another request can use one up", async () => {
+  const { storage, host } = await visited();
+  host.unload();
+  let denied = 1;
+  const once = await visit(storage, { replies: { continue: () => denied-- > 0 ? refused(403) : answers.continue() } });
+  once.expire();
+  await settle();
+  assert.ok(once.frame);
+  once.unload();
+  const always = await visit(storage, { replies: { continue: () => refused(403) } });
+  for (let turn = 0; turn < 4; turn++) { always.expire(); await settle(); }
+  assert.equal(always.calls.length, 8);
+  assert.equal(always.status.textContent, "The session could not be continued. Reload this page to try again.");
+  assert.equal(storage.records.size, 1, "the backend still has the session");
+});
+
+test("a failed network keeps the key", async () => {
+  const lost = () => { throw new TypeError("network"); };
+  for (const replies of [{ challenge: lost }, { continue: lost }, { challenge: () => refused(502) }]) {
+    const { storage, host } = await visited();
+    host.unload();
+    const next = await visit(storage, { replies });
+    assert.equal(next.status.textContent, "The session could not be continued. Reload this page to try again.");
+    assert.equal(storage.records.size, 1);
+    assert.ok((await visit(storage)).frame, "the next reload continues");
+  }
+  // The backend can have accepted the ticket before the answer was lost.
+  const { storage, host } = await visited({ replies: { redeem: lost } });
+  assert.equal(host.status.textContent, "Session initialization failed. Reload this page to try again.");
+  assert.equal(storage.records.size, 1);
+  const during = await visited({ rpc: lost });
+  await connect(during.host).request({ v: 10, id: 1, op: "session:read", resource: null });
+  assert.equal(during.host.status.textContent, "Backend unavailable. Reload this page to try again.");
+  assert.equal(during.host.removed, true);
+  assert.equal(during.storage.records.size, 1);
+});
+
+test("a viewer that breaks a rule or an invalid answer deletes the key", async () => {
+  const summary = { v: 10, id: 1, op: "session:read", resource: null };
+  const ends = {
+    "wrong marker": host => { host.load(); host.message({ v: 1, kind: "ready", nonce: "wrong" }, [port()]); },
+    "second load": host => { host.load(); host.load(); },
+    "second bootstrap": host => { connect(host); host.message({ v: 1, kind: "ready", nonce: marker }, [port()]); },
+    "unknown operation": host => connect(host).request({ ...summary, op: "session:other" }),
+    "read without a session": host => connect(host).request({ v: 10, id: 1, op: "diff:manifest", resource: "demo-a", generation: 1, after: 0 }),
+    "two at once": host => { const channel = connect(host); void channel.request(summary); return channel.request(summary); },
+    "unreadable message": host => connect(host).onmessageerror(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const { storage, host } = await visited();
+    const before = storage.log.length;
+    const ended = end(host);
+    // It starts at once, and not after something else that takes time.
+    if (name !== "two at once") assert.equal(storage.log[before], "clear", name);
+    host.unload();
+    await ended;
+    await settle();
+    assert.equal(storage.records.size, 0, name);
+  }
+  for (const [name, rpc] of Object.entries({ denied: () => refused(403), invalid: () => jsonResponse({ v: 10, id: 2, result: {} }) })) {
+    const { storage, host } = await visited({ rpc });
+    await connect(host).request(summary);
+    await settle();
+    assert.equal(storage.records.size, 0, name);
+  }
+  for (const replies of [{ challenge: () => jsonResponse({ challenge: "x" }) }, { continue: () => jsonResponse({ token, more: 1 }) }]) {
+    const { storage, host } = await visited();
+    host.unload();
+    const next = await visit(storage, { replies });
+    assert.equal(next.status.textContent, "Invalid backend response. Ask for a new link.");
+    assert.equal(storage.records.size, 0);
+    assert.equal(next.frame, undefined);
+  }
+  const storage = createStorage();
+  await visit(storage, { ticket: true, replies: { redeem: () => refused(403) } });
+  await settle();
+  assert.equal(storage.records.size, 0, "denied ticket");
+});
+
+test("a page that lost its session to another one leaves the key to it", async () => {
+  const { storage, host } = await visited({ rpc: () => refused(403) });
+  const channel = connect(host);
+  const second = await visit(storage);
+  assert.ok(second.frame);
+  await channel.request({ v: 10, id: 1, op: "session:read", resource: null });
+  await settle();
+  assert.equal(host.removed, true);
+  assert.equal(storage.records.size, 1);
+  assert.ok((await visit(storage)).frame);
+});
+
+test("closing a shared page keeps the key, and a page that comes back as it was reloads", async () => {
+  const { storage, host } = await visited();
+  const channel = connect(host);
+  host.unload();
+  await settle();
+  assert.equal(channel.closed, true);
+  assert.equal(storage.records.size, 1);
+  host.show(false);
+  assert.equal(host.location.reloads, 0);
+  host.show(true);
+  assert.equal(host.location.reloads, 1);
+});
+
+test("a ticket in the address wins over a stored key", async () => {
+  const { storage, host } = await visited();
+  host.unload();
+  const [{ publicKey: old }] = storage.records.values();
+  const next = await visit(storage, { ticket: true });
+  assert.deepEqual(paths(next), ["redeem"]);
+  assert.notEqual(next.calls[0].body.key, old);
+  assert.equal(storage.records.size, 1);
+});
+
+test("a stored value that is not such a key is not used", async () => {
+  const pair = await globalThis.crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const publicKey = "04" + "a".repeat(128);
+  for (const value of [{}, { publicKey }, { privateKey: "x", publicKey }, { privateKey: pair.privateKey, publicKey }]) {
+    const storage = createStorage();
+    storage.records.set(storage.next++, value);
+    const host = await visit(storage);
+    assert.equal(host.calls.length, 0);
+    assert.match(host.status.textContent, /^Missing or invalid launch ticket/);
+  }
+});
+
+test("a local page uses neither storage nor keys", async () => {
+  const touched = [];
+  const trap = name => ({ get() { touched.push(name); }, enumerable: true, configurable: true });
+  const globals = Object.defineProperties({}, {
+    indexedDB: trap("indexedDB"), CryptoKey: trap("CryptoKey"),
+    crypto: { enumerable: true, configurable: true, value: Object.defineProperty({ randomUUID: () => marker }, "subtle", trap("subtle")) },
+  });
+  for (const fragment of ["#ticket=" + ticket, ""]) {
+    const host = await setup({ globals, fragment });
+    await settle();
+    if (fragment) {
+      assert.deepEqual(host.calls[0].body, { ticket });
+      await connect(host).request({ v: 10, id: 1, op: "session:other", resource: null });
+    } else assert.equal(host.status.textContent, "Missing or invalid launch ticket. Start a new Between invocation.");
+    host.unload();
+    host.show(true);
+    assert.equal(host.location.reloads, 0);
+  }
+  assert.deepEqual(touched, []);
 });
