@@ -3,7 +3,7 @@ use crate::session::{
     ComparisonId, Credential, EndReason, Policy, RpcRequest, Scope, SessionManager, TimeLimits,
 };
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Body, Bytes, Incoming};
+use hyper::body::{Body, Bytes};
 use hyper::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, HeaderName, HeaderValue, ORIGIN,
 };
@@ -44,6 +44,8 @@ const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none';
 
 #[cfg(unix)]
 mod repository;
+#[cfg(feature = "tunnel")]
+mod tunnel;
 
 type Reply = Response<Full<Bytes>>;
 
@@ -162,6 +164,17 @@ pub fn run_demo(limits: TimeLimits, open: bool) -> Result<&'static str, &'static
     ))
 }
 
+/// Share the synthetic demo through a public tunnel, without a local listener.
+#[cfg(feature = "tunnel")]
+pub fn run_public_demo(limits: TimeLimits, open: bool) -> Result<&'static str, &'static str> {
+    block_on(tunnel::run(limits, open))
+}
+
+#[cfg(not(feature = "tunnel"))]
+pub fn run_public_demo(_: TimeLimits, _: bool) -> Result<&'static str, &'static str> {
+    Err("--public is not available in this build")
+}
+
 /// Capture the selected comparison, then serve it until the session ends.
 #[cfg(unix)]
 pub fn run_repository(
@@ -212,12 +225,14 @@ where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = Result<(), &'static str>>,
 {
-    let create = || {
-        let policy = Policy::new(ComparisonId::DemoA, &[Scope::SessionRead, Scope::DiffRead]);
-        SessionManager::create(policy, limits)
-            .map(|(manager, ticket)| (Backend::Demo(Arc::new(manager)), ticket))
-    };
+    let create = || create_demo(limits);
     launch(create, interrupt_signal()?, open, stdout, opener).await
+}
+
+fn create_demo(limits: TimeLimits) -> Result<(Backend, Credential), crate::session::Error> {
+    let policy = Policy::new(ComparisonId::DemoA, &[Scope::SessionRead, Scope::DiffRead]);
+    SessionManager::create(policy, limits)
+        .map(|(manager, ticket)| (Backend::Demo(Arc::new(manager)), ticket))
 }
 
 /// Bind the listener, create the session and its ticket, deliver the URL, and serve.
@@ -413,7 +428,11 @@ struct RedeemReply {
 
 impl Server {
     /// Sets `refreshing` once a refresh is authorized and has the worker.
-    async fn handle(&self, request: Request<Incoming>, refreshing: &AtomicBool) -> Reply {
+    async fn handle<B>(&self, request: Request<B>, refreshing: &AtomicBool) -> Reply
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if request.version() != Version::HTTP_11
             || request.uri().scheme().is_some()
             || request.uri().authority().is_some()
@@ -479,7 +498,7 @@ impl Server {
             Bytes::from_static(body.as_bytes()),
         );
         if let Some(csp) = csp {
-            // The origin is generated from the bound IPv4 loopback socket.
+            // The origin is the bound loopback socket or a validated tunnel hostname.
             let Ok(value) = HeaderValue::from_str(&csp) else {
                 return error(StatusCode::INTERNAL_SERVER_ERROR);
             };
@@ -488,7 +507,11 @@ impl Server {
         reply
     }
 
-    async fn post(&self, request: Request<Incoming>, refreshing: &AtomicBool) -> Reply {
+    async fn post<B>(&self, request: Request<B>, refreshing: &AtomicBool) -> Reply
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let headers = request.headers();
         if single_header(headers, ORIGIN) != Some(self.origin.as_str()) {
             return error(StatusCode::FORBIDDEN);

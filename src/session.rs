@@ -59,7 +59,7 @@ impl ComparisonId {
         }
     }
 
-    fn synthetic_text(self) -> &'static str {
+    pub(crate) fn synthetic_text(self) -> &'static str {
         match self {
             Self::DemoA => "Synthetic comparison A: added greeting",
             Self::DemoB => "Synthetic comparison B: changed example count",
@@ -293,6 +293,11 @@ impl Lifecycle {
         self.cancelled.store(true, Ordering::Release);
     }
 
+    /// For the terminal of the person who started Between. No reply tells this.
+    fn redeemed(&self) -> Result<bool, Error> {
+        Ok(matches!(*self.lock()?, State::Active { .. }))
+    }
+
     fn redeem(&self, presented: &str) -> Result<Credential, Error> {
         let mut state = self.lock()?;
         self.expire(&mut state, (self.clock)());
@@ -444,6 +449,11 @@ impl SessionManager {
 
     pub fn revoke(&self) -> Result<EndReason, Error> {
         self.lifecycle.revoke()
+    }
+
+    /// Whether the ticket was redeemed and the session is still active.
+    pub fn redeemed(&self) -> Result<bool, Error> {
+        self.lifecycle.redeemed()
     }
 }
 

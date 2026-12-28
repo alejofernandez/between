@@ -282,6 +282,18 @@ impl RepositorySessionManager {
         )
     }
 
+    /// A session for someone else, who is not at this computer. It never has
+    /// `diff:refresh`, so the comparison is not captured again and later changes
+    /// are not shared.
+    pub fn create_shared(
+        owner: SnapshotOwner,
+        text: String,
+        limits: TimeLimits,
+    ) -> Result<(Self, Credential), Error> {
+        let scopes = [Scope::SessionRead, Scope::DiffRead, Scope::ContextRead];
+        Self::create(owner, text, &scopes, limits)
+    }
+
     fn create_with(
         owner: SnapshotOwner,
         text: String,
@@ -328,6 +340,11 @@ impl RepositorySessionManager {
 
     pub fn revoke(&self) -> Result<EndReason, Error> {
         self.lifecycle.revoke()
+    }
+
+    /// Whether the ticket was redeemed and the session is still active.
+    pub fn redeemed(&self) -> Result<bool, Error> {
+        self.lifecycle.redeemed()
     }
 
     /// Authorization covers completion under the owner lock. A future
