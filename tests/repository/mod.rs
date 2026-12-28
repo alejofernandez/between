@@ -172,7 +172,7 @@ impl Viewer {
     }
 
     fn send(&self, mut request: Value) -> String {
-        request["v"] = json!(9);
+        request["v"] = json!(10);
         request["id"] = json!(1);
         let headers = format!(
             "{}Authorization: Bearer {}\r\n",

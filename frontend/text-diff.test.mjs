@@ -387,7 +387,7 @@ test("hostile text of shown lines is text", () => {
   assert.deepEqual(elementsIn(root).slice(0, 2), ["hidden-char", "hidden-char"]);
 });
 
-test("a row names its function without a label, until the function begins below it", () => {
+test("a row names the function of its change without a label, also above the function", () => {
   const span = { start: 30, end: 60 };
   const outline = { functions: [{ change: "changed", name: "work", container: "impl A", old: span, new: span, deletions: 1, additions: 1 }], other: { deletions: 1, additions: 1 } };
   const rows = [line(38), line(39), line(40), line(41, { kind: "deletion", new: null }), line(41, { kind: "addition", old: null })];
@@ -403,9 +403,10 @@ test("a row names its function without a label, until the function begins below 
     assert.deepEqual([button.localName, button.textContent, attribute(button, "aria-label")], ["button", "Show whole function", `Show whole function ${inside}`]);
     assert.deepEqual(shown(addLines(undefined, 1, "end", lines(31, 7))), ["30 unchanged lines", inside, 31]);
     assert.deepEqual(shown(addLines(undefined, 1, "end", lines(30, 8))), ["29 unchanged lines", inside, 30]);
-    assert.deepEqual(shown(addLines(undefined, 1, "end", lines(18, 20))), ["17 unchanged lines", 18, 19]);
+    // The change is below, though the next line is before the function.
+    assert.deepEqual(shown(addLines(undefined, 1, "end", lines(18, 20))), ["17 unchanged lines", inside, 18]);
     // Its last lines are in the next gap, whose row names nothing.
-    assert.equal(root.all("whole-function").length, 0);
+    assert.equal(root.all("whole-function").length, 1);
     assert.equal(root.all("diff-rows")[0].textContent.match(/Added|Removed|Modified/), null);
     shown(undefined, { wait: 3 });
     assert.equal(String(attribute(root.all("whole-function")[0], "aria-disabled")), "true");

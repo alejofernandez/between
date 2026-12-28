@@ -33,6 +33,7 @@ const groupsDirectory = new URL("../../test-results/us-054/", import.meta.url);
 const cardDirectory = new URL("../../test-results/us-050/", import.meta.url);
 const panelDirectory = new URL("../../test-results/us-052/", import.meta.url);
 const wholeDirectory = new URL("../../test-results/us-053/", import.meta.url);
+const innerDirectory = new URL("../../test-results/us-055/", import.meta.url);
 
 async function capture(page, name, directory = visualDirectory) {
   await page.evaluate(() => document.fonts.ready);
@@ -399,7 +400,7 @@ async function longDiff(page, launch, engine) {
 
   // The working file changed between two pages.
   const answer = (route, call, detail) => route.fulfill({ status: 200, contentType: "application/json",
-    body: JSON.stringify({ v: 9, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
+    body: JSON.stringify({ v: 10, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
   backend = async (route, call) => answer(route, call, { kind: "unavailable", reason: "changed" });
   await frame.locator("#read").click();
   await firstPage();
@@ -1297,8 +1298,8 @@ async function outlineComparison({ page, frame, engine }) {
   }
 }
 
-// US-048: the row of hidden lines names the function of the line below it. All
-// code is invented.
+// US-048 and US-055: the row of hidden lines names the function of the change
+// below it. All code is invented.
 const longContainer = `Shelf${"OfManyThings".repeat(12)}`, longMethod = `arrange${"EveryThing".repeat(14)}`;
 const fillers = (name, count) => Array.from({ length: count }, (_, index) => `const ${name}_${index + 1} = ${index + 1};`);
 const namedVersion = value => [
@@ -1344,7 +1345,7 @@ async function namedRows({ page, frame, engine }) {
     const back = luminance(getComputedStyle(node.closest(".gap-row")).backgroundColor);
     return Math.min(...colors.map(color => { const [low, high] = [luminance(color), back].sort((a, b) => a - b); return (high + 0.05) / (low + 0.05); }));
   })));
-  const whole = [long, long, "", "tail()", ""];
+  const whole = [long, long, "near()", "tail()", ""];
   await listed(frame, ["named.js|Modified", "other.txt|Modified"]);
   await selectFile(frame, "named.js");
 
@@ -1408,7 +1409,7 @@ async function namedRows({ page, frame, engine }) {
     const read = await top();
     await above(first - 20).evaluate(node => node.click());
     await frame.locator("#status").filter({ hasText: `Showing 20 unchanged lines, ${first - 40}` }).waitFor();
-    same((await named()).slice(0, 2), ["", long], "the function begins above the next line");
+    same((await named()).slice(0, 2), [long, long], "the change is below, though the next line is outside");
     check(Math.abs(await top() - read) <= 1, `the line that is read stays: ${await top()} and ${read}`);
     // The list then leads to the line itself, also when the gap is closed.
     const leads = async () => {
@@ -1433,6 +1434,103 @@ async function namedRows({ page, frame, engine }) {
     await frame.locator("body").evaluate(() => getSelection().removeAllRanges());
     await selectFile(frame, "other.txt");
     // Only a refresh hides them again.
+    await refreshed(frame);
+  }
+}
+
+// US-055: a change in a function inside a long one. All code is invented.
+const statements = (name, count, indent) => Array.from({ length: count }, (_, index) => `${indent}const ${name}_${index + 1} = map.${name}(${index + 1});`);
+const placeVersion = (round, own = 1) => [
+  "export function createPlace(map) {",
+  "  const scale = map.scale(1);",
+  ...statements("setup", 60, "  "),
+  "  return {",
+  "    open() {",
+  ...statements("open", 10, "      "),
+  "    },",
+  "    move: (dx, dy) => {",
+  ...statements("before", 14, "      "),
+  "      const snap = value => {",
+  "        const step = map.step;",
+  `        return Math.${round}(value / step) * step;`,
+  "      };",
+  ...statements("after", 14, "      "),
+  "      return snap(dx) + snap(dy);",
+  "    },",
+  "    close() {",
+  ...statements("close", 10, "      "),
+  "    },",
+  "  };",
+  `  map.done(${own});`,
+  "}",
+].join("\n") + "\n";
+
+function prepareInner({ git, write }) {
+  write("place.js", placeVersion("round"));
+  write("both.js", placeVersion("round"));
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "place");
+  write("place.js", placeVersion("floor"));
+  write("both.js", placeVersion("floor", 2));
+  git("add", "--all");
+}
+
+async function innerFunctions({ page, frame, engine }) {
+  const capturing = visual && engine === "chromium";
+  const shot = name => capturing ? capture(page, name, innerDirectory) : undefined;
+  const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected), `${name}: ${JSON.stringify(actual)}`);
+  const entries = () => frame.locator(".function-entry").evaluateAll(nodes => nodes.map(node => `${node.localName}: ${node.textContent}`));
+  const named = () => frame.locator(".gap-row").evaluateAll(nodes => nodes.map(node => node.querySelector(".gap-name")?.textContent ?? ""));
+  const shownText = () => frame.locator(".diff-rows").textContent();
+  const focused = () => frame.locator("body").evaluate(() => {
+    const { activeElement: node } = document;
+    return node.matches(".gap-row") ? `row of ${node.querySelector(".gap-name")?.textContent}` : node.querySelector(".line-text")?.textContent.trim();
+  });
+  const lines = placeVersion("floor").split("\n");
+  const numberOf = text => lines.indexOf(text) + 1;
+  const [first, last] = [numberOf("    move: (dx, dy) => {"), numberOf("    close() {") - 1];
+  const move = "move() createPlace";
+  await listed(frame, ["both.js|Modified", "place.js|Modified"]);
+  for (const split of [true, false]) {
+    const view = split ? "side-by-side" : "unified";
+    // A refresh hides the shown lines again.
+    await selectFile(frame, "place.js");
+    await frame.getByRole("button", { name: split ? "Side by side" : "Unified", exact: true }).click();
+    same(await entries(), [`button: Modified ${move} 1 line added, 1 removed line ${first}`], `the list in ${view}`);
+    same(await named(), [move, ""], `the rows of hidden lines in ${view}`);
+    check(await frame.locator(".function-entry .function-container").evaluate(node => {
+      const name = node.closest(".function-name");
+      return getComputedStyle(node).color !== getComputedStyle(name).color;
+    }), "the outer name is in another color");
+    await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+    await shot(view);
+    await frame.locator("button.function-entry").press("Enter");
+    same(await focused(), `row of ${move}`, `the jump in ${view}`);
+    await shot(`${view}-jump`);
+    await frame.getByRole("button", { name: `Show whole function ${move}`, exact: true }).click();
+    await frame.locator(".whole-function").waitFor({ state: "detached" });
+    const text = await shownText();
+    check(lines.slice(first - 1, last).every(line => text.includes(line.trim())), `all lines of the function in ${view}`);
+    check(!text.includes("createPlace(map)") && !text.includes("close_1 ="), "and no other");
+    await frame.locator("button.function-entry").press("Enter");
+    // The row directly above its first line still names it.
+    same(await focused(), `row of ${move}`, `the jump once all of it is shown in ${view}`);
+    await shot(`${view}-whole`);
+
+    // The outer function is listed for its own change only, and the jump leads
+    // there, past the lines of the inner one that are shown before.
+    await selectFile(frame, "both.js");
+    same(await entries(), [
+      "button: Modified createPlace() 1 line added, 1 removed line 1",
+      `button: Modified ${move} 1 line added, 1 removed line ${first}`,
+    ], `both functions in ${view}`);
+    same(await named(), [move, "createPlace()"], `each row names the function of its change in ${view}`);
+    for (const [index, expected] of [[0, "row of createPlace()"], [1, `row of ${move}`]]) {
+      await frame.locator("button.function-entry").nth(index).press("Enter");
+      same(await focused(), expected, `the jump to function ${index} in ${view}`);
+    }
+    await frame.locator(".file-detail").evaluate(node => node.scrollTo(0, 0));
+    await shot(`${view}-both`);
     await refreshed(frame);
   }
 }
@@ -2456,7 +2554,7 @@ async function generatedBackend(page, total, listed, files) {
     }
     await backend.hold?.(call);
     backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 9, id: call.id, result }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 10, id: call.id, result }) });
   });
   return backend;
 }
@@ -2524,7 +2622,7 @@ async function contextComparison({ page, frame, engine }) {
     await page.keyboard.press("Enter");
     await status("Showing 20 unchanged lines, 18 to 37");
     const sent = calls.findLast(call => call.op === "context:read");
-    same({ ...sent, id: 0, resource: "" }, { v: 9, id: 0, op: "context:read", resource: "", generation: split ? 1 : 2, fileId: sent.fileId, open: false, start: 18, count: 20, edge: "end" }, "one exact request");
+    same({ ...sent, id: 0, resource: "" }, { v: 10, id: 0, op: "context:read", resource: "", generation: split ? 1 : 2, fileId: sent.fileId, open: false, start: 18, count: 20, edge: "end" }, "one exact request");
     same((await gapsOf(frame))[0], "17 unchanged lines|all", "a shorter gap");
     check(await focusedOn(frame) === "Show all 17 unchanged lines, 1 to 17", "focus on another button of the gap");
     check(await scrollerTop(frame) > 0 && Math.abs(await gapTop() - top) < 1, `the row of the gap stays: ${await scrollerTop(frame)}, ${top} and ${await gapTop()}`);
@@ -2640,7 +2738,7 @@ async function contextComparison({ page, frame, engine }) {
   await page.route("**/api/rpc", async route => {
     const call = route.request().postDataJSON();
     if (call.op !== "context:read") return route.fallback();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 9, id: call.id, result: {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 10, id: call.id, result: {
       id: call.resource, generation: call.generation, fileId: call.fileId, start: call.start, context: { kind: "unavailable", reason: "limit" } } }) });
   });
   const shownRows = await rows.count();
@@ -2851,7 +2949,10 @@ const wholeFunctions = split => async ({ page, frame, engine }) => {
   // One whole gap. Its row goes away.
   requests.calls.length = 0;
   const [gapStart] = range(first(betweenName), last(betweenName)).filter(number => !start.includes(number));
-  await wholeOf(betweenName).press("Space");
+  // US-055: the row above its first change names it too. The second row is the
+  // one that hides the lines.
+  same(await wholeOf(betweenName).count(), 2, "both rows above its changes offer it");
+  await wholeOf(betweenName).nth(1).press("Space");
   await status(/^Showing \d+ unchanged lines$/);
   const between = [...several, ...range(first(betweenName), last(betweenName))];
   await exactly(between, "exactly the lines of the second function");
@@ -2898,7 +2999,7 @@ const wholeFunctions = split => async ({ page, frame, engine }) => {
   await page.route("**/api/rpc", async route => {
     const call = route.request().postDataJSON();
     if (call.op !== "context:read" || ++asked !== 2) return route.fallback();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 9, id: call.id, result: {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 10, id: call.id, result: {
       id: call.resource, generation: call.generation, fileId: call.fileId, start: call.start, context: { kind: "wait", seconds } } }) });
   });
   await wholeOf("part_1_1").first().click();
@@ -4754,7 +4855,7 @@ async function panelKinds({ page, frame, repository: { git } }) {
   await page.route("**/api/rpc", async route => {
     const call = route.request().postDataJSON();
     if (call.op !== "diff:detail" || call.fileId !== failing) return route.fallback();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 9, id: call.id, result: { id: call.resource, generation: call.generation, fileId: call.fileId, detail: { kind: "unavailable", reason: "limit" } } }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 10, id: call.id, result: { id: call.resource, generation: call.generation, fileId: call.fileId, detail: { kind: "unavailable", reason: "limit" } } }) });
   });
   await refreshed(frame);
   await idle();
@@ -5040,6 +5141,7 @@ async function main() {
         ["edited lines next to their new version", ["HEAD", "INDEX"], "HEAD → staged changes", editedLines, prepareEdits],
         ["a line beside the lines it was split into", ["HEAD", "INDEX"], "HEAD → staged changes", splitLines, prepareSplit],
         ["names in the rows of hidden lines", ["HEAD", "INDEX"], "HEAD → staged changes", namedRows, prepareNamed],
+        ["the inner function that changed", ["HEAD", "INDEX"], "HEAD → staged changes", innerFunctions, prepareInner],
         ["unchanged lines on request", ["HEAD", "INDEX"], "HEAD → staged changes", contextComparison, prepareContext],
         ["the wait after many unchanged lines", ["HEAD", "INDEX"], "HEAD → staged changes", contextWait, prepareContext],
         ["whole functions side by side", ["HEAD", "INDEX"], "HEAD → staged changes", wholeFunctions(true), prepareWhole],

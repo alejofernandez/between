@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText } from "./contract";
 import { choicesOf, findGaps, nextLines, type Choice, type Gap, type ShownContext } from "./context";
 import { createMarker, type PageMarks, type Range } from "./marks";
-import { countWords, covers, loadedFunctions, nameGaps } from "./outline";
+import { countWords, covers, innermost, loadedFunctions, nameGaps } from "./outline";
 import { lineNumbers, shownRows, visibleTop } from "./panel";
 import { createUnifiedLayout, type Piece } from "./parts";
 import { contextUnit, createSplitLayout, type Cell, type Unit } from "./split";
@@ -123,7 +123,7 @@ export function Arrows({ kind }: { kind: keyof typeof arrows }) {
 }
 
 // Stands for the lines that are hidden between the rows around it. It can name
-// the function of the line below it, and then the list can lead to it. `whole`
+// the function of the first change below it, and then the list can lead to it. `whole`
 // shows all of that function, if a part of it is hidden.
 function GapRow({ gap, name, value, whole, allowed, loading, wait, show }: { gap: Gap; name?: number; value?: ChangedFunction; whole?: () => void } & Omit<Showing, "span">) {
   const { id, start, hidden, failed } = gap;
@@ -208,15 +208,16 @@ export function ViewSwitch({ split, choose }: { split: boolean; choose: (split: 
   return <div class="view-switch" role="group" aria-label="Diff view">{button(true, "Side by side")}{button(false, "Unified")}</div>;
 }
 
-// Moves to a function in the same card: to its first shown line, or to the row of
+// Moves to a function in the same card: to its first shown line that is in no
+// listed function inside it, else to its first shown line, or to the row of
 // hidden lines directly above that names it. Only the panel is scrolled, and the
 // code back to its beginning.
-function showFunction(button: Element, value: ChangedFunction, index: number) {
+function showFunction(button: Element, functions: ChangedFunction[], index: number) {
   const scroller = button.closest(".file-detail")!;
-  const line = [...button.closest(".card")!.querySelectorAll<HTMLElement>(shownRows)].find(row => {
-    const [old, next] = lineNumbers(row).map(Number);
-    return covers(value, old, next);
-  });
+  const rows = [...button.closest(".card")!.querySelectorAll<HTMLElement>(shownRows)];
+  const numbers = (row: HTMLElement) => lineNumbers(row).map(Number) as [number, number];
+  const covered = (row: HTMLElement) => covers(functions[index], ...numbers(row));
+  const line = rows.find(row => covered(row) && innermost(functions, ...numbers(row)) === index) ?? rows.find(covered);
   if (!line) return;
   const above = line.previousElementSibling as HTMLElement | null;
   const target = above?.matches(`.gap-row[data-function="${index}"]`) ? above : line;
@@ -243,7 +244,7 @@ function FunctionList({ outline: { functions, other }, loaded }: { outline: Outl
         <span class="function-counts">{countWords(value, count)}{!loaded.has(index) && ", further down, not loaded yet"}</span>{" "}
         <span class="function-line">{value.new ? `line ${count(value.new.start)}` : `was line ${count(value.old!.start)}`}</span>
       </>;
-      return <li key={index}>{loaded.has(index) ? <button type="button" class="function-entry" onClick={event => showFunction(event.currentTarget, value, index)}>{content}</button> : <div class="function-entry" tabIndex={all && index === shownFunctions ? -1 : undefined}>{content}</div>}</li>;
+      return <li key={index}>{loaded.has(index) ? <button type="button" class="function-entry" onClick={event => showFunction(event.currentTarget, functions, index)}>{content}</button> : <div class="function-entry" tabIndex={all && index === shownFunctions ? -1 : undefined}>{content}</div>}</li>;
     })}
     {long && !all && <li key="all"><button type="button" class="all-functions" onClick={() => setAll(true)}>Show all {count(functions.length)} functions</button></li>}
     {other.deletions + other.additions > 0 && <li key="other"><div class="function-entry">

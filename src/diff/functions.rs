@@ -10,7 +10,8 @@ mod tokens;
 
 use tokens::Tokens;
 
-/// Containers inside each other. A file with more of them is a doubt.
+/// Containers inside each other. A Rust file with more of them is a doubt, and
+/// no functions are read deeper inside TypeScript and JavaScript functions.
 const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,19 +60,33 @@ impl From<DiffError> for Stop {
 /// that equal containers have equal numbers and no text is repeated.
 #[derive(Default)]
 pub(super) struct Containers {
-    known: BTreeMap<(Option<usize>, String), usize>,
-    /// The surrounding container, what separates the two, and the own text.
-    all: Vec<(Option<usize>, &'static str, String)>,
+    /// By the surrounding container, the separator and the own text. Equal keys
+    /// give equal complete texts, and only they do.
+    known: BTreeMap<(Option<usize>, &'static str, String), usize>,
+    /// The surrounding container, what separates the two, the own text, and
+    /// how many containers there are up to this one.
+    all: Vec<(Option<usize>, &'static str, String, usize)>,
 }
 
 impl Containers {
     fn add(&mut self, parent: Option<usize>, separator: &'static str, text: String) -> usize {
         let next = self.all.len();
-        let index = *self.known.entry((parent, text.clone())).or_insert(next);
+        // The outermost text is shown without a separator.
+        let shown = parent.map_or("", |_| separator);
+        let index = *self
+            .known
+            .entry((parent, shown, text.clone()))
+            .or_insert(next);
         if index == next {
-            self.all.push((parent, separator, text));
+            let level = self.level(parent) + 1;
+            self.all.push((parent, separator, text, level));
         }
         index
+    }
+
+    /// How many containers there are around something in this one.
+    fn level(&self, container: Option<usize>) -> usize {
+        container.map_or(0, |index| self.all[index].3)
     }
 
     /// The own text of the outermost container.
@@ -89,7 +104,7 @@ impl Containers {
         let mut length = 0;
         let mut current = container;
         while let Some(index) = current {
-            let (parent, separator, text) = &self.all[index];
+            let (parent, separator, text, _) = &self.all[index];
             parts.push(text.as_str());
             length += text.len();
             if parent.is_some() {
@@ -118,6 +133,8 @@ pub(super) struct Function<'a> {
     /// The lines of the declaration itself, with its modifiers.
     pub(super) start: usize,
     pub(super) end: usize,
+    /// Where its last token ends, in bytes.
+    pub(super) token_end: usize,
 }
 
 pub(super) struct Scan<'a> {
@@ -172,6 +189,7 @@ impl<'a> Finder<'_, 'a, '_, '_> {
             first: self.tokens.line(above),
             start: self.tokens.line(start),
             end: self.tokens.line(end),
+            token_end: end,
         });
         Ok(())
     }

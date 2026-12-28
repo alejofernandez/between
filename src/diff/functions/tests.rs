@@ -238,6 +238,246 @@ function last() {}",
     }
 }
 
+// US-055: the functions directly in the body of a function, and the methods of
+// an object that it returns.
+#[test]
+fn functions_directly_in_a_body_are_named_by_it() {
+    for language in SCRIPTS {
+        finds(
+            language,
+            "export function create(map) {
+  function one(a) {
+    return a;
+  }
+  async function* two() {
+  }
+  const three = async (a) => {
+    a();
+  };
+  let four = function named() {
+  };
+  var five = a => {
+  };
+
+  // About six.
+  /** And more. */
+  const six = () => {
+  };
+  const short = a => a + 1;
+  function empty() {}
+  const noSemicolon = () => {
+  }
+}",
+            &[
+                "|create 1 1 23",
+                "create|one 2 2 4",
+                "create|two 5 5 6",
+                "create|three 7 7 9",
+                "create|four 10 10 11",
+                "create|five 12 12 13",
+                "create|six 15 17 18",
+                "create|noSemicolon 21 21 22",
+            ],
+        );
+    }
+}
+
+#[test]
+fn the_members_of_a_returned_object_are_named() {
+    for language in SCRIPTS {
+        finds(
+            language,
+            "const make = () => {
+  return {
+    move(a) {
+    },
+    // Why.
+    get size() {
+      return 1;
+    },
+    set size(value) {
+    },
+    async load() {
+    },
+    *walk() {
+    },
+    async *both() {
+    },
+    stop: () => {
+    },
+    start: async (a) => {
+    },
+    run: function () {
+    },
+    go: async function* () {
+    },
+    lone: async x => {
+    },
+    short: () => 1,
+    inline() {},
+    other: memo(() => {
+    }),
+    async: () => {
+    },
+    keep: async => {
+    },
+    shorthand,
+    ...rest,
+    nested: {
+      deep() {
+      },
+    },
+  };
+};",
+            &[
+                "|make 1 1 42",
+                "make|move 3 3 4",
+                "make get|size 5 6 8",
+                "make set|size 9 9 10",
+                "make|load 11 11 12",
+                "make|walk 13 13 14",
+                "make|both 15 15 16",
+                "make|stop 17 17 18",
+                "make|start 19 19 20",
+                "make|run 21 21 22",
+                "make|go 23 23 24",
+                "make|lone 25 25 26",
+                "make|async 31 31 32",
+                "make|keep 33 33 34",
+            ],
+        );
+    }
+}
+
+#[test]
+fn what_is_not_directly_in_a_body_is_not_named() {
+    for language in SCRIPTS {
+        finds(
+            language,
+            "function outer() {
+  useEffect(() => {
+    function inCallback() {
+    }
+  }, []);
+  if (a) {
+    function inCondition() {
+    }
+  }
+  for (const b of c) {
+    const inLoop = () => {
+    };
+  }
+  describe('x', function () {
+    return { inArgument() {
+    } };
+  });
+  const object = {
+    notReturned() {
+    },
+  };
+  class Inside {
+    method() {
+    }
+  }
+  return
+  {
+    afterABreak() {
+    }
+  }
+  return wrap({
+    wrapped() {
+    },
+  });
+}",
+            &["|outer 1 1 35"],
+        );
+    }
+}
+
+#[test]
+fn inner_functions_are_named_at_every_level() {
+    for language in SCRIPTS {
+        finds(
+            language,
+            "class Store {
+  load() {
+    function parse() {
+      return {
+        line() {
+          const cut = () => {
+          };
+        },
+      };
+    }
+  }
+}",
+            &[
+                "Store|load 2 2 11",
+                "Store.load|parse 3 3 10",
+                "Store.load.parse|line 5 5 8",
+                "Store.load.parse.line|cut 6 6 7",
+            ],
+        );
+        // Getters and a function with the name `get` stay apart.
+        finds(
+            language,
+            "function a() {
+  function get() {
+    function b() {
+    }
+  }
+  return {
+    get b() {
+    },
+  };
+}",
+            &["|a 1 1 10", "a|get 2 2 5", "a.get|b 3 3 4", "a get|b 7 7 8"],
+        );
+    }
+}
+
+#[test]
+fn inner_functions_are_read_up_to_32_containers() {
+    let nested = |depth: usize, open: &str, close: &str| {
+        format!(
+            "function a() {{\n{}k();\n{}}}\n",
+            open.repeat(depth),
+            close.repeat(depth)
+        )
+    };
+    let deepest = |text: &str| {
+        let names = found(TypeScript, text).expect("clear");
+        let containers = |name: &String| {
+            let container = name.split('|').next().expect("container");
+            container.split('.').filter(|part| !part.is_empty()).count()
+        };
+        (names.len(), names.iter().map(containers).max())
+    };
+    for (open, close) in [
+        ("function b() {\n", "}\n"),
+        ("const b = () => {\n", "};\n"),
+        ("return {\n c() {\n", "},\n };\n"),
+    ] {
+        assert_eq!(deepest(&nested(31, open, close)), (32, Some(31)), "{open}");
+        assert_eq!(deepest(&nested(32, open, close)), (33, Some(32)), "{open}");
+        // Deeper ones are part of the last one, and cost no stack.
+        for depth in [33, 40, 2_000] {
+            assert_eq!(
+                deepest(&nested(depth, open, close)),
+                (33, Some(32)),
+                "{open}"
+            );
+        }
+    }
+    // A class is a container too.
+    let method = format!(
+        "class A {{\n m() {{\n{}k();\n{} }}\n}}\n",
+        "function b() {\n".repeat(100),
+        "}\n".repeat(100)
+    );
+    assert_eq!(found(TypeScript, &method).expect("clear").len(), 32);
+}
+
 #[test]
 fn typescript_types_are_followed() {
     for language in [TypeScript, Tsx] {

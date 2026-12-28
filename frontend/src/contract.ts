@@ -1,4 +1,4 @@
-// US-041 protocol v9. Keep independent of UI and transport.
+// US-055 protocol v10. Keep independent of UI and transport.
 import type { ShownContext } from "./context";
 
 // A demo name, or 32 lowercase hexadecimal digits for a repository.
@@ -40,11 +40,11 @@ export type DetailReply = { id: ComparisonId; generation: number; fileId: string
 export type Edge = "start" | "end";
 export type Context = { kind: "lines"; rows: Row[] } | { kind: "wait"; seconds: number } | { kind: "unavailable"; reason: Reason };
 export type ContextReply = { id: ComparisonId; generation: number; fileId: string; start: number; context: Context };
-type ContextRequest = { v: 9; id: number; op: "context:read"; resource: ComparisonId; generation: number; fileId: string; open: boolean; start: number; count: number; edge: Edge };
-export type Request = { v: 9; id: number; op: "session:read"; resource: null } |
-  { v: 9; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
-  { v: 9; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
-  { v: 9; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number } | ContextRequest;
+type ContextRequest = { v: 10; id: number; op: "context:read"; resource: ComparisonId; generation: number; fileId: string; open: boolean; start: number; count: number; edge: Edge };
+export type Request = { v: 10; id: number; op: "session:read"; resource: null } |
+  { v: 10; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
+  { v: 10; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
+  { v: 10; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number } | ContextRequest;
 
 export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, functions: 200, functionName: 256, outlineBytes: 64 * 1024, textBytes: 256 * 1024, responseBytes: 256 * 1024, contextLines: 500, contextWait: 300, line: 131072, field: 4096, cutText: 512, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
@@ -125,6 +125,25 @@ function validateFunction(value: unknown): value is ChangedFunction {
     (value.deletions as number) + (value.additions as number) > 0;
 }
 
+// The closest function around each one in one version, or nothing if two ranges
+// cross or share a first or last line, or if one is inside a function that was
+// added or removed, which is not divided.
+function around(functions: ChangedFunction[], side: "old" | "new"): (number | undefined)[] | undefined {
+  const order = functions.map((_, index) => index).filter(index => functions[index][side])
+    .sort((a, b) => functions[a][side]!.start - functions[b][side]!.start);
+  const open: number[] = [];
+  const result: (number | undefined)[] = [];
+  for (const index of order) {
+    const { start, end } = functions[index][side]!;
+    while (open.length > 0 && functions[open[open.length - 1]][side]!.end < start) open.pop();
+    const outer = open[open.length - 1];
+    if (outer !== undefined && (functions[outer].change !== "changed" || start === functions[outer][side]!.start || end >= functions[outer][side]!.end)) return undefined;
+    result[index] = outer;
+    open.push(index);
+  }
+  return result;
+}
+
 // The outline alone. How it fits the rows is checked in createDetailAssembly.
 function validateOutline(outline: unknown): outline is Outline {
   if (!exact(outline, ["functions", "other"]) || !boundedArray(outline.functions, limits.functions) || outline.functions.length === 0 ||
@@ -133,9 +152,14 @@ function validateOutline(outline: unknown): outline is Outline {
   const functions = outline.functions as ChangedFunction[];
   // The name has no space, so nothing else gives the same text.
   if (new Set(functions.map(({ name, container }) => `${name} ${container}`)).size !== functions.length) return false;
-  const apart = (spans: Span[]) => spans.every((span, index) => index === 0 || span.start > spans[index - 1].end);
-  const spans = (side: "old" | "new") => functions.flatMap(value => value[side] ?? []);
-  return apart(spans("new")) && apart(spans("old").sort((a, b) => a.start - b.start)) &&
+  // The order of the diff is the order of the new first lines.
+  const starts = functions.flatMap(value => value.new?.start ?? []);
+  if (starts.some((start, index) => index > 0 && start <= starts[index - 1])) return false;
+  const old = around(functions, "old");
+  const next = around(functions, "new");
+  // A function in both versions is inside the same one in both.
+  return old !== undefined && next !== undefined &&
+    functions.every((value, index) => value.change !== "changed" || old[index] === next[index]) &&
     encoder.encode(JSON.stringify(outline)).length <= limits.outlineBytes;
 }
 
@@ -350,15 +374,25 @@ function createOutlineCheck({ functions, other }: Outline) {
   const sorted = (side: Side) => functions.map((_, index) => index).filter(index => functions[index][side])
     .sort((a, b) => functions[a][side]!.start - functions[b][side]!.start);
   const order = { old: sorted("old"), new: sorted("new") };
-  // The functions of each side that end before the current line are passed.
+  // How many functions of each side begin at or before the current line, and
+  // those of them that have not ended, with the innermost one last.
   const at = { old: 0, new: 0 };
+  const open = { old: [] as number[], new: [] as number[] };
   // The changed rows that must still arrive.
   let left = functions.reduce((sum, value) => sum + value.deletions + value.additions, other.deletions + other.additions);
   // `line` is on `side`, and `before` lines of the other side come before it.
   const visit = (side: Side, line: number, before: number, changed: boolean) => {
-    while (at[side] < order[side].length && functions[order[side][at[side]]][side]!.end < line) at[side]++;
-    const index = order[side][at[side]];
-    const inside = index !== undefined && functions[index][side]!.start <= line;
+    const stack = open[side];
+    const endedBefore = (first: number) => stack.length > 0 && functions[stack[stack.length - 1]][side]!.end < first;
+    while (at[side] < order[side].length && functions[order[side][at[side]]][side]!.start <= line) {
+      const begun = order[side][at[side]++];
+      while (endedBefore(functions[begun][side]!.start)) stack.pop();
+      stack.push(begun);
+    }
+    while (endedBefore(line)) stack.pop();
+    // A line counts for the innermost function around it.
+    const index = stack[stack.length - 1];
+    const inside = index !== undefined;
     if (inside && functions[index][side]!.start === line && side === (functions[index].change === "removed" ? "old" : "new")) places[index] = line - 1 + before;
     if (changed) {
       const counts = inside ? seen[index] : seenOther;
@@ -597,7 +631,7 @@ function validFileId(value: unknown): value is string {
 export function validRequest(value: unknown): value is Request {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as Record<string, unknown>;
-  if (request.v !== 9 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.v !== 10 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
   const keys = ["v", "id", "op", "resource", "generation"];
   if (request.op === "diff:detail") keys.push("fileId", "open", "after");
@@ -647,8 +681,8 @@ function validContext(value: unknown, request: ContextRequest, gap: HiddenLines)
 }
 
 /** `file` is for a detail, and `gap` for unchanged lines. */
-export function validReply(value: unknown, request: Request, file?: FileChange, gap?: HiddenLines): value is {v: 9, id: number, result: unknown} {
-  if (!exact(value, ["v", "id", "result"]) || value.v !== 9 || value.id !== request.id) return false;
+export function validReply(value: unknown, request: Request, file?: FileChange, gap?: HiddenLines): value is {v: 10, id: number, result: unknown} {
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 10 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
     request.op === "diff:refresh" ? validRefresh(value.result, request.resource, request.generation) :

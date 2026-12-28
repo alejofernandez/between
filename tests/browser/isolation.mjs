@@ -336,7 +336,7 @@ async function access(browser, report) {
 const ask = ({ id, wait }) => new Promise(resolve => {
   const timer = setTimeout(() => resolve(false), wait);
   window.heldPort.onmessage = event => { clearTimeout(timer); resolve(event.data?.id === id); };
-  window.heldPort.postMessage({ v: 9, id, op: "session:read", resource: null });
+  window.heldPort.postMessage({ v: 10, id, op: "session:read", resource: null });
 });
 const receivePort = () => { window.addEventListener("message", event => { window.heldPort = event.ports[0]; }, { once: true }); };
 

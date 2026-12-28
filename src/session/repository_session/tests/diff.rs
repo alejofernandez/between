@@ -113,7 +113,7 @@ pub(super) fn json_response(response: RepositoryResponse) -> Value {
     };
     assert!(bytes.len() <= 256 * 1024);
     let json: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["v"], 9);
+    assert_eq!(json["v"], 10);
     assert_eq!(json["result"]["generation"], generation);
     json
 }

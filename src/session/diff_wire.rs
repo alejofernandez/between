@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 9;
+pub(super) const VERSION: u32 = 10;
 /// The largest integer that the viewer can represent exactly.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_REQUEST_ID: u64 = MAX_SAFE_INTEGER;
@@ -302,7 +302,8 @@ struct WireSpan {
     end: usize,
 }
 
-/// Nothing if it is too long. An outline is never shortened.
+/// Nothing if it is too long. An outline is never shortened, but one without
+/// inner functions can take its place.
 fn wire_outline(outline: &Outline) -> Result<Option<WireOutline<'_>>, ConversionError> {
     let counts = |counts: Counts| WireCounts {
         deletions: counts.deletions,
@@ -325,7 +326,13 @@ fn wire_outline(outline: &Outline) -> Result<Option<WireOutline<'_>>, Conversion
         functions: functions.collect(),
         other: counts(outline.other),
     };
-    Ok((encoded_len(&wire)? <= MAX_OUTLINE).then_some(wire))
+    if encoded_len(&wire)? <= MAX_OUTLINE {
+        return Ok(Some(wire));
+    }
+    match &outline.outer {
+        Some(outer) => wire_outline(outer),
+        None => Ok(None),
+    }
 }
 
 /// The recorded size and object ID of one side.

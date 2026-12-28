@@ -1,6 +1,6 @@
 # Browser and CLI API
 
-This is the contract between the `between` process and the page it serves. It covers RPC version 9. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
+This is the contract between the `between` process and the page it serves. It covers RPC version 10. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
 
 The API is internal. The only supported client is the viewer embedded in the same binary, so a version is replaced, not kept alongside older ones.
 
@@ -103,12 +103,12 @@ Shared values:
 Returns what this session may read.
 
 ```json request
-{"v": 9, "id": 1, "op": "session:read", "resource": null}
+{"v": 10, "id": 1, "op": "session:read", "resource": null}
 ```
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 1,
   "result": {"comparison": "demo-a", "generation": 1, "scopes": ["session:read", "diff:read"]}
 }
@@ -119,12 +119,12 @@ Returns what this session may read.
 Returns the changed files, one page at a time. `after` is the number of files already received, so the first request uses 0. A page holds as many files as fit in one reply.
 
 ```json request
-{"v": 9, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
+{"v": 10, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
 ```
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 2,
   "result": {
     "id": "demo-a",
@@ -185,7 +185,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 15,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -198,7 +198,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 15,
   "result": {
     "id": "demo-a",
@@ -258,7 +258,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 18,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -271,7 +271,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 18,
   "result": {
     "id": "demo-a",
@@ -330,7 +330,7 @@ The diff is always complete and correct, but not always the shortest. Above 2,00
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 21,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -343,7 +343,7 @@ The diff is always complete and correct, but not always the shortest. Above 2,00
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 21,
   "result": {
     "id": "demo-a",
@@ -401,21 +401,32 @@ The diff is always complete and correct, but not always the shortest. Above 2,00
 | `outline` field | Meaning |
 | --- | --- |
 | `functions` | At least one function, in the order of the diff |
-| `other` | The changed lines in none of the functions, as `deletions` and `additions` |
+| `other` | The changed lines that belong to none of the functions, as `deletions` and `additions` |
 
 | Function field | Meaning |
 | --- | --- |
 | `change` | `added`, `removed` or `changed` |
 | `name` | The name in the source. It is untrusted, like the text of a line |
-| `container` | The class, or the headers of the modules, implementations and traits around it. Empty if there is none. Also untrusted |
+| `container` | The class, or the headers of the modules, implementations and traits around it. For an [inner function](#inner-functions), the container of the function around it, then that name. Empty if there is none. Also untrusted |
 | `old`, `new` | The first and last line on each side, with the comments, attributes and decorators directly above. `null` where the function does not exist: `old` if it was added, `new` if it was removed |
-| `deletions`, `additions` | Changed lines in the function |
+| `deletions`, `additions` | Changed lines that belong to the function itself, not to a listed function inside it |
 
 A function is identified by its container and name. It is `added` or `removed` if it exists on one side only and keeps no line, and `changed` if it exists on both sides, its text differs, and either it keeps at least one, or it keeps none on either side and no kept line of the diff stands between the two. The second case is a function that was rewritten where it stood. Only unchanged lines with a letter or digit count as kept, and not the comments above. In every other case it is not listed, for example if it was renamed or moved but kept lines, if its name appears twice on one side, if it shares a line with another function, or if the scanner cannot tell where it ends. Its changed lines are then in `other`.
 
-The functions on one side never overlap. Each changed line counts once, so all counts together equal the changed lines of the whole diff, on all pages.
+##### Inner functions
 
-`outline` is `null` on every page after the first, for an added or deleted file, for other languages, and if the file cannot be read with certainty or in time. It is never shortened: above 200 functions, 256 bytes in one name or container, or 65,536 encoded bytes, it is also `null`.
+In TypeScript and JavaScript, a function of more than 40 lines, with its comments and in the version that has more lines, has its inner functions named:
+
+- `function` declarations, and `const`, `let` or `var` with one name whose value is an arrow function or a function expression, as statements directly in the body;
+- methods, accessors and function properties of an object that a `return` statement directly in the body returns.
+
+The same holds inside an inner function of more than 40 lines, up to 32 containers. An inner function of one line is not named, and neither are functions in callbacks, conditions, loops and arguments. An inner function that is not clear has no label, and its lines belong to the function around it. A function that is added or removed as a whole is not divided. A changed function is listed only if it has changed lines of its own.
+
+For example, `{"name": "move", "container": "createPlace", "old": {"start": 76, "end": 109}, …}` is a function property of the object that `createPlace` returns.
+
+Each changed line belongs to the innermost listed function around it, and counts once, so all counts together equal the changed lines of the whole diff, on all pages. Two ranges on one side are either apart, or one is strictly inside the other, without a shared first or last line. A range is only inside a `changed` function, and a function in both versions is inside the same function in both, or in none.
+
+`outline` is `null` on every page after the first, for an added or deleted file, for other languages, and if the file cannot be read with certainty or in time. It is never shortened: above 200 functions, 256 bytes in one name or container, or 65,536 encoded bytes, it is also `null`. If only the list with inner functions is above one of these limits, the list without them takes its place.
 
 ##### Shortened lines
 
@@ -427,7 +438,7 @@ Only the first difference is shown. The rest of the line can contain more.
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 9,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -440,7 +451,7 @@ Only the first difference is shown. The rest of the line can contain more.
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 9,
   "result": {
     "id": "demo-a",
@@ -475,7 +486,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 10,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -488,7 +499,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 10,
   "result": {
     "id": "demo-a",
@@ -509,7 +520,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 17,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -522,7 +533,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 17,
   "result": {
     "id": "demo-a",
@@ -562,7 +573,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 3,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -575,7 +586,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 3,
   "result": {
     "id": "demo-a",
@@ -596,7 +607,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 5,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -609,7 +620,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 5,
   "result": {
     "id": "demo-a",
@@ -626,7 +637,7 @@ The recorded commit of a submodule.
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 16,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -639,7 +650,7 @@ The recorded commit of a submodule.
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 16,
   "result": {
     "id": "demo-a",
@@ -660,7 +671,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json request
 {
-  "v": 9,
+  "v": 10,
   "id": 8,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -673,7 +684,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json reply
 {
-  "v": 9,
+  "v": 10,
   "id": 8,
   "result": {"id": "demo-a", "generation": 1, "fileId": "f6", "detail": {"kind": "metadata"}}
 }
@@ -699,7 +710,7 @@ Returns unchanged lines that the detail of a text file leaves out, for example b
 
 ```json context_request
 {
-  "v": 9,
+  "v": 10,
   "id": 21,
   "op": "context:read",
   "resource": "65656565656565656565656565656565",
@@ -714,7 +725,7 @@ Returns unchanged lines that the detail of a text file leaves out, for example b
 
 ```json context_reply
 {
-  "v": 9,
+  "v": 10,
   "id": 21,
   "result": {
     "id": "65656565656565656565656565656565",
@@ -745,7 +756,7 @@ The rows have the shape of the rows in a [text](#text) detail, and are the compl
 
 ```json context_request
 {
-  "v": 9,
+  "v": 10,
   "id": 22,
   "op": "context:read",
   "resource": "65656565656565656565656565656565",
@@ -760,7 +771,7 @@ The rows have the shape of the rows in a [text](#text) detail, and are the compl
 
 ```json context_reply
 {
-  "v": 9,
+  "v": 10,
   "id": 22,
   "result": {
     "id": "65656565656565656565656565656565",
@@ -785,11 +796,11 @@ The limit bounds work and reading in bulk. It does not protect lines that a view
 Reads the staged changes, the working copy, or both again, for the same comparison. Everything chosen at the start stays: the folder, and the commit on the other side even if its branch has moved. The request says only which `generation` is shown now, and has no other parameter. Nothing refreshes a comparison unless this request is sent.
 
 ```json refresh_request
-{"v": 9, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
+{"v": 10, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
 ```
 
 ```json refresh_reply
-{"v": 9, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
+{"v": 10, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
 ```
 
 After `refreshed`, the generation is exactly the next one. The earlier list, its file IDs and its details are no longer valid, so start again with `diff:manifest`.
@@ -797,11 +808,11 @@ After `refreshed`, the generation is exactly the next one. The earlier list, its
 A refresh that fails for an ordinary reason is a normal reply with the same generation. The earlier comparison stays complete, and reading it can continue, also in the middle of a long diff:
 
 ```json refresh_request
-{"v": 9, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
+{"v": 10, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
 ```
 
 ```json refresh_reply
-{"v": 9, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
+{"v": 10, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
 ```
 
 | `outcome` | Meaning |
@@ -879,7 +890,7 @@ In addition to checking each message, both sides check the sequence:
 - the host keeps a position for each file: the `open` value and the pages received since its last first page. A first page starts a new position for its file. A later page can be requested only with the same `open` value, and only at the exact next position of that file. Positions of other files stay. The viewer keeps the same for each file that it loaded, with the rows, and checks a reply against the file of its request;
 - a reply of any kind other than `text` removes the position of its file. `session:read`, a `diff:manifest` request and a successful refresh remove all positions;
 - the pages of a detail must follow each other, with the same `total`. Line numbers must continue, `continues` must be correct, nothing can follow a line without a line ending on the same side, and every complete hunk must have a change;
-- the functions of a detail must be in the order of its rows, and no two on one side can overlap. The changed rows received so far must fit the counts of each function and of `other`, and equal them when the detail is complete;
+- the functions of a detail must be in the order of its rows, and their ranges must be apart or inside each other as [inner functions](#inner-functions) describes. Each changed row counts for the innermost function around it. The rows received so far must fit the counts of each function and of `other`, and equal them when the detail is complete;
 - a `closed` reply must match the reason in the list;
 - unchanged lines need their scope, and can be requested only for a file with a position, with the same `open` value, and only for a complete range inside one gap of the pages received so far for that file. The lines after the last hunk need the last page. The reply must have exactly the requested lines with the right numbers on both sides, or fewer from the `edge`. The position stays. During a wait, the viewer sends no such request;
 - a refresh needs its scope and the current generation. Only a `refreshed` reply with exactly the next generation replaces it, and discards the list and all positions. After any other outcome, the generation must be the same, and the list and all positions stay as they were.

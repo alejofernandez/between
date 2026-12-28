@@ -1,10 +1,11 @@
 //! Functions of TypeScript and JavaScript: declarations and constants at the top
-//! level, and the methods of classes there.
+//! level and the methods of classes there, and inside these functions, the ones
+//! directly in their body and the methods of an object that they return.
 //!
 //! No semicolon is needed at the end of a line, so every search stops where a
 //! statement can end.
 use super::{
-    Finder, Identity, Stop,
+    Finder, Identity, MAX_DEPTH, Stop,
     tokens::{Before, Kind},
 };
 
@@ -50,24 +51,44 @@ const TYPE_OPERATORS: [&str; 13] = [
 impl<'a> Finder<'_, 'a, '_, '_> {
     /// The statements at the top level.
     pub(super) fn statements(&mut self) -> Result<(), Stop> {
+        self.statements_in(0, self.tokens.len(), None, false)
+    }
+
+    /// The statements directly between two positions: of the file, or of the
+    /// body of a function if `inner`.
+    fn statements_in(
+        &mut self,
+        from: usize,
+        end: usize,
+        container: Option<usize>,
+        inner: bool,
+    ) -> Result<(), Stop> {
         let tokens = self.tokens;
-        let end = tokens.len();
         let mut begins = true;
-        let mut at = 0;
+        let mut at = from;
         while at < end {
             self.budget.step()?;
-            begins |= tokens.is_word(at, &STATEMENT) && self.new_line(at);
+            begins |= (tokens.is_word(at, &STATEMENT) || tokens.is_word(at, &["return"]))
+                && self.new_line(at);
+            let returns = begins && tokens.is_word(at, &["return"]);
+            // A `{` on the next line begins a block, not what is returned.
+            let object = returns && tokens.opens(at + 1, "{") && !tokens.tokens[at + 1].breaks;
+            if let Some(close) = tokens.group_end(at + 1).filter(|_| object) {
+                self.object(at + 2, close, container)?;
+                at = close + 1;
+                continue;
+            }
             if begins {
                 if let Some(after) = self.decorator(at) {
                     at = after;
                     continue;
                 }
-                if let Some(after) = self.declaration(at)? {
+                if let Some(after) = self.declaration(at, container, inner)? {
                     at = after;
                     continue;
                 }
             }
-            self.other_name(at);
+            self.other_name(at, container);
             begins = tokens.is_punct(at, ";") || tokens.opens(at, "{");
             at = tokens.after(at);
         }
@@ -80,7 +101,7 @@ impl<'a> Finder<'_, 'a, '_, '_> {
     }
 
     /// Record a name that is declared or assigned, but not as a function here.
-    fn other_name(&mut self, at: usize) {
+    fn other_name(&mut self, at: usize, container: Option<usize>) {
         let tokens = self.tokens;
         let Some(name) = tokens.name(at).filter(|_| !tokens.follows_dot(at)) else {
             return;
@@ -93,7 +114,7 @@ impl<'a> Finder<'_, 'a, '_, '_> {
                     && tokens.is_word(last - 1, &["function"]))
         });
         if assigned || declared {
-            self.found.others.push((None, name));
+            self.found.others.push((container, name));
         }
     }
 
@@ -113,7 +134,12 @@ impl<'a> Finder<'_, 'a, '_, '_> {
     }
 
     /// The position after a declaration with functions, or `None`.
-    fn declaration(&mut self, first: usize) -> Result<Option<usize>, Stop> {
+    fn declaration(
+        &mut self,
+        first: usize,
+        container: Option<usize>,
+        inner: bool,
+    ) -> Result<Option<usize>, Stop> {
         let tokens = self.tokens;
         let mut at = first;
         // As in `export default abstract class`.
@@ -130,9 +156,10 @@ impl<'a> Finder<'_, 'a, '_, '_> {
             let Some(name) = tokens.name(at + 1 + star) else {
                 return Ok(None);
             };
-            return self.function((None, name), first, at + 2 + star);
+            return self.function((container, name), first, at + 2 + star, inner);
         }
-        if tokens.is_word(at, &["class"]) {
+        // A class inside a function is not read.
+        if tokens.is_word(at, &["class"]) && !inner {
             return self.class(at);
         }
         if tokens.is_word(at, &["const", "let", "var"]) {
@@ -142,7 +169,7 @@ impl<'a> Finder<'_, 'a, '_, '_> {
             let Some(last) = self.function_value(at + 2)? else {
                 return Ok(None);
             };
-            self.add((None, name), first, last)?;
+            self.add_script((container, name), first, last, inner)?;
             return Ok(Some(last + 1));
         }
         Ok(None)
@@ -154,12 +181,93 @@ impl<'a> Finder<'_, 'a, '_, '_> {
         identity: Identity<'a>,
         first: usize,
         at: usize,
+        inner: bool,
     ) -> Result<Option<usize>, Stop> {
         let Some(last) = self.function_end(at)? else {
             return Ok(None);
         };
-        self.add(identity, first, last)?;
+        self.add_script(identity, first, last, inner)?;
         Ok(Some(last + 1))
+    }
+
+    /// Record a function and the ones directly in its body. An inner function
+    /// of one line is only a name.
+    fn add_script(
+        &mut self,
+        identity: Identity<'a>,
+        first: usize,
+        last: usize,
+        inner: bool,
+    ) -> Result<(), Stop> {
+        let tokens = self.tokens;
+        self.add(identity, first, last)?;
+        let index = self.found.functions.len() - 1;
+        let function = self.found.functions[index];
+        if inner && function.start == function.end {
+            self.found.functions.pop();
+            self.found.others.push(identity);
+            return Ok(());
+        }
+        let close = last - usize::from(tokens.is_punct(last, ";"));
+        let body = tokens.group_start(close);
+        let Some(open) = body.filter(|&open| tokens.opens(open, "{")) else {
+            return Ok(());
+        };
+        // Each call reads inside one more container, so the calls are bounded.
+        if self.containers.level(identity.0) >= MAX_DEPTH || function.end - function.first < 2 {
+            return Ok(());
+        }
+        let container = self.containers.add(identity.0, ".", identity.1.to_owned());
+        self.statements_in(open + 1, close, Some(container), true)
+    }
+
+    /// Methods and function properties of an object that is returned.
+    fn object(&mut self, from: usize, to: usize, container: Option<usize>) -> Result<(), Stop> {
+        let tokens = self.tokens;
+        let Some(owner) = container else {
+            return Ok(());
+        };
+        let mut at = from;
+        let mut begins = true;
+        while at < to {
+            self.budget.step()?;
+            if begins {
+                let property = tokens.name(at).filter(|_| tokens.is_punct(at + 1, ":"));
+                if let Some(name) = property {
+                    if let Some(last) = self.property_value(at + 2, to)? {
+                        self.add_script((container, name), at, last, true)?;
+                        at = last + 1;
+                        begins = false;
+                        continue;
+                    }
+                    self.found.others.push((container, name));
+                } else if let Some(after) = self.member(at, owner, true)? {
+                    at = after;
+                    begins = false;
+                    continue;
+                }
+            }
+            begins = tokens.is_punct(at, ",");
+            at = tokens.after(at);
+        }
+        Ok(())
+    }
+
+    /// The last token of a function that is the whole value of a property.
+    fn property_value(&mut self, at: usize, to: usize) -> Result<Option<usize>, Stop> {
+        let tokens = self.tokens;
+        // `async` can also be the name of the only parameter.
+        let asynchronous = tokens.is_word(at, &["async"]) && !tokens.is_punct(at + 1, "=>");
+        let mut at = at + usize::from(asynchronous);
+        let last = if tokens.is_word(at, &["function"]) {
+            at += 1 + usize::from(tokens.is_punct(at + 1, "*"));
+            at += usize::from(tokens.name(at).is_some());
+            self.function_end(at)?
+        } else {
+            self.arrow(at)?
+                .and_then(|arrow| tokens.group_end(arrow + 1))
+        };
+        Ok(last.filter(|last| last + 1 == to || tokens.is_punct(last + 1, ",")))
     }
 
     /// The `}` of a function from its type parameters or parameters on.
@@ -440,7 +548,7 @@ impl<'a> Finder<'_, 'a, '_, '_> {
                     at = after;
                     continue;
                 }
-                if let Some(after) = self.member(at, class)? {
+                if let Some(after) = self.member(at, class, false)? {
                     at = after;
                     continue;
                 }
@@ -451,8 +559,9 @@ impl<'a> Finder<'_, 'a, '_, '_> {
         Ok(())
     }
 
-    /// The position after a member with a body, or `None`.
-    fn member(&mut self, first: usize, class: usize) -> Result<Option<usize>, Stop> {
+    /// The position after a member with a body, or `None`. The members of an
+    /// object that a function returns are `inner`.
+    fn member(&mut self, first: usize, class: usize, inner: bool) -> Result<Option<usize>, Stop> {
         let tokens = self.tokens;
         let mut at = first;
         let mut kinds = Vec::new();
@@ -484,7 +593,7 @@ impl<'a> Finder<'_, 'a, '_, '_> {
             self.containers.add(Some(class), " ", kinds.join(" "))
         };
         let identity = (Some(container), name);
-        let after = self.function(identity, first, at + 1)?;
+        let after = self.function(identity, first, at + 1, inner)?;
         if after.is_none() {
             self.found.others.push(identity);
         }

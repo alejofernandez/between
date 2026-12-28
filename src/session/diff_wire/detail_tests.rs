@@ -523,6 +523,34 @@ fn an_outline_above_64_kib_is_left_out() {
     assert_eq!(outline(most + 1), Value::Null);
 }
 
+// US-055: inner functions that make the outline too long leave the outer one.
+#[test]
+fn inner_functions_above_64_kib_leave_the_outer_function() {
+    let outline = |count: usize| {
+        let version = |value: usize| {
+            let outer = "o".repeat(250);
+            let inner = (100..100 + count)
+                .map(|n| format!("  function f{n}() {{\n    a({value});\n  }}\n"))
+                .collect::<Vec<_>>()
+                .concat();
+            let filler = "  v();\n".repeat(40);
+            format!("function {outer}() {{\n{inner}{filler}  w({value});\n}}\n")
+        };
+        let (old, new) = (version(1), version(2));
+        let fixture = Fixture::named(b"a.js", Some(old.as_bytes()), Some(new.as_bytes()));
+        fixture.page(0).unwrap()["outline"].clone()
+    };
+    let functions = |outline: &Value| outline["functions"].as_array().unwrap().len();
+    let most = (1..200)
+        .take_while(|&count| functions(&outline(count)) == count + 1)
+        .last()
+        .unwrap();
+    assert!(outline(most).to_string().len() <= 64 * 1024);
+    let above = outline(most + 1);
+    assert_eq!(functions(&above), 1);
+    assert_eq!(above["functions"][0]["name"], "o".repeat(250));
+}
+
 /// Time of the acceptance cases, one for each process so that its peak memory
 /// can be read from outside. `MEASURE_PAGES` is `none` for only the inputs,
 /// `first` for one page, or `all` to follow every page and rebuild the file:

@@ -1,5 +1,6 @@
 use super::*;
 use crate::diff::{DiffError, lines::diff};
+use std::collections::BTreeMap;
 use std::{
     fmt::Write,
     sync::atomic::AtomicBool,
@@ -426,6 +427,18 @@ fn measure_outline() {
         ("elements", lines("(<a><b/></a>);")),
         ("one-line functions", lines("function a() {} ")),
         (
+            "inner functions",
+            "function a() {\n".to_owned() + &lines("function b() {} ") + "}",
+        ),
+        (
+            "returned members",
+            "function a() {\n return {\n".to_owned() + &lines("b() {}, ") + "};\n}",
+        ),
+        (
+            "nested functions",
+            lines(&("function a() {".repeat(32) + &"}".repeat(32) + " ")),
+        ),
+        (
             "one function per line",
             lines("fn a(){}/*......................*/"),
         ),
@@ -483,4 +496,500 @@ fn cancellation_ends_the_outline() {
     let text = "fn a() {}\n".repeat(1000);
     let result = outline(["", &text], Rust, &[], &mut budget);
     assert_eq!(result.err(), Some(Stop::Budget(DiffError::Cancelled)));
+}
+
+// US-055: a change in a long function belongs to the inner function it is in.
+
+/// So many lines that are no function.
+fn filler(count: usize) -> String {
+    (0..count)
+        .map(|n| format!("  v{n}();\n"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+/// `function outer` with these lines, then filler up to `length` lines in all.
+fn outer(body: &str, length: usize) -> String {
+    let rest = length - 2 - body.lines().count();
+    format!("function outer() {{\n{body}{}}}\n", filler(rest))
+}
+
+const MOVE: &str = "  const move = () => {\n    step(1);\n  };\n";
+const DRAW: &str = "  function draw() {\n    paint();\n  }\n";
+
+/// The labels of two versions of `outer`, which have 50 lines.
+#[track_caller]
+fn inside(old: &str, new: &str, expected: &[&str]) {
+    labels(JavaScript, &outer(old, 50), &outer(new, 50), expected);
+}
+
+#[test]
+fn a_change_belongs_to_the_innermost_named_function() {
+    let old = format!("{MOVE}{DRAW}  start(1);\n");
+    let inner = old.replace("step(1)", "step(2)");
+    inside(
+        &old,
+        &inner,
+        &["changed outer|move 2..4 2..4 -1 +1", "other -0 +0"],
+    );
+    let around = old.replace("start(1)", "start(2)");
+    inside(
+        &old,
+        &around,
+        &["changed outer 1..50 1..50 -1 +1", "other -0 +0"],
+    );
+    inside(
+        &old,
+        &inner.replace("start(1)", "start(2)"),
+        &[
+            "changed outer 1..50 1..50 -1 +1",
+            "changed outer|move 2..4 2..4 -1 +1",
+            "other -0 +0",
+        ],
+    );
+}
+
+#[test]
+fn an_added_a_removed_and_a_rewritten_inner_function_have_their_labels() {
+    let both = format!("{MOVE}{DRAW}");
+    // The filler that keeps the length is a change of the outer function.
+    let without = format!("{MOVE}  a();\n  b();\n  c();\n");
+    inside(
+        &without,
+        &both,
+        &[
+            "changed outer 1..50 1..50 -3 +0",
+            "added outer|draw - 5..7 -0 +3",
+            "other -0 +0",
+        ],
+    );
+    inside(
+        &both,
+        &without,
+        &[
+            "changed outer 1..50 1..50 -0 +3",
+            "removed outer|draw 5..7 - -3 +0",
+            "other -0 +0",
+        ],
+    );
+    // Nothing but the inner function: the outer one is not listed.
+    labels(
+        JavaScript,
+        &outer(MOVE, 50),
+        &outer(&both, 53),
+        &["added outer|draw - 5..7 -0 +3", "other -0 +0"],
+    );
+    // Rewritten without a kept line, where it stood.
+    let old = format!("{MOVE}  const rewritten = () => go(\n    1);\n");
+    let one = "  const turn = () => { left(); }\n";
+    let other = "  const turn = () => { right(); }\n";
+    labels(
+        JavaScript,
+        &outer(&format!("{old}{one}"), 50),
+        &outer(&format!("{old}{other}"), 50),
+        // One line: it has no name.
+        &["changed outer 1..50 1..50 -1 +1", "other -0 +0"],
+    );
+    let lines =
+        |word: &str| format!("  function turn() {{ // {word}\n    {word}();\n  }} // {word}\n");
+    inside(
+        &lines("left"),
+        &lines("right"),
+        &["changed outer|turn 2..4 2..4 -3 +3", "other -0 +0"],
+    );
+}
+
+#[test]
+fn an_outer_function_that_is_added_or_removed_is_not_divided() {
+    let text = outer(MOVE, 50);
+    labels(
+        JavaScript,
+        "",
+        &text,
+        &["added outer - 1..50 -0 +50", "other -0 +0"],
+    );
+    labels(
+        JavaScript,
+        &text,
+        "",
+        &["removed outer 1..50 - -50 +0", "other -0 +0"],
+    );
+}
+
+/// The diff can give an added function the comment line above the code after it,
+/// and leave one for the outer function. Its own text is still the same.
+#[test]
+fn a_line_that_the_diff_takes_from_the_outer_function_does_not_list_it() {
+    let old = "  //\n  y();\n";
+    let new = "  //\n  function f() {\n    z();\n  }\n  //\n  y();\n";
+    labels(
+        JavaScript,
+        &outer(old, 50),
+        &outer(new, 54),
+        &["added outer|f - 2..5 -0 +3", "other -0 +1"],
+    );
+}
+
+#[test]
+fn inner_functions_are_named_above_40_lines_only() {
+    let changed = MOVE.replace("step(1)", "step(2)");
+    let inner = "changed outer|move 2..4 2..4 -1 +1";
+    for (old, new, expected) in [
+        (40, 40, "changed outer 1..40 1..40 -1 +1"),
+        (41, 41, inner),
+        // The version with more lines counts.
+        (40, 41, inner),
+        (41, 40, inner),
+    ] {
+        let (old, new) = (outer(MOVE, old), outer(&changed, new));
+        let found = outline_of(JavaScript, &old, &new).expect("outline");
+        let names = found.functions.iter().map(|function| &function.name);
+        let expected = expected.split(' ').nth(1).expect("name");
+        let expected = expected.rsplit('|').next().expect("name");
+        assert!(names.clone().any(|name| name == expected), "{old}{new}");
+        assert_eq!(names.clone().any(|name| name == "move"), expected == "move");
+    }
+    // Comments above the outer function count too.
+    let above = format!("// about\n{}", outer(MOVE, 40));
+    labels(
+        JavaScript,
+        &above,
+        &above.replace("step(1)", "step(2)"),
+        &["changed outer|move 3..5 3..5 -1 +1", "other -0 +0"],
+    );
+}
+
+#[test]
+fn an_inner_function_of_more_than_40_lines_is_divided_again() {
+    let big = |length: usize, deepest: &str| {
+        let third = format!("      function third() {{\n        {deepest}();\n      }}\n");
+        let second = format!(
+            "    function second() {{\n{third}{}    }}\n",
+            filler(length - 5)
+        );
+        let first = format!("  function first() {{\n{second}{}  }}\n", filler(40));
+        format!("function outer() {{\n{first}}}\n")
+    };
+    let named = |length| {
+        let found = outline_of(JavaScript, &big(length, "a"), &big(length, "b")).expect("outline");
+        let one = &found.functions[0];
+        format!("{}|{}", one.container, one.name)
+    };
+    assert_eq!(named(41), "outer.first.second|third");
+    assert_eq!(named(40), "outer.first|second");
+}
+
+#[test]
+fn a_name_that_is_not_clear_leaves_its_lines_to_the_function_around_it() {
+    let outer_changed = &["changed outer 1..50 1..50 -1 +1", "other -0 +0"];
+    // Twice in one container.
+    let twice = format!("{MOVE}{MOVE}");
+    let changed = format!("{MOVE}{}", MOVE.replace("step(1)", "step(2)"));
+    inside(&twice, &changed, outer_changed);
+    // And so is what is inside them.
+    let one = |value: usize| {
+        let snap = format!("    function snap() {{\n      a({value});\n    }}\n");
+        let long = format!("  function move() {{\n{snap}{}  }}\n", filler(40));
+        format!("function outer() {{\n{long}  function move() {{\n    b();\n  }}\n}}\n")
+    };
+    labels(
+        JavaScript,
+        &one(1),
+        &one(2),
+        &["changed outer 1..50 1..50 -1 +1", "other -0 +0"],
+    );
+    // It shares a line. The other one stays clear.
+    let shared =
+        format!("  function one() {{\n    a(1);\n  }} function two() {{\n    b();\n  }}\n{DRAW}");
+    inside(&shared, &shared.replace("a(1)", "a(2)"), outer_changed);
+    inside(
+        &shared,
+        &shared.replace("paint", "print"),
+        &["changed outer|draw 7..9 7..9 -1 +1", "other -0 +0"],
+    );
+    // On its first or last line.
+    let tight = format!(
+        "function outer() {{ function one() {{\n    a(1);\n  }}\n{}}}\n",
+        filler(46)
+    );
+    labels(
+        JavaScript,
+        &tight,
+        &tight.replace("a(1)", "a(2)"),
+        outer_changed,
+    );
+    let tight = format!(
+        "function outer() {{\n{}  function one() {{\n    a(1);\n  }} }}\n",
+        filler(46)
+    );
+    labels(
+        JavaScript,
+        &tight,
+        &tight.replace("a(1)", "a(2)"),
+        outer_changed,
+    );
+    // The other version has the name in a form that is no function.
+    let call = "  const move = wrap(\n    step,\n  );\n";
+    inside(
+        call,
+        MOVE,
+        &["changed outer 1..50 1..50 -3 +3", "other -0 +0"],
+    );
+    inside(
+        MOVE,
+        call,
+        &["changed outer 1..50 1..50 -3 +3", "other -0 +0"],
+    );
+}
+
+#[test]
+fn the_methods_of_a_returned_object_belong_to_the_function() {
+    let body = "  return {\n    move(to) {\n      go(to);\n    },\n    get size() {\n      return 1;\n    },\n  };\n";
+    let text = |body: &str| {
+        format!(
+            "class Board {{\n  create() {{\n{}{body}  }}\n}}\n",
+            filler(40)
+        )
+    };
+    labels(
+        TypeScript,
+        &text(body),
+        &text(
+            &body
+                .replace("go(to)", "walk(to)")
+                .replace("return 1", "return 2"),
+        ),
+        &[
+            "changed Board.create|move 44..46 44..46 -1 +1",
+            "changed Board.create get|size 47..49 47..49 -1 +1",
+            "other -0 +0",
+        ],
+    );
+}
+
+#[test]
+fn an_inner_function_that_moved_past_code_leaves_the_outer_one_listed() {
+    let code = "  one();\n  two();\n  three();\n  four();\n";
+    let old = format!("{code}{MOVE}");
+    let new = format!("{MOVE}{code}");
+    let found = outline_of(JavaScript, &outer(&old, 50), &outer(&new, 50)).expect("outline");
+    assert_eq!(found.functions[0].name, "outer");
+    // The inner function changed too, so only the code that moved is outside it.
+    let changed = MOVE.replace("step(1)", "step(2)");
+    inside(
+        &format!("  one();\n{MOVE}"),
+        &format!("{changed}  one();\n"),
+        &[
+            "changed outer 1..50 1..50 -1 +1",
+            "changed outer|move 3..5 2..4 -1 +1",
+            "other -0 +0",
+        ],
+    );
+}
+
+/// The outer function takes the place of inner ones that exceed a limit, as
+/// without them.
+#[test]
+fn inner_functions_above_a_limit_leave_the_outer_ones() {
+    let many = |count: usize, value: usize| {
+        let inner = (0..count)
+            .map(|n| format!("  function f{n}() {{\n    a({value});\n  }}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        outer(&inner, 3 * count + 43)
+    };
+    let names = |old: &str, new: &str| {
+        let found = outline_of(JavaScript, old, new).expect("outline");
+        let count = found.functions.len();
+        (count, found.functions[0].name.clone())
+    };
+    let outer_only = (1, "outer".to_owned());
+    let count = MAX_FUNCTIONS;
+    assert_eq!(
+        names(&many(count, 1), &many(count, 2)),
+        (count, "f0".into())
+    );
+    let count = MAX_FUNCTIONS + 1;
+    assert_eq!(names(&many(count, 1), &many(count, 2)), outer_only);
+    let long = |length: usize, value: usize| {
+        let name = "a".repeat(length);
+        outer(
+            &format!("  function {name}() {{\n    a({value});\n  }}\n"),
+            50,
+        )
+    };
+    assert_eq!(
+        names(&long(MAX_NAME, 1), &long(MAX_NAME, 2)).1.len(),
+        MAX_NAME
+    );
+    assert_eq!(
+        names(&long(MAX_NAME + 1, 1), &long(MAX_NAME + 1, 2)),
+        outer_only
+    );
+    // The container of an inner function can be too long as well.
+    let deep = |length: usize, value: usize| {
+        let name = "b".repeat(length);
+        let inner = format!(
+            "  function {name}() {{\n    function c() {{\n      a({value});\n    }}\n{}  }}\n",
+            filler(40)
+        );
+        outer(&inner, 100)
+    };
+    let found = names(&deep(MAX_NAME - 6, 1), &deep(MAX_NAME - 6, 2));
+    assert_eq!(found, (1, "c".to_owned()));
+    assert_eq!(
+        names(&deep(MAX_NAME - 5, 1), &deep(MAX_NAME - 5, 2)),
+        outer_only
+    );
+}
+
+#[test]
+fn an_outline_with_inner_functions_keeps_one_without_them() {
+    let old = outer(MOVE, 50);
+    let new = old.replace("step(1)", "step(2)");
+    let found = outline_of(JavaScript, &old, &new).expect("outline");
+    let outer = found.outer.expect("fallback");
+    assert_eq!(outer.functions.len(), 1);
+    assert_eq!(outer.functions[0].name, "outer");
+    assert!(outer.outer.is_none());
+    let flat = outline_of(
+        JavaScript,
+        "function a() {\n  b(1);\n}\n",
+        "function a() {\n  b(2);\n}\n",
+    );
+    assert!(flat.expect("outline").outer.is_none());
+}
+
+/// A class and a function with one name, which is not valid, would put a method
+/// inside the function in one version only. The host refuses that.
+#[test]
+fn functions_are_never_inside_each_other_in_one_version_only() {
+    let class = "class outer {\n  move() {\n    step(1);\n  }\n}\n";
+    let old = format!("{class}{}", outer("", 50));
+    let new = outer("  function move() {\n    step(2);\n  }\n", 50);
+    let found = outline_of(JavaScript, &old, &new).expect("outline");
+    assert!(
+        found
+            .functions
+            .iter()
+            .all(|function| function.container.is_empty())
+    );
+}
+
+/// A tree of functions for a generated file. Every name is used once.
+struct Node {
+    name: usize,
+    /// Numbers of the lines of its own, before and after each child.
+    own: Vec<Vec<usize>>,
+    children: Vec<Node>,
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (self.0 >> 33) as usize % limit
+    }
+}
+
+fn node(random: &mut Random, depth: usize, names: &mut usize, lines: &mut usize) -> Node {
+    *names += 1;
+    let name = *names;
+    let children = if depth < 3 {
+        random.below(4 - depth)
+    } else {
+        0
+    };
+    let mut own = Vec::new();
+    for _ in 0..=children {
+        let count = 1 + random.below(30);
+        own.push((*lines..*lines + count).collect());
+        *lines += count;
+    }
+    let children = (0..children)
+        .map(|_| node(random, depth + 1, names, lines))
+        .collect();
+    Node {
+        name,
+        own,
+        children,
+    }
+}
+
+impl Node {
+    /// Write it, with `edit` on the text of each of its own lines.
+    fn write(&self, out: &mut String, edit: &dyn Fn(usize) -> usize) {
+        writeln!(out, "function f{}() {{", self.name).expect("write");
+        for (index, own) in self.own.iter().enumerate() {
+            for &line in own {
+                writeln!(out, "  l{line}({});", edit(line)).expect("write");
+            }
+            if let Some(child) = self.children.get(index) {
+                child.write(out, edit);
+            }
+        }
+        out.push_str("}\n");
+    }
+
+    fn length(&self) -> usize {
+        let own = self.own.iter().map(Vec::len).sum::<usize>();
+        2 + own + self.children.iter().map(Node::length).sum::<usize>()
+    }
+
+    /// The changed lines that belong to each named function, by the rule.
+    fn model(
+        &self,
+        changed: &[usize],
+        mine: usize,
+        named: bool,
+        counts: &mut BTreeMap<usize, usize>,
+    ) {
+        let mine = if named { self.name } else { mine };
+        let own = self.own.iter().flatten();
+        let own = own.filter(|line| changed.contains(line)).count();
+        if own > 0 {
+            *counts.entry(mine).or_default() += own;
+        }
+        let named = named && self.length() > MIN_OUTER;
+        for child in &self.children {
+            child.model(changed, mine, named, counts);
+        }
+    }
+}
+
+#[test]
+fn generated_functions_match_a_simple_model() {
+    let mut random = Random(1);
+    let (mut inner, mut left_out) = (0, 0);
+    for round in 0..1000 {
+        let (mut names, mut lines) = (0, 0);
+        let tree = node(&mut random, 0, &mut names, &mut lines);
+        let changed = (0..1 + random.below(4))
+            .map(|_| random.below(lines))
+            .collect::<Vec<_>>();
+        let (mut old, mut new) = (String::new(), String::new());
+        tree.write(&mut old, &|_| 0);
+        tree.write(&mut new, &|line| usize::from(changed.contains(&line)));
+        let mut expected = BTreeMap::new();
+        tree.model(&changed, 0, true, &mut expected);
+        let found = outline_of(JavaScript, &old, &new).expect("outline");
+        let counts = found
+            .functions
+            .iter()
+            .map(|function| {
+                assert_eq!(function.counts.deletions, function.counts.additions);
+                let name = function.name[1..].parse::<usize>().expect("number");
+                (name, function.counts.additions)
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(counts, expected, "round {round}\n{new}");
+        inner += counts.keys().filter(|&&name| name > 1).count();
+        left_out += usize::from(!counts.contains_key(&1));
+    }
+    // The model saw both.
+    assert!(inner > 100 && left_out > 100, "{inner} {left_out}");
 }

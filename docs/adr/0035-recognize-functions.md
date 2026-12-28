@@ -15,6 +15,8 @@ The maintainer wants an outline of the functions that a file change added, remov
 
 2026-12-27, [US-049](../stories/US-049.md): `Changed`, shown as `Modified`, also holds for a function that keeps no line, if no unchanged line is in either declaration and none stands between them in the complete diff. It then cannot have moved past code that stayed. Before, a function of one line, or one that was rewritten completely, had no label. The other conditions are the same.
 
+2026-12-28, [US-055](../stories/US-055.md): in a TypeScript or JavaScript function of more than 40 lines, the scanner also reads the functions directly in its body and the methods of an object that it returns, and again inside these, up to 32 containers. It reads each body with the same code as the file, once. Doubt about one of them skips that one only. If the longer list cannot be sent, or its functions would not be inside each other in the same way in both versions, the list without them is sent.
+
 ## Alternatives
 
 - **Parsing libraries.** Tree-sitter runs generated C code on untrusted files in the process that has all authority. Complete Rust parsers for both languages would add many dependencies.
@@ -42,5 +44,6 @@ The Lead compared the implementation with the same compiler parsers again, on 11
 ## Known limits
 
 - A function that was moved to another file is `Removed` in one and `Added` in the other, as in the diff.
-- Functions inside other functions, tests declared as calls, and functions passed to another function when they are declared belong to what surrounds them.
+- Functions inside Rust functions and inside short TypeScript and JavaScript functions, tests declared as calls, functions in callbacks, conditions, loops and arguments, and methods of objects that are not returned directly belong to what surrounds them.
+- A property of a returned object whose arrow function has no braces is not named.
 - Macros can create functions that the scanner does not see.

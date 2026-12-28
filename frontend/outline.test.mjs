@@ -365,42 +365,149 @@ function boundaries(name, lines, functions, unified, sides) {
   }
 }
 
+// US-055: functions inside other functions. old 1-7, new 1-9.
+const nestedScript = [" fn outer {", "+  start", " fn one {", "-  x", "+  y", " }", "+fn two {", "+  t", "+}", "-fn gone {", "-}", " }"];
+const nested = () => ({
+  functions: [
+    named("changed", "outer", [1, 7], [1, 9], 0, 1),
+    named("changed", "one", [2, 4], [3, 5], 1, 1, "outer"),
+    named("added", "two", null, [6, 8], 0, 3, "outer"),
+    named("removed", "gone", [5, 6], null, 2, 0, "outer"),
+  ],
+  other: { deletions: 0, additions: 0 },
+});
+
+test("functions inside each other are accepted with every division into pages", () => {
+  const total = pages(nestedScript, null)[0].total;
+  for (let first = 1; first < total; first++) for (let second = 1; first + second <= total; second++) {
+    const list = pages(nestedScript, nested(), first, second);
+    assert.equal(accepted(list), list.length, `${first}, ${second}`);
+  }
+  // Without the outer one in the list, and with lines of an inner one in no name.
+  const inner = { functions: nested().functions.slice(1), other: { deletions: 0, additions: 1 } };
+  assert.ok(good(pages(nestedScript, inner)));
+  // First lines in hidden lines.
+  const hidden = [" a", "-q", "+r", 40, " b", "-x", "+y", " c", 5, " d", "-z", " e"];
+  const functions = [named("changed", "outer", [3, 70], [3, 70], 1, 0), named("changed", "one", [10, 50], [10, 50], 1, 1, "outer")];
+  for (let size = 1; size < 8; size++) assert.ok(good(pages(hidden, { functions, other: { deletions: 1, additions: 1 } }, size)), `${size}`);
+});
+
+test("functions that cross, share an end or nest in one version only are refused", () => {
+  const structure = change => {
+    const list = pages(nestedScript, nested());
+    change(list[0].outline.functions);
+    return validDetail(reply(list[0]), "demo-a", 1, file, false, 0);
+  };
+  assert.ok(structure(() => {}));
+  for (const [why, change] of [
+    ["crossing", ([, one]) => { one.new = span(3, 7); }],
+    ["crossing the one around", ([, one]) => { one.new = span(3, 10); }],
+    ["the same first line", ([, one]) => { one.new = span(1, 5); }],
+    ["the same last line", ([, one]) => { one.new = span(3, 9); }],
+    ["the same lines", ([, one]) => { one.old = span(1, 7); one.new = span(1, 9); }],
+    ["the same first old line", ([, one]) => { one.old = span(1, 4); }],
+    ["the same last old line", ([, one]) => { one.old = span(2, 7); }],
+    ["inside in one version only", ([, one]) => { one.old = span(8, 9); }],
+    ["around another in each version", ([, one]) => { one.old = span(8, 9); one.new = span(10, 11); }],
+    ["inside an added one", ([outer]) => { outer.change = "added"; outer.old = null; outer.deletions = 0; }],
+    ["inside a removed one", ([outer]) => { outer.change = "removed"; outer.new = null; outer.additions = 0; outer.deletions = 1; }],
+  ]) assert.equal(structure(change), false, why);
+  // Nothing is inside an added function, also not an added one.
+  assert.equal(structure(functions => {
+    const [outer, , two] = functions;
+    Object.assign(outer, { change: "added", old: null, deletions: 0 });
+    functions.splice(0, 4, outer, two);
+  }), false, "an added one inside an added one");
+  // A function inside another one is inside the closest one in both versions.
+  const chain = (inner, old = inner) => {
+    const functions = [named("changed", "a", [1, 90], [1, 90], 1, 0), named("changed", "b", [10, 50], [10, 50], 1, 0), named("changed", "c", old, inner, 1, 0)];
+    const detail = pages(["-x", " y"], { functions, other: { deletions: 0, additions: 0 } })[0];
+    return validDetail(reply(detail), "demo-a", 1, file, false, 0);
+  };
+  assert.ok(chain([20, 30]));
+  assert.ok(chain([60, 70]));
+  assert.equal(chain([20, 30], [60, 70]), false);
+  assert.equal(chain([60, 70], [20, 30]), false);
+});
+
+test("a changed line counts for the innermost function only", () => {
+  for (const [why, change] of [
+    ["an inner line counted outside", ([outer, one]) => { outer.additions = 2; one.additions = 0; }],
+    ["an outer line counted inside", ([outer, one]) => { outer.additions = 0; outer.deletions = 1; one.additions = 2; one.deletions = 0; }],
+    ["an added one counted outside", ([outer, , two]) => { outer.additions = 2; two.additions = 2; }],
+    ["a removed one counted outside", ([outer, , , gone]) => { outer.deletions = 1; gone.deletions = 1; }],
+  ]) {
+    for (const sizes of [[], [4]]) {
+      const list = pages(nestedScript, nested(), ...sizes);
+      change(list[0].outline.functions);
+      assert.ok(accepted(list) < list.length, `${why}, ${sizes}`);
+    }
+  }
+});
+
+test("200 functions inside each other are accepted", () => {
+  const changed = [" top"];
+  for (let n = 0; n < 200; n++) changed.push(` open ${n}`, "+own");
+  for (let n = 199; n >= 0; n--) changed.push(` close ${n}`);
+  // The old side has the top line, the opens and the closes, and the new side
+  // also the own lines.
+  const deep = Array.from({ length: 200 }, (_, n) => named("changed", `f${n}`, [n + 2, 401 - n], [2 * n + 2, 601 - n], 0, 1));
+  const list = pages(changed, { functions: deep, other: { deletions: 0, additions: 0 } }, 100, 250);
+  assert.equal(list.length, 3);
+  assert.equal(accepted(list), list.length);
+});
+
 // US-048: the row of hidden lines names the function of the line below it.
 const at = (old, next) => ({ kind: old === null ? "addition" : next === null ? "deletion" : "context", old, new: next, text: "x", ending: "lf", cut: null });
 const work = named("changed", "work", [10, 20], [30, 40], 1, 1);
 const rest = named("changed", "rest", [21, 29], [41, 49], 1, 1);
-// One gap with `hidden` lines before one hunk that begins with `first`.
-function gapName(first, { hidden = 5, below = [], functions = [work, rest] } = {}) {
-  const hunks = first ? [{ pieces: [[first]] }] : [];
+// One gap with `hidden` lines before one hunk with these rows.
+function gapName(rows, { hidden = 5, below = [], functions = [work, rest] } = {}) {
+  const hunks = rows.length ? [{ pieces: [rows] }] : [];
   return nameGaps({ hunks, outline: functions && { functions, other: { deletions: 0, additions: 0 } } }, [{ hidden, below }])[0];
 }
 
-test("a row of hidden lines names the function that the next line is in", () => {
-  assert.equal(gapName(at(10, 30)), 0, "a function that begins at the next line");
-  assert.equal(gapName(at(15, 35)), 0);
-  assert.equal(gapName(at(20, 40)), 0, "its last line");
-  assert.equal(gapName(at(25, 45)), 1);
-  // Lines shown on request are the next line.
-  assert.equal(gapName(at(25, 45), { below: [[at(15, 35)]] }), 0);
-  assert.equal(gapName(at(15, 35), { below: [[at(9, 29)]] }), undefined);
+// US-055: the first changed line decides, not the next line.
+test("a row of hidden lines names the function of the first changed line below it", () => {
+  assert.equal(gapName([at(15, null)]), 0, "a removed line, by the old side");
+  assert.equal(gapName([at(null, 45)]), 1, "an added line, by the new side");
+  assert.equal(gapName([at(9, 29), at(10, null)]), 0, "a function that begins below the next line");
+  assert.equal(gapName([at(15, 35), at(25, null)]), 1, "the next line ends another function");
+  assert.equal(gapName([at(15, 35), at(null, 40), at(25, null)]), 0, "the first one, not a later one");
+  assert.equal(gapName([at(null, 30)]), 0, "its first line");
+  assert.equal(gapName([at(null, 40)]), 0, "its last line");
+  // Lines shown on request are read too, and every page of the hunk.
+  assert.equal(gapName([at(null, 45)], { below: [[at(15, 35)]] }), 1);
+  assert.equal(nameGaps({ hunks: [{ pieces: [[at(15, 35)], [at(null, 45)]] }], outline: { functions: [work, rest] } }, [{ hidden: 5, below: [] }])[0], 1);
 });
 
-test("a row of hidden lines has no name when it is not clear", () => {
-  for (const [why, first, options] of [
-    ["a function that begins below the next line", at(9, 29), {}],
-    ["a function that ended in the hidden lines", at(30, 50), {}],
-    ["a different function on each side", at(15, 45), {}],
-    ["a function on the old side only", at(15, 29), {}],
-    ["a function on the new side only", at(9, 35), {}],
-    ["a removed line", at(15, null), {}],
-    ["an added line", at(null, 35), {}],
-    ["an added function", at(2, 35), { functions: [named("added", "work", null, [30, 40], 0, 1)] }],
-    ["a removed function", at(15, 2), { functions: [named("removed", "work", [10, 20], null, 1, 0)] }],
-    ["no next line", undefined, {}],
-    ["no hidden line", at(15, 35), { hidden: 0 }],
-    ["no outline", at(15, 35), { functions: null }],
-  ]) assert.equal(gapName(first, options), undefined, why);
+test("a row of hidden lines names the innermost function of that line", () => {
+  const functions = [named("changed", "work", [10, 60], [10, 60], 1, 1), named("changed", "one", [20, 40], [20, 40], 1, 1), named("changed", "two", [25, 30], [25, 30], 1, 1)];
+  for (const [line, expected] of [[15, 0], [20, 1], [24, 1], [25, 2], [30, 2], [31, 1], [40, 1], [41, 0], [61, undefined]]) {
+    assert.equal(gapName([at(line, null)], { functions }), expected, `old ${line}`);
+    assert.equal(gapName([at(null, line)], { functions }), expected, `new ${line}`);
+  }
+});
+
+test("a row of hidden lines has no name when its change is in no function", () => {
+  for (const [why, rows, options] of [
+    ["before every function", [at(null, 5), at(15, null)], {}],
+    ["after a function that the next line is in", [at(15, 35), at(30, null)], {}],
+    ["on the side without the function", [at(null, 15)], {}],
+    ["no changed line", [at(15, 35)], {}],
+    ["no next line", [], {}],
+    ["no hidden line", [at(15, null)], { hidden: 0 }],
+    ["no outline", [at(15, null)], { functions: null }],
+  ]) assert.equal(gapName(rows, options), undefined, why);
   assert.deepEqual(nameGaps({ hunks: [], outline: { functions: [work] } }, [undefined]), [undefined]);
+});
+
+test("a row of hidden lines looks no further than the next such row", () => {
+  const hunks = [{ pieces: [[at(15, 35)]] }, { pieces: [[at(16, null)]] }];
+  const found = hidden => nameGaps({ hunks, outline: { functions: [work] } }, [{ hidden: 5, below: [] }, { hidden, below: [] }]);
+  assert.deepEqual(found(3), [undefined, 0]);
+  // A closed gap has no row.
+  assert.deepEqual(found(0), [0, undefined]);
 });
 
 // Changes at the lines 50 and 77 of `work`, lines 30 to 90, and at line 214 of
@@ -431,15 +538,15 @@ test("shown lines move the name, and the whole function is offered while a part 
     // Lines below the first row of hidden lines, then above the second.
     [context => addLines(context, 1, "end", unchanged(40, 46)), [`gap work()${all}`, 40, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
     [context => addLines(context, 54, "start", unchanged(54, 58)), [`gap work()${all}`, 40, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
-    // The function begins above the next line. Other gaps still hide some of it.
-    [context => addLines(context, 1, "end", unchanged(29, 39)), ["gap", 29, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
-    [context => addLines(context, 81, "start", unchanged(81, 90)), ["gap", 29, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
+    // The change is below the next line. Other gaps still hide some of the function.
+    [context => addLines(context, 1, "end", unchanged(29, 39)), [`gap work()${all}`, 29, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
+    [context => addLines(context, 81, "start", unchanged(81, 90)), [`gap work()${all}`, 29, `gap work()${all}`, 74, `gap tail()${all}`, 211]],
     // It begins at the next line, so nothing of it is hidden.
-    [context => addLines(context, 81, "end", unchanged(200, 210)), ["gap", 29, `gap work()${all}`, 74, "gap tail()", 200]],
-    [context => addLines(context, 81, "end", unchanged(196, 199)), ["gap", 29, `gap work()${all}`, 74, "gap", 196]],
+    [context => addLines(context, 81, "end", unchanged(200, 210)), [`gap work()${all}`, 29, `gap work()${all}`, 74, "gap tail()", 200]],
+    [context => addLines(context, 81, "end", unchanged(196, 199)), [`gap work()${all}`, 29, `gap work()${all}`, 74, "gap tail()", 196]],
     // Every gap closed.
-    [context => addLines(context, 54, "end", unchanged(59, 73)), ["gap", 29, "gap", 196]],
-    [context => addLines(context, 1, "start", unchanged(1, 28)), ["gap", 196]],
+    [context => addLines(context, 54, "end", unchanged(59, 73)), ["gap work()", 29, "gap tail()", 196]],
+    [context => addLines(context, 1, "start", unchanged(1, 28)), ["gap tail()", 196]],
     [context => addLines(context, 81, "start", unchanged(91, 195)), []],
   ];
   for (const split of [false, true]) {
