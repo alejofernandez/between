@@ -88,7 +88,8 @@ M1 Lead acceptance review of `0058d60` independently passed 149 Rust tests and a
 3. Review production-scale limits and real-data delivery against [M1 acceptance](../tests/M1_ACCEPTANCE.md). Browser isolation remains open for review. The system opener was tested once with Chrome ([ADR 0032](adr/0032-open-repository.md)).
 4. [Before sharing with others](ROADMAP.md#before-sharing-with-others) lists what a wider use needs: the browser risk, submodules that moved to another commit, and the other differences from Git. None of the maintainer's three repositories checked has these cases. After the first clarity work, test the two ways to block outside connections.
 5. If the application suite fails again in the refresh scenario, use the reported line to find the cause.
-6. When a session ends for abuse, its last refusal can be lost, because the server closes the connections at once. The session still ends. On a busy computer this makes `context_over_http_needs_its_scope_and_ends_the_session_when_abused` fail now and then, also before [US-055](stories/US-055.md).
+6. Sharing through a public tunnel works with the synthetic demo ([US-056](stories/US-056.md)). [ADR 0037](adr/0037-public-tunnel-trial.md) lists what must be decided before real comparisons. The first point is a newer Rust version.
+7. When a session ends for abuse, its last refusal can be lost, because the server closes the connections at once. The session still ends. On a busy computer this makes `context_over_http_needs_its_scope_and_ends_the_session_when_abused` fail now and then, also before [US-055](stories/US-055.md).
 
 ## Open technical decisions
 

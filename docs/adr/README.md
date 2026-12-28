@@ -41,3 +41,5 @@ Individual decision records will be added as the design and technical investigat
 - [0033 — Read the personal Git ignore file](0033-personal-ignore-file.md)
 - [0034 — Show a part of very long lines](0034-shortened-lines.md)
 - [0035 — Recognize functions with a small scanner](0035-recognize-functions.md)
+- [0036 — Read unchanged lines](0036-context-read.md)
+- [0037 — Trial of a public tunnel](0037-public-tunnel-trial.md)

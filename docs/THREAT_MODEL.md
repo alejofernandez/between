@@ -122,7 +122,7 @@ With `--public`, the same process opens connections to Cloudflare, and Cloudflar
 | TP-07 | The tunnel stays open after the session, or the command continues without it | The tunnel and the session end together. If the tunnel cannot start, the command stops with an error | The edge can keep the address for a time after the process ends |
 | TP-08 | The edge stores the page or an answer | `Cache-Control: no-store` on every answer | Only what the edge promises to do with it |
 
-A page on the public address is also in a secure context and has a public origin. The protections in the browser were tested only on a loopback address, so the trial must check them again.
+A page on the public address is also in a secure context and has a public origin. The protections in the browser were tested on a loopback address. [ADR 0037](adr/0037-public-tunnel-trial.md) has the few checks that the trial repeated on the public address. The isolation checks were not repeated there.
 
 ## Adversarial test themes
 
