@@ -407,3 +407,83 @@ fn api_document_context_examples_match_the_backend() {
         assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), *reply);
     }
 }
+
+// SR-42: a reload is no way around the allowance, a wait or the last early request.
+#[cfg(feature = "tunnel")]
+#[test]
+fn continuing_keeps_the_allowance_and_the_wait() {
+    use crate::session::device_key::fixture::Browser;
+    const ORIGIN: &str = "https://synthetic-demo.trycloudflare.com";
+    let repo = changed();
+    let owner = owner(&repo, b"HEAD", b"INDEX");
+    let (manager, ticket, clock) = setup(owner, SCOPES, TimeLimits::default(), 1);
+    let (browser, worker) = (Browser::new(), AtomicBool::new(false));
+    let shared = manager.shared();
+    let first = shared.redeem(&ticket, Some(browser.device())).unwrap();
+    let reload = || {
+        let challenge = shared.challenge(&browser.key(), &worker).unwrap();
+        let signature = browser.sign(ORIGIN, &challenge.to_hex());
+        let token = shared.proceed(&signature, ORIGIN, &worker);
+        token.unwrap().to_hex()
+    };
+    let (id, scopes, _) = summary(&manager, &first.to_hex());
+    let request = read(&id, 1, 1, 500);
+    assert_eq!(outcome(rpc(&manager, &first.to_hex(), &request)), Ok(500));
+
+    let token = reload();
+    assert_eq!(rpc(&manager, &first.to_hex(), &request), Err(Error::Denied));
+    assert_eq!(summary(&manager, &token), (id.clone(), scopes, 1));
+    assert_eq!(left(&manager, &token, 1), 1500);
+    // That emptied the allowance and started a wait of five seconds. Requests
+    // during a wait are counted for the session, and the fifth one ends it.
+    let request = read(&id, 1, 1, 20);
+    let mut last = Ok(json!(null));
+    for _ in 0..5 {
+        let token = reload();
+        clock.advance(1);
+        last = rpc(&manager, &token, &request);
+        assert!(last.is_err() || outcome(last.clone()).is_err());
+    }
+    assert_eq!(last, Err(Error::Denied));
+    assert_eq!(manager.poll(), Ok(Some(EndReason::Revoked)));
+}
+
+// SR-42: the result of work that ran with the old token is not delivered.
+#[cfg(feature = "tunnel")]
+#[test]
+fn work_of_the_earlier_page_is_refused_when_it_completes() {
+    use crate::session::device_key::fixture::Browser;
+    const ORIGIN: &str = "https://synthetic-demo.trycloudflare.com";
+    for successful in [true, false] {
+        let repo = changed();
+        let owner = owner(&repo, b"HEAD", b"INDEX");
+        let (manager, ticket, clock) = setup(owner, SCOPES, limits(), 1);
+        let (browser, idle) = (Browser::new(), AtomicBool::new(false));
+        let shared = manager.shared();
+        let old = shared.redeem(&ticket, Some(browser.device())).unwrap();
+        let mut new = None;
+        let call = read(&manager.comparison_id, 1, 1, 20);
+        clock.advance(4);
+        let call = call.repository_request().unwrap();
+        let result = manager.dispatch_with(&old.to_hex(), call, |owner, request| {
+            let result = manager.execute(owner, request);
+            assert!(result.is_ok());
+            // The transport would answer that the worker is busy.
+            let challenge = shared.challenge(&browser.key(), &idle).unwrap();
+            let signature = browser.sign(ORIGIN, &challenge.to_hex());
+            new = Some(shared.proceed(&signature, ORIGIN, &idle).unwrap());
+            if successful {
+                result
+            } else {
+                Err(RepositorySessionError::DiffLimit)
+            }
+        });
+        assert_eq!(result, Err(DENIED));
+        // Nor did it renew the time of the session.
+        clock.advance(1);
+        let token = new.unwrap().to_hex();
+        let ended = manager.dispatch(&token, RepositoryRequest::Session);
+        assert_eq!(ended, Err(DENIED));
+        assert_eq!(manager.poll(), Ok(Some(EndReason::IdleTimeout)));
+    }
+}

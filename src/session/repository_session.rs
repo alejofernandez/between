@@ -334,6 +334,16 @@ impl RepositorySessionManager {
         self.lifecycle.redeem(presented)
     }
 
+    #[cfg(feature = "tunnel")]
+    pub(super) fn lifecycle(&self) -> &Lifecycle {
+        &self.lifecycle
+    }
+
+    /// Take `worker` for a request with this token, or refuse it.
+    pub fn reserve(&self, presented: &str, worker: &AtomicBool) -> Result<(), Error> {
+        self.lifecycle.reserve(presented, worker)
+    }
+
     pub fn poll(&self) -> Result<Option<EndReason>, Error> {
         self.lifecycle.poll()
     }

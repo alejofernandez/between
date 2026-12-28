@@ -75,6 +75,8 @@ impl Fixture {
             busy: Arc::new(AtomicBool::new(false)),
             origin: format!("http://{authority}"),
             authority,
+            #[cfg(feature = "tunnel")]
+            shared: false,
         });
         let task = tokio::spawn(serve_loop(
             listener,

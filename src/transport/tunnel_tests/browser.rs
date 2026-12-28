@@ -1,0 +1,100 @@
+//! The page of a shared session for `tests/browser/shared.mjs`, without a tunnel.
+//!
+//! It serves the real `Gate`, `Server` and `session` on a port of 127.0.0.1. The
+//! suite makes the browser believe that this port is the public address. Nothing
+//! here opens a connection, and nothing here is in the program that is built.
+use super::*;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use std::sync::atomic::Ordering;
+use tokio::net::TcpListener;
+
+async fn serve(gate: Arc<Gate>, listener: TcpListener) {
+    loop {
+        let (socket, _) = listener.accept().await.unwrap();
+        let gate = Arc::clone(&gate);
+        let service = service_fn(move |request: Request<hyper::body::Incoming>| {
+            let gate = Arc::clone(&gate);
+            async move {
+                let (parts, body) = request.into_parts();
+                let body = body.collect().await?.to_bytes().to_vec();
+                let mut reply = answer(
+                    &gate,
+                    libcfd::Request::new(
+                        parts.method,
+                        parts.uri,
+                        parts.headers,
+                        libcfd::Body::from_bytes(body),
+                    ),
+                )
+                .await;
+                let body = Bytes::from(reply.body.collect().await.unwrap());
+                let mut sent = hyper::Response::new(http_body_util::Full::new(body));
+                *sent.status_mut() = reply.status;
+                *sent.headers_mut() = reply.headers;
+                Ok::<_, hyper::Error>(sent)
+            }
+        });
+        tokio::spawn(
+            hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket), service),
+        );
+    }
+}
+
+/// Standard output has the port and then the link, and standard error what the
+/// terminal of `--public` says. Lines of standard input change the state: `busy`
+/// and `free` stand for a request that runs, and `end` ends the session. The end
+/// of standard input ends the test. After the end of the session the page is still
+/// served, which a real tunnel does only for a moment.
+#[tokio::test]
+#[ignore = "a server for tests/browser/shared.mjs"]
+async fn serves_a_shared_page_to_a_browser() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    // The first line can follow text of the test runner.
+    let port = listener.local_addr().unwrap().port();
+    writeln!(io::stdout(), "\nport {port}").unwrap();
+    let gate = Arc::new(Gate::new());
+    let serving = tokio::spawn(serve(Arc::clone(&gate), listener));
+    let commands = Arc::clone(&gate);
+    let (finish, finished) = oneshot::channel();
+    std::thread::spawn(move || {
+        for line in io::stdin().lines() {
+            let server = commands.server.get().unwrap();
+            match line.unwrap().as_str() {
+                "busy" => server.busy.store(true, Ordering::Release),
+                "free" => server.busy.store(false, Ordering::Release),
+                "end" => drop(server.sessions.revoke()),
+                other => panic!("unknown command {other}"),
+            }
+            writeln!(io::stdout(), "done").unwrap();
+        }
+        let _ = finish.send(());
+    });
+    let (mut stdout, mut notices) = (io::stdout(), io::stderr());
+    let delivery = Delivery {
+        notice: demo_notice(),
+        open: false,
+        stdout: &mut stdout,
+        notices: &mut notices,
+    };
+    let session = session(
+        &gate,
+        HOST_NAME,
+        async { Ok(()) },
+        async { true },
+        || create_demo(TimeLimits::default()),
+        delivery,
+        |_| async { panic!("no browser without --open") },
+    );
+    let ended = async {
+        assert_eq!(session.await, Ok("session revoked"));
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = ended => {}
+        _ = finished => {}
+    }
+    serving.abort();
+}

@@ -44,6 +44,8 @@ const STOP_NOTICE: &str =
 const SLOW_NAME: &str = "The address of this link may need a minute before it works.";
 const OPENED: &str = "The link was opened in this browser and cannot be used again.";
 const REDEEMED: &str = "The link was opened. Nobody else can use it.";
+/// A visitor can reload as often as they like, so lines closer than this are one.
+const CONTINUED_PAUSE: Duration = Duration::from_secs(10);
 
 /// What the person who shares is told before the link.
 pub(super) struct Notice {
@@ -292,18 +294,52 @@ where
 
     let mut timer = interval(Duration::from_millis(50));
     let mut redeemed = false;
+    let mut continued = Continued::default();
     loop {
         timer.tick().await;
-        match server.sessions.poll() {
-            Ok(Some(reason)) => return Ok(termination_message(reason)),
-            Ok(None) => {}
-            Err(_) => return Err("session unavailable"),
-        }
+        let ended = server.sessions.poll();
         if !redeemed && server.sessions.redeemed() == Ok(true) {
             redeemed = true;
             // The session continues if the terminal is gone.
             let _ = writeln!(delivery.notices, "{REDEEMED}");
         }
+        // The last ones are told at once when the session ends.
+        let now = (ended == Ok(None)).then(Instant::now);
+        if let Some(line) = continued.line(server.sessions.shared().continued(), now) {
+            let _ = writeln!(delivery.notices, "{line}");
+        }
+        match ended {
+            Ok(Some(reason)) => return Ok(termination_message(reason)),
+            Ok(None) => {}
+            Err(_) => return Err("session unavailable"),
+        }
+    }
+}
+
+/// What the terminal was told about pages that continued the session.
+#[derive(Default)]
+struct Continued {
+    told: u64,
+    at: Option<Instant>,
+}
+
+impl Continued {
+    /// A line for what is new in `total`. Without `now`, nothing waits.
+    fn line(&mut self, total: u64, now: Option<Instant>) -> Option<String> {
+        let recent = |at: Instant| now.is_some_and(|now| now - at < CONTINUED_PAUSE);
+        if total == self.told || self.at.is_some_and(recent) {
+            return None;
+        }
+        let new = total - self.told;
+        (self.told, self.at) = (total, now);
+        let times = if new == 1 {
+            String::new()
+        } else {
+            format!(" {new} times")
+        };
+        Some(format!(
+            "The visitor continued the session after a reload{times}."
+        ))
     }
 }
 
@@ -316,6 +352,7 @@ fn public_server(sessions: Backend, ticket: &Credential, host: &str) -> (Arc<Ser
         busy: Arc::new(AtomicBool::new(false)),
         authority: host.to_owned(),
         origin,
+        shared: true,
     };
     (Arc::new(server), url)
 }

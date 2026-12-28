@@ -781,3 +781,8 @@ mod repository {
         }
     }
 }
+
+#[path = "tunnel_tests/browser.rs"]
+mod browser;
+#[path = "tunnel_tests/continuing.rs"]
+mod continuing;

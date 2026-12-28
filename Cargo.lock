@@ -31,6 +31,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libcfd",
+ "ring",
  "rustix",
  "serde",
  "serde_json",

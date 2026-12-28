@@ -1,5 +1,7 @@
 //! One invocation's in-memory authority. Transport code must use the dispatcher.
 use std::fmt;
+#[cfg(feature = "tunnel")]
+use std::sync::atomic::AtomicU64;
 use std::sync::{
     Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
@@ -140,6 +142,9 @@ pub enum Error {
     InvalidDuration,
     CredentialUnavailable,
     Denied,
+    /// A valid request to continue, while a request of the session still runs.
+    #[cfg(feature = "tunnel")]
+    Busy,
     Unavailable,
 }
 
@@ -149,6 +154,8 @@ impl fmt::Display for Error {
             Self::InvalidDuration => "invalid session duration",
             Self::CredentialUnavailable => "credential generation unavailable",
             Self::Denied => "request denied",
+            #[cfg(feature = "tunnel")]
+            Self::Busy => "session busy",
             Self::Unavailable => "session unavailable",
         })
     }
@@ -156,7 +163,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Expose only when delivering a ticket or a redemption response.
+/// Expose only when delivering a ticket, a session token or a challenge.
 pub struct Credential([u8; CREDENTIAL_BYTES]);
 
 impl fmt::Debug for Credential {
@@ -171,26 +178,29 @@ impl Credential {
     }
 
     fn matches(&self, text: &str) -> bool {
-        fn nibble(byte: u8) -> Option<u8> {
-            match byte {
-                b'0'..=b'9' => Some(byte - b'0'),
-                b'a'..=b'f' => Some(byte - b'a' + 10),
-                _ => None,
-            }
-        }
-
-        if text.len() != CREDENTIAL_BYTES * 2 {
-            return false;
-        }
-        let mut decoded = [0; CREDENTIAL_BYTES];
-        for (pair, output) in text.as_bytes().as_chunks::<2>().0.iter().zip(&mut decoded) {
-            let (Some(high), Some(low)) = (nibble(pair[0]), nibble(pair[1])) else {
-                return false;
-            };
-            *output = (high << 4) | low;
-        }
-        bool::from(self.0.ct_eq(&decoded))
+        decode_hex::<CREDENTIAL_BYTES>(text)
+            .is_some_and(|decoded| bool::from(self.0.ct_eq(&decoded)))
     }
+}
+
+/// Exactly `N` bytes as lowercase hexadecimal digits.
+fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    fn nibble(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        }
+    }
+
+    if text.len() != N * 2 {
+        return None;
+    }
+    let mut decoded = [0; N];
+    for (pair, output) in text.as_bytes().as_chunks::<2>().0.iter().zip(&mut decoded) {
+        *output = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some(decoded)
 }
 
 enum State {
@@ -202,6 +212,9 @@ enum State {
         token: Credential,
         absolute: Instant,
         idle: Instant,
+        /// Only a shared session can have one.
+        #[cfg(feature = "tunnel")]
+        device: Option<device_key::Device>,
     },
     Terminal(EndReason),
 }
@@ -244,6 +257,9 @@ struct Lifecycle {
     clock: Box<dyn Fn() -> Instant + Send + Sync>,
     random: Box<RandomSource>,
     cancelled: AtomicBool,
+    /// How often a page continued the session with its device key.
+    #[cfg(feature = "tunnel")]
+    continued: AtomicU64,
 }
 
 impl Lifecycle {
@@ -269,6 +285,8 @@ impl Lifecycle {
                 clock: Box::new(clock),
                 random: Box::new(random),
                 cancelled: AtomicBool::new(false),
+                #[cfg(feature = "tunnel")]
+                continued: AtomicU64::new(0),
             },
             Credential(bytes),
         ))
@@ -299,6 +317,18 @@ impl Lifecycle {
     }
 
     fn redeem(&self, presented: &str) -> Result<Credential, Error> {
+        self.redeem_with(
+            presented,
+            #[cfg(feature = "tunnel")]
+            None,
+        )
+    }
+
+    fn redeem_with(
+        &self,
+        presented: &str,
+        #[cfg(feature = "tunnel")] key: Option<DeviceKey>,
+    ) -> Result<Credential, Error> {
         let mut state = self.lock()?;
         self.expire(&mut state, (self.clock)());
         let State::Pending { ticket, .. } = &*state else {
@@ -330,6 +360,8 @@ impl Lifecycle {
             token: Credential(bytes),
             absolute,
             idle,
+            #[cfg(feature = "tunnel")]
+            device: key.map(device_key::Device::new),
         };
         Ok(Credential(bytes))
     }
@@ -346,6 +378,16 @@ impl Lifecycle {
         let mut state = self.lock()?;
         self.check_active(&mut state, presented, (self.clock)())?;
         Ok(state)
+    }
+
+    /// Take the only worker with the lifecycle locked. So a request either has
+    /// it before the session continues in another page, or is refused after.
+    fn reserve(&self, presented: &str, worker: &AtomicBool) -> Result<(), Error> {
+        let _state = self.authenticate(presented)?;
+        worker
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .map(|_| ())
+            .map_err(|_| Error::Unavailable)
     }
 
     /// Check the session again, including failed operations, before delivering
@@ -429,6 +471,11 @@ impl SessionManager {
         self.lifecycle.redeem(presented)
     }
 
+    /// Take `worker` for a request with this token, or refuse it.
+    pub fn reserve(&self, presented: &str, worker: &AtomicBool) -> Result<(), Error> {
+        self.lifecycle.reserve(presented, worker)
+    }
+
     /// Validate the presented credential, operation and resource before returning
     /// synthetic data. Only a successful protected operation renews inactivity.
     pub fn dispatch(
@@ -459,6 +506,10 @@ impl SessionManager {
 
 #[cfg(unix)]
 mod allowance;
+#[cfg(feature = "tunnel")]
+pub(crate) mod device_key;
+#[cfg(feature = "tunnel")]
+pub use device_key::{DeviceKey, Shared};
 mod demo_fixture;
 mod demo_rpc;
 mod diff_wire;

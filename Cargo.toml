@@ -8,11 +8,14 @@ license = "MIT"
 [features]
 # `--public`: sharing through a Cloudflare tunnel. Optional until an independent
 # review (US-064).
-tunnel = ["dep:libcfd", "dep:futures-io", "tokio/sync"]
+tunnel = ["dep:libcfd", "dep:futures-io", "dep:ring", "tokio/sync"]
 
 [dependencies]
 futures-io = { version = "0.3", optional = true }
 libcfd = { version = "=0.4.1", optional = true, default-features = false, features = ["quick-tunnel", "h2-edge"] }
+# Checks the signature that continues a shared session (ADR 0039). `rustls`
+# already brings this version into the same build.
+ring = { version = "=0.17.14", optional = true, default-features = false }
 getrandom = "=0.4.4"
 subtle = "=2.6.1"
 http-body-util = "0.1"

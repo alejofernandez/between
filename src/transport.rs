@@ -40,12 +40,16 @@ const VIEWER_HTML: &str = include_str!("web/viewer.html");
 const HOST_SCRIPT: &str = include_str!("web/host.js");
 const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
 const STYLESHEET: &str = include_str!("web/style.css");
+const REDEEM: &str = "/api/session/redeem";
+const RPC: &str = "/api/rpc";
 const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
 #[cfg(feature = "tunnel")]
 mod name;
 #[cfg(unix)]
 mod repository;
+#[cfg(feature = "tunnel")]
+mod shared;
 #[cfg(feature = "tunnel")]
 mod tunnel;
 
@@ -104,6 +108,15 @@ impl Backend {
             Self::Demo(manager) => manager.redeemed(),
             #[cfg(unix)]
             Self::Repository(manager) => manager.redeemed(),
+        }
+    }
+
+    /// Take the only worker for a request with this token, or refuse it.
+    fn reserve(&self, token: &str, worker: &AtomicBool) -> Result<(), crate::session::Error> {
+        match self {
+            Self::Demo(manager) => manager.reserve(token, worker),
+            #[cfg(unix)]
+            Self::Repository(manager) => manager.reserve(token, worker),
         }
     }
 
@@ -171,6 +184,10 @@ struct Server {
     busy: Arc<AtomicBool>,
     authority: String,
     origin: String,
+    /// Whether visitors come through the tunnel of `--public`. Only then can a
+    /// page continue the session after a reload.
+    #[cfg(feature = "tunnel")]
+    shared: bool,
 }
 
 /// What one invocation is allowed to open. Names and paths are raw bytes.
@@ -300,6 +317,8 @@ where
         busy: Arc::new(AtomicBool::new(false)),
         authority,
         origin,
+        #[cfg(feature = "tunnel")]
+        shared: false,
     });
     tokio::pin!(interrupt);
     let launch = tokio::select! {
@@ -481,6 +500,13 @@ impl Server {
         if request.body().size_hint().lower() > MAX_BYTES as u64 {
             return error(StatusCode::PAYLOAD_TOO_LARGE);
         }
+        #[cfg(feature = "tunnel")]
+        if self.shared && shared::is_route(request.uri().path()) {
+            return match *request.method() {
+                Method::POST => self.post(request, refreshing).await,
+                _ => error(StatusCode::METHOD_NOT_ALLOWED),
+            };
+        }
         match (request.method(), request.uri().path()) {
             (&Method::GET, path @ ("/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css")) => {
                 if !request.body().is_end_stream() {
@@ -488,31 +514,30 @@ impl Server {
                 }
                 self.static_asset(path)
             }
-            (&Method::POST, "/api/session/redeem" | "/api/rpc") => {
-                self.post(request, refreshing).await
+            (&Method::POST, REDEEM | RPC) => self.post(request, refreshing).await,
+            (_, "/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css" | REDEEM | RPC) => {
+                error(StatusCode::METHOD_NOT_ALLOWED)
             }
-            (
-                _,
-                "/"
-                | "/viewer"
-                | "/host.js"
-                | "/viewer.js"
-                | "/style.css"
-                | "/api/session/redeem"
-                | "/api/rpc",
-            ) => error(StatusCode::METHOD_NOT_ALLOWED),
             _ => error(StatusCode::NOT_FOUND),
         }
     }
 
     fn static_asset(&self, path: &str) -> Reply {
         let origin = &self.origin;
+        #[cfg(feature = "tunnel")]
+        let more = if self.shared {
+            shared::connect_sources(origin)
+        } else {
+            String::new()
+        };
+        #[cfg(not(feature = "tunnel"))]
+        let more = "";
         let (body, content_type, csp) = match path {
             "/" => (
                 HOST_HTML,
                 "text/html; charset=utf-8",
                 Some(format!(
-                    "{CSP_BASE}; script-src {origin}/host.js; style-src {origin}/style.css; connect-src {origin}/api/session/redeem {origin}/api/rpc; frame-src {origin}/viewer; frame-ancestors 'none'"
+                    "{CSP_BASE}; script-src {origin}/host.js; style-src {origin}/style.css; connect-src {origin}{REDEEM} {origin}{RPC}{more}; frame-src {origin}/viewer; frame-ancestors 'none'"
                 )),
             ),
             "/viewer" => (
@@ -556,8 +581,8 @@ impl Server {
         {
             return error(StatusCode::BAD_REQUEST);
         }
-        let redeem = request.uri().path() == "/api/session/redeem";
-        let bearer = if redeem {
+        let path = request.uri().path().to_owned();
+        let bearer = if path != RPC {
             None
         } else {
             match single_header(headers, AUTHORIZATION)
@@ -579,7 +604,11 @@ impl Server {
         if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
             return error(StatusCode::BAD_REQUEST);
         }
-        if redeem {
+        #[cfg(feature = "tunnel")]
+        if self.shared && path != RPC {
+            return self.shared_session(&path, &body);
+        }
+        if path == REDEEM {
             let Ok(RedeemRequest { ticket }) = serde_json::from_slice(&body) else {
                 return error(StatusCode::BAD_REQUEST);
             };
@@ -629,9 +658,7 @@ impl Server {
                 Work::Repository(Arc::clone(manager), token.to_owned(), call)
             }
         };
-        self.busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-            .map_err(|_| crate::session::Error::Unavailable)?;
+        self.sessions.reserve(token, &self.busy)?;
         Ok(AdmittedWork {
             work,
             permit: Permit(Arc::clone(&self.busy)),

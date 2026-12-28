@@ -1,0 +1,215 @@
+//! Continue a shared session with the device key of its page (ADR 0039). Only a
+//! build with `--public` has this.
+use super::*;
+use ring::{agreement, rand::SystemRandom, signature};
+
+/// An uncompressed point: `04`, x and y.
+const KEY_BYTES: usize = 65;
+/// r and s, each with 32 bytes, as WebCrypto writes them.
+const SIGNATURE_BYTES: usize = 64;
+const CHALLENGE_LIFETIME: Duration = Duration::from_secs(30);
+/// The purpose of the signature. Another purpose or format needs another label.
+const LABEL: &str = "between continue-session v1";
+
+/// The public key that a page registers when it redeems the ticket. A valid
+/// point of P-256. It is no secret, but it is not shown either.
+#[derive(Clone, Copy)]
+pub struct DeviceKey([u8; KEY_BYTES]);
+
+impl fmt::Debug for DeviceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted device key>")
+    }
+}
+
+impl DeviceKey {
+    /// Accepts one spelling: 130 lowercase hexadecimal digits of an uncompressed
+    /// point that is on the curve.
+    pub fn parse(text: &str) -> Option<Self> {
+        let bytes = decode_hex::<KEY_BYTES>(text)?;
+        // `ring` checks a point only when it is used. A key agreement whose
+        // result is dropped is its cheapest public use without a signature.
+        let probe =
+            agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new())
+                .ok()?;
+        let point = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &bytes);
+        agreement::agree_ephemeral(probe, &point, |_| ()).ok()?;
+        Some(Self(bytes))
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        decode_hex::<KEY_BYTES>(text).is_some_and(|other| bool::from(self.0.ct_eq(&other)))
+    }
+
+    fn signed(&self, message: &str, signature: &str) -> bool {
+        decode_hex::<SIGNATURE_BYTES>(signature).is_some_and(|signature| {
+            signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, &self.0)
+                .verify(message.as_bytes(), &signature)
+                .is_ok()
+        })
+    }
+}
+
+/// The key of an active session, and the latest challenge for it.
+pub(super) struct Device {
+    key: DeviceKey,
+    challenge: Option<(Credential, Instant)>,
+}
+
+impl Device {
+    pub(super) fn new(key: DeviceKey) -> Self {
+        Self {
+            key,
+            challenge: None,
+        }
+    }
+}
+
+/// What the page signs, as UTF-8: three lines, without a line feed at the end.
+/// Neither an origin nor hexadecimal digits can contain a line feed.
+fn signed_text(origin: &str, challenge: &Credential) -> String {
+    format!("{LABEL}\n{origin}\n{}", challenge.to_hex())
+}
+
+impl Lifecycle {
+    /// A challenge for the key of the active session. It replaces the one before.
+    /// Like the exchange below, it changes no deadline and is no activity.
+    fn challenge(&self, key: &str, busy: impl FnOnce() -> bool) -> Result<Credential, Error> {
+        let mut state = self.lock()?;
+        self.expire(&mut state, (self.clock)());
+        let State::Active {
+            device: Some(device),
+            ..
+        } = &mut *state
+        else {
+            return Err(Error::Denied);
+        };
+        if !device.key.matches(key) {
+            return Err(Error::Denied);
+        }
+        if busy() {
+            return Err(Error::Busy);
+        }
+        let Ok(bytes) = (self.random)() else {
+            self.terminate(&mut state, EndReason::CredentialFailure);
+            return Err(Error::CredentialUnavailable);
+        };
+        let Some(deadline) = (self.clock)().checked_add(CHALLENGE_LIFETIME) else {
+            self.terminate(&mut state, EndReason::InvalidDeadline);
+            return Err(Error::InvalidDuration);
+        };
+        device.challenge = Some((Credential(bytes), deadline));
+        Ok(Credential(bytes))
+    }
+
+    /// Exchange a signature for a new token, which replaces the old one at once.
+    /// Running work checks its own token again before its result is delivered.
+    /// `origin` is the one of the server. `busy` is asked only for a correct
+    /// signature, and nothing changes when it says yes.
+    fn proceed(
+        &self,
+        signature: &str,
+        origin: &str,
+        busy: impl FnOnce() -> bool,
+    ) -> Result<Credential, Error> {
+        let mut state = self.lock()?;
+        let now = (self.clock)();
+        self.expire(&mut state, now);
+        let State::Active {
+            device: Some(device),
+            token,
+            ..
+        } = &mut *state
+        else {
+            return Err(Error::Denied);
+        };
+        // Taken here, so every way out but the busy one uses it up.
+        let Some((challenge, deadline)) = device.challenge.take() else {
+            return Err(Error::Denied);
+        };
+        if now >= deadline
+            || !device
+                .key
+                .signed(&signed_text(origin, &challenge), signature)
+        {
+            return Err(Error::Denied);
+        }
+        if busy() {
+            device.challenge = Some((challenge, deadline));
+            return Err(Error::Busy);
+        }
+        let bytes = match (self.random)() {
+            Ok(bytes) if !bool::from(token.0.ct_eq(&bytes)) => bytes,
+            _ => {
+                self.terminate(&mut state, EndReason::CredentialFailure);
+                return Err(Error::CredentialUnavailable);
+            }
+        };
+        *token = Credential(bytes);
+        self.continued.fetch_add(1, Ordering::Relaxed);
+        Ok(Credential(bytes))
+    }
+}
+
+/// What a shared session can do besides reading. A local session has no way here.
+pub struct Shared<'a> {
+    lifecycle: &'a Lifecycle,
+    /// The demo reserves its own work first, also with the lifecycle locked.
+    demo: Option<&'a AtomicBool>,
+}
+
+impl Shared<'_> {
+    /// Redeem the ticket, and register `key` for the session.
+    pub fn redeem(&self, presented: &str, key: Option<DeviceKey>) -> Result<Credential, Error> {
+        self.lifecycle.redeem_with(presented, key)
+    }
+
+    /// A challenge for the registered key. `worker` tells if a request runs.
+    pub fn challenge(&self, key: &str, worker: &AtomicBool) -> Result<Credential, Error> {
+        self.lifecycle.challenge(key, || self.busy(worker))
+    }
+
+    /// A new token for a signature of the latest challenge.
+    pub fn proceed(
+        &self,
+        signature: &str,
+        origin: &str,
+        worker: &AtomicBool,
+    ) -> Result<Credential, Error> {
+        self.lifecycle
+            .proceed(signature, origin, || self.busy(worker))
+    }
+
+    /// How often the session continued, for the terminal. No reply tells this.
+    pub fn continued(&self) -> u64 {
+        self.lifecycle.continued.load(Ordering::Relaxed)
+    }
+
+    fn busy(&self, worker: &AtomicBool) -> bool {
+        worker.load(Ordering::Acquire) || self.demo.is_some_and(|demo| demo.load(Ordering::Acquire))
+    }
+}
+
+impl SessionManager {
+    pub fn shared(&self) -> Shared<'_> {
+        Shared {
+            lifecycle: &self.lifecycle,
+            demo: Some(&self.demo_busy),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl RepositorySessionManager {
+    pub fn shared(&self) -> Shared<'_> {
+        Shared {
+            lifecycle: self.lifecycle(),
+            demo: None,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixture;
+#[cfg(test)]
+mod tests;
