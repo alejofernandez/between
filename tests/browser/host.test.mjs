@@ -1027,7 +1027,8 @@ function createStorage({ failing } = {}) {
       storage.opened++;
       const request = {};
       if (failing === "hangs") return request;
-      later(() => {
+      const answer = failing === "late" ? action => (storage.late ??= []).push(action) : later;
+      answer(() => {
         if (failing === "open") return request.onerror();
         request.result = {
           close() {},
@@ -1116,6 +1117,17 @@ test("without usable storage or keys a shared page redeems the ticket alone", as
   hanging.expire();
   await settle();
   assert.deepEqual(hanging.calls[0].body, { ticket });
+
+  // Storage that answers after the limit stores nothing that the backend does not know.
+  const slow = createStorage({ failing: "late" });
+  const late = await visit(slow, { ticket: true });
+  late.expire();
+  await settle();
+  assert.deepEqual(late.calls[0].body, { ticket });
+  while (slow.late.length > 0) { slow.late.shift()(); await settle(); }
+  assert.equal(slow.records.size, 0);
+  assert.equal(slow.log.includes("add"), false);
+
   const reloaded = await visit(createStorage());
   assert.equal(reloaded.status.textContent, "Missing or invalid launch ticket. Start a new Between invocation.");
   assert.equal(reloaded.calls.length, 0);

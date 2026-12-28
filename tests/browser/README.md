@@ -7,6 +7,7 @@ cargo build --locked --offline
 npm --prefix tests/browser ci --ignore-scripts
 npm --prefix tests/browser run unit
 npm --prefix tests/browser test
+npm --prefix tests/browser run shared
 npm --prefix tests/browser run isolation
 ```
 
@@ -27,6 +28,14 @@ Two checks show names from many scripts and names with hidden characters. Their 
 The application suite runs one engine after another. `npm --prefix tests/browser test -- --engine=firefox` runs only one, so three terminals can run the three engines at the same time.
 
 Use `npm --prefix tests/browser test -- --visual` to capture synthetic application states in fixed-size Chromium and compare immediate repeat captures. These ignored local images are review evidence. A stable versioned baseline harness remains future work. See the [frontend guide](../../frontend/README.md).
+
+## Shared page suite
+
+`shared` tests the page of `--public` without a tunnel: reloads, a second tab, the back button, a request that still runs, the end of the session, a lost connection, a viewer that breaks a rule or looks for the key, and a browser without storage. It takes about 30 seconds for each engine and accepts `--engine=`.
+
+The suite first builds the tests of the crate with the `tunnel` feature. One ignored test, `serves_a_shared_page_to_a_browser`, serves the real session on `127.0.0.1`. The browser sends everything to a proxy in `shared.mjs`. It ends TLS for one synthetic address under `trycloudflare.com` and forwards the requests to that test. So the page has a secure context, a public origin and real headers. The certificate is made with `openssl` for each run, and the browsers do not check it. The proxy refuses every other address, and the suite fails if there was one. Nothing goes to the internet.
+
+Playwright turns off the memory that some browsers have for complete pages, so the events of such a page are made by the test. Chromium and Firefox also run one reload in a private window. Safari on a phone is not tested.
 
 ## Isolation suite
 

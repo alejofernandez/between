@@ -161,6 +161,22 @@ fn only_the_exact_text_and_key_are_accepted_and_a_failure_uses_the_challenge() {
     assert!(session.reload(&browser).is_ok());
 }
 
+// TD-03: the origin is the one of the server that checks, whatever the page signed.
+#[test]
+fn a_signature_for_one_address_is_refused_at_another() {
+    const OTHER: &str = "https://other.trycloudflare.com";
+    let (session, browser, _) = Session::opened();
+    let shared = session.manager.shared();
+    let signature = |signed: &str| {
+        let challenge = session.challenge(&browser.key()).unwrap();
+        browser.sign(signed, &challenge)
+    };
+    let wrong = shared.proceed(&signature(ORIGIN), OTHER, &session.worker);
+    assert!(matches!(wrong, Err(Error::Denied)));
+    let right = shared.proceed(&signature(OTHER), OTHER, &session.worker);
+    assert!(right.is_ok());
+}
+
 #[test]
 fn a_challenge_works_once_for_thirty_seconds_and_only_the_latest() {
     let (session, browser, _) = Session::opened();
