@@ -1,6 +1,6 @@
 # 0038 — Use the current Gitoxide
 
-Status: proposed on 2026-12-28 for [US-059](../stories/US-059.md).
+Status: accepted on 2026-12-28 for [US-059](../stories/US-059.md).
 
 Replaces the versions in [ADR 0007](0007-gitoxide-byte-oriented-reader.md), [ADR 0008](0008-packed-object-reader.md) and [ADR 0012](0012-working-copy-capture.md). The way the crates are used, and the limits, stay.
 
@@ -25,7 +25,7 @@ The other differences are accepted:
 
 ## Security
 
-- The SHA-1 implementation with collision detection changes from `sha1-checked` (RustCrypto) to `sha1dc`, a new crate of one author. It uses `unsafe` processor instructions. A detected collision is still an error. On 4,500 random inputs it gave the same digests as `sha1-checked`, and it detected the collisions in that crate's SHAttered and SHA-mbles test files.
+- The SHA-1 implementation with collision detection changes from `sha1-checked` (RustCrypto) to `sha1dc`, a crate of one author, first published in September 2026. `gix-hash` 0.29 has no other choice. It uses `unsafe` processor instructions. A detected collision is still an error. On 4,500 random inputs it gave the same digests as `sha1-checked`, and it detected the collisions in that crate's SHAttered and SHA-mbles test files.
 - Hexadecimal parsing moves to `faster-hex` 2.2.0. It accepted and decoded the same 3 million random inputs as 0.10.1.
 - Between applies delta instructions itself, so changes of Gitoxide's delta code do not apply.
 - No feature for commands, filters, credentials, network or signatures is enabled. The crates still have functions that open files by path or read the environment. Between does not call them.
