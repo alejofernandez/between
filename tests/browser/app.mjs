@@ -586,7 +586,11 @@ async function refreshedComparison({ page, frame, engine, repository: { git, wri
   relisted.release();
   await status("Comparison refreshed");
   hold = undefined;
-  check(calls.map(call => `${call.op}:${call.generation}`).join() === "diff:refresh:1,diff:manifest:2,diff:detail:2", "one refresh, and the file at the top first");
+  // The viewer asks for the file only after the status, and then for the others.
+  for (let tries = 0; calls.length < 3 && tries < 400; tries++) await page.waitForTimeout(20);
+  const asked = calls.map(call => `${call.op}:${call.generation}`);
+  check(asked.slice(0, 3).join() === "diff:refresh:1,diff:manifest:2,diff:detail:2" && asked.slice(3).every(call => call === "diff:detail:2"), `one refresh: ${asked}`);
+  check(calls[2].fileId === await frame.locator(".file-button[aria-current=true]").getAttribute("data-file-id"), "the file at the top first");
   const second = ["a new.txt|Added", "edited.txt|Modified", "long.txt|Modified"];
   await listed(frame, second);
   check(await pressed() === "edited.txt" && await added() === "staged later", "same path selected, with its new content");
