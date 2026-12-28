@@ -23,6 +23,8 @@ Five tunnels were open, each for about 10 seconds to 2 minutes. The browser and 
 
 **A link opened too early can fail for more than a minute.** In the first run, a request sent as soon as the link was shown failed, and the next ones failed for 76 seconds. The later runs first waited until the name of the tunnel existed, which took up to 3 seconds, and then the first request worked. The likely cause is that the computer remembers for a time that a name did not exist. This matters for `--open`.
 
+**Later result (2026-12-28, [US-060](../stories/US-060.md)).** A fixed wait is not enough. At first, the name existed at most 3.1 seconds after the connection in 16 starts. Later, 4 of 9 starts had no name after 5 seconds, and every visitor failed. So Between now asks Cloudflare's own name servers until the name exists. These queries are not encrypted and show the random name of the tunnel to the network of the person who shares.
+
 ## The library
 
 - It works without changes to it, and needed about 340 lines of ours. `Server::handle` serves both transports with the same checks. Axum is not needed.

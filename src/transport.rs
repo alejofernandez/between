@@ -42,6 +42,8 @@ const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
 const STYLESHEET: &str = include_str!("web/style.css");
 const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
+#[cfg(feature = "tunnel")]
+mod name;
 #[cfg(unix)]
 mod repository;
 #[cfg(feature = "tunnel")]

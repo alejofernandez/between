@@ -1,6 +1,7 @@
 //! Sharing through a public Cloudflare tunnel (`--public`, US-060). There is no
 //! local listener: requests come from libcfd and pass through the same checks as
 //! loopback requests, in `Server::handle`.
+use super::name;
 use super::{
     Backend, CONNECTION_TIMEOUT, Credential, MAX_BYTES, MAX_CONNECTIONS, Reply, Server, TimeLimits,
     create_demo, deliver_launch, error, interrupt_signal, open_browser, termination_message,
@@ -22,14 +23,10 @@ use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, oneshot};
-use tokio::time::{Instant, interval, sleep, timeout, timeout_at};
+use tokio::time::{Instant, interval, timeout, timeout_at};
 
 /// Creating the tunnel and connecting to the edge together.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
-/// The name of a tunnel existed up to 3.1 seconds after the connection (ADR
-/// 0037). A link that is opened before fails for more than a minute. Between
-/// looks up no name itself.
-const NAME_WAIT: Duration = Duration::from_secs(5);
 const GRACE_PERIOD: Duration = Duration::from_secs(2);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 /// The edge adds headers of its own to those of the browser.
@@ -43,6 +40,8 @@ const CLOUDFLARE_NOTICE: &str =
 const SAFETY_NOTICE: &str = "What to know before you share: https://github.com/alejofernandez/between/blob/main/docs/SAFETY.md";
 const STOP_NOTICE: &str =
     "Press Ctrl+C to stop sharing. What was already seen cannot be taken back.";
+/// A link that is opened before its name exists fails for more than a minute.
+const SLOW_NAME: &str = "The address of this link may need a minute before it works.";
 const OPENED: &str = "The link was opened in this browser and cannot be used again.";
 const REDEEMED: &str = "The link was opened. Nobody else can use it.";
 
@@ -105,6 +104,7 @@ impl Gate {
 }
 
 struct Delivery<'a, W, N> {
+    notice: Notice,
     open: bool,
     stdout: &'a mut W,
     notices: &'a mut N,
@@ -192,11 +192,14 @@ async fn run(
             .map_err(|_| FAILED)
     };
     let delivery = Delivery {
+        notice,
         open,
         stdout: &mut io::stdout().lock(),
         notices: &mut io::stderr(),
     };
-    let session = session(&gate, &host, ready, notice, create, delivery, open_browser);
+    // Asked only after the connection, because this future starts after `ready`.
+    let name = name::exists(host.clone());
+    let session = session(&gate, &host, ready, name, create, delivery, open_browser);
     lifecycle(&gate, connection, stop, interrupt, session).await
 }
 
@@ -249,13 +252,14 @@ async fn lifecycle(
     result
 }
 
-/// Wait for the tunnel and its name, create the session, say what is shared,
-/// deliver the URL, and watch the session.
+/// Wait for the tunnel and then for its `name`, create the session, say what is
+/// shared, deliver the URL, and watch the session. `name` is false when it could
+/// not be seen; the link is shown anyway, for example where UDP is blocked.
 async fn session<W, N, F, Fut>(
     gate: &Gate,
     host: &str,
     ready: impl Future<Output = Result<(), &'static str>>,
-    notice: Notice,
+    name: impl Future<Output = bool>,
     create: impl FnOnce() -> Result<(Backend, Credential), crate::session::Error>,
     delivery: Delivery<'_, W, N>,
     opener: F,
@@ -268,13 +272,19 @@ where
 {
     const OUTPUT: &str = "launch output failed";
     ready.await?;
-    sleep(NAME_WAIT).await;
+    let found = name.await;
     // Created only now, so that the ticket lifetime starts when it can be used.
     let (sessions, ticket) = create().map_err(|_| "session initialization failed")?;
     let (server, url) = public_server(sessions, &ticket, host);
     let server = Arc::clone(gate.server.get_or_init(|| server));
 
-    notice.write(delivery.notices).map_err(|_| OUTPUT)?;
+    delivery
+        .notice
+        .write(delivery.notices)
+        .map_err(|_| OUTPUT)?;
+    if !found {
+        writeln!(delivery.notices, "{SLOW_NAME}").map_err(|_| OUTPUT)?;
+    }
     deliver_launch(url, delivery.open, delivery.stdout, opener).await?;
     if delivery.open {
         writeln!(delivery.notices, "{OPENED}").map_err(|_| OUTPUT)?;

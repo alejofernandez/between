@@ -141,7 +141,9 @@ The tunnel library `libcfd` can start the system program `scutil`, found through
 | Cloudflare, and whoever can act through it, such as an attacker inside it or an authority | Everything the visitor receives, the ticket and the session token. They can use the session, and change the page that the visitor sees | **Nothing in Between.** Only the end of the session, and not sharing |
 | A stranger on the Internet | That the address runs Between, and its static page. They can try to overload it | The ticket and the token. A large attack can still block the viewer |
 | Places where the link was sent, such as a chat or a mail service | The link, and with it the comparison if they open it first | Single use and expiry |
-| The network of either person | That a tunnel to Cloudflare or its address is used, not the content | Encryption up to Cloudflare |
+| The network of either person | That a tunnel to Cloudflare or its address is used, not the content. The network of the person who shares also sees the random name of the tunnel, in the name queries below | Encryption up to Cloudflare. The queries are not encrypted |
+
+**When the link is shown.** A link that is opened before its name exists fails for over a minute. So Between asks the two name servers of Cloudflare for `trycloudflare.com`, over UDP and port 53, never a resolver. It reads only the header of an answer. The queries are not encrypted and not authenticated: whoever can see them learns the random name of the tunnel, and whoever can forge an answer can make Between show the link too early, or late. An answer decides nothing else.
 
 **New threats with real code**
 

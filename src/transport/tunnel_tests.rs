@@ -4,6 +4,7 @@ use hyper::HeaderMap;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName, ORIGIN};
 use std::cell::RefCell;
 use std::rc::Rc;
+use tokio::time::sleep;
 
 const HOST_NAME: &str = "synthetic-demo.trycloudflare.com";
 const PUBLIC_ORIGIN: &str = "https://synthetic-demo.trycloudflare.com";
@@ -306,6 +307,7 @@ fn demo_session() -> Result<(Backend, Credential), crate::session::Error> {
 async fn drive(
     gate: &Gate,
     ready: impl Future<Output = Result<(), &'static str>>,
+    name: impl Future<Output = bool>,
     interrupt: impl Future<Output = Result<(), &'static str>>,
     open: bool,
 ) -> Run {
@@ -321,21 +323,13 @@ async fn drive(
     };
     let (mut stdout, mut notices) = (Terminal::default(), Terminal::default());
     let delivery = Delivery {
+        notice: demo_notice(),
         open,
         stdout: &mut stdout,
         notices: &mut notices,
     };
     let opener = |_| async { Ok(()) };
-    let notice = demo_notice();
-    let session = session(
-        gate,
-        HOST_NAME,
-        ready,
-        notice,
-        demo_session,
-        delivery,
-        opener,
-    );
+    let session = session(gate, HOST_NAME, ready, name, demo_session, delivery, opener);
     let result = lifecycle(gate, tunnel, stop, interrupt, session).await;
     Run {
         result,
@@ -366,7 +360,7 @@ const USED: &str = "The link was opened. Nobody else can use it.\n";
 #[tokio::test(start_paused = true)]
 async fn the_url_is_delivered_once_and_the_session_ends_the_tunnel() {
     let gate = Gate::new();
-    let run = drive(&gate, async { Ok(()) }, never(), false).await;
+    let run = drive(&gate, after(0), async { true }, never(), false).await;
     assert_eq!(run.result, Ok("ticket expired"));
     assert!(run.stdout.starts_with(&format!("{PUBLIC_ORIGIN}/#ticket=")));
     assert_eq!(run.stdout.lines().count(), 1);
@@ -374,7 +368,7 @@ async fn the_url_is_delivered_once_and_the_session_ends_the_tunnel() {
     assert!(run.revoked_first);
 
     let gate = Gate::new();
-    let run = drive(&gate, async { Ok(()) }, never(), true).await;
+    let run = drive(&gate, after(0), async { true }, never(), true).await;
     assert!(run.stdout.is_empty());
     assert_eq!(run.notices, format!("{SHARING}{CARRIED}{IN_BROWSER}"));
 }
@@ -386,19 +380,19 @@ async fn the_notice_is_exact_and_comes_before_the_link() {
         let terminal = Terminal::default();
         let (mut stdout, mut notices) = (terminal.clone(), terminal.clone());
         let delivery = Delivery {
+            notice: Notice {
+                work,
+                ..demo_notice()
+            },
             open: false,
             stdout: &mut stdout,
             notices: &mut notices,
-        };
-        let notice = Notice {
-            work,
-            ..demo_notice()
         };
         let session = session(
             &gate,
             HOST_NAME,
             async { Ok(()) },
-            notice,
+            async { true },
             demo_session,
             delivery,
             |_| async { panic!("no browser without --open") },
@@ -453,25 +447,80 @@ async fn untrusted_titles_cannot_change_the_terminal() {
     }
 }
 
-// The name needs a moment to exist. No session or link exists before.
+const SLOW: &str = "The address of this link may need a minute before it works.\n";
+
+/// A name that is never seen, with the real limit and no network.
+fn unseen() -> impl Future<Output = bool> {
+    name::wait(std::future::pending())
+}
+
 #[tokio::test(start_paused = true)]
-async fn the_link_waits_five_seconds_after_the_connection() {
+async fn no_session_or_link_exists_while_the_name_is_checked() {
     let gate = Gate::new();
-    let run = drive(&gate, async { Ok(()) }, after(4_900), false).await;
-    assert_eq!(run.result, Ok("interrupted"));
+    let name = name::wait(sleep(Duration::from_secs(3)));
+    let run = drive(&gate, after(0), name, after(3_900), false).await;
     assert!(run.stdout.is_empty() && run.notices.is_empty());
     assert!(gate.server.get().is_none() && run.revoked_first);
 
     let gate = Gate::new();
-    let run = drive(&gate, async { Ok(()) }, after(5_100), false).await;
-    assert_eq!(run.result, Ok("interrupted"));
+    let name = name::wait(sleep(Duration::from_secs(3)));
+    let run = drive(&gate, after(0), name, after(4_100), false).await;
     assert_eq!(run.stdout.lines().count(), 1);
+    assert_eq!(run.notices, format!("{SHARING}{CARRIED}"));
 
-    // The wait starts at the connection, not at the start.
+    // The check starts at the connection, not at the start.
     let gate = Gate::new();
-    let ready = after(20_000);
-    let run = drive(&gate, ready, after(24_900), false).await;
+    let run = drive(&gate, after(20_000), unseen(), after(44_900), false).await;
     assert!(run.stdout.is_empty() && gate.server.get().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unseen_name_adds_a_line_and_the_link_is_still_shown() {
+    let gate = Gate::new();
+    let run = drive(&gate, after(0), unseen(), after(25_100), false).await;
+    assert_eq!(run.stdout.lines().count(), 1);
+    assert_eq!(run.notices, format!("{SHARING}{CARRIED}{SLOW}"));
+
+    // Before the link, and only then before the line of `--open`.
+    let gate = Gate::new();
+    let run = drive(&gate, after(0), unseen(), after(25_100), true).await;
+    assert_eq!(run.notices, format!("{SHARING}{CARRIED}{SLOW}{IN_BROWSER}"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupt_or_the_end_of_the_tunnel_stops_the_name_check() {
+    let start = Instant::now();
+    let gate = Gate::new();
+    let run = drive(&gate, after(0), unseen(), after(2_000), false).await;
+    assert_eq!(run.result, Ok("interrupted"));
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+    assert!(run.stdout.is_empty() && run.notices.is_empty());
+    assert!(gate.server.get().is_none() && run.revoked_first);
+
+    let start = Instant::now();
+    let (stop, _stopped) = oneshot::channel();
+    let (mut stdout, mut notices) = (Terminal::default(), Terminal::default());
+    let delivery = Delivery {
+        notice: demo_notice(),
+        open: false,
+        stdout: &mut stdout,
+        notices: &mut notices,
+    };
+    let session = session(
+        &gate,
+        HOST_NAME,
+        after(0),
+        unseen(),
+        demo_session,
+        delivery,
+        |_| async { Ok(()) },
+    );
+    let ended = sleep(Duration::from_secs(2));
+    let result = lifecycle(&gate, ended, stop, never(), session).await;
+    assert_eq!(result, Err(FAILED));
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+    assert!(stdout.text().is_empty() && notices.text().is_empty());
+    assert!(gate.server.get().is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -499,13 +548,13 @@ async fn creating_the_tunnel_can_be_interrupted_and_has_a_deadline() {
 #[tokio::test(start_paused = true)]
 async fn no_session_exists_without_a_connection_or_after_an_early_interrupt() {
     let gate = Gate::new();
-    let run = drive(&gate, async { Err(FAILED) }, never(), false).await;
+    let run = drive(&gate, async { Err(FAILED) }, async { true }, never(), false).await;
     assert_eq!(run.result, Err(FAILED));
     assert!(run.stdout.is_empty() && run.notices.is_empty() && run.revoked_first);
     assert!(gate.server.get().is_none());
 
     let gate = Gate::new();
-    let run = drive(&gate, never(), async { Ok(()) }, false).await;
+    let run = drive(&gate, never(), async { true }, async { Ok(()) }, false).await;
     assert_eq!(run.result, Ok("interrupted"));
     assert!(run.stdout.is_empty() && run.revoked_first);
     assert!(gate.server.get().is_none());
@@ -514,7 +563,7 @@ async fn no_session_exists_without_a_connection_or_after_an_early_interrupt() {
 #[tokio::test(start_paused = true)]
 async fn an_interrupt_revokes_before_the_tunnel_stops() {
     let gate = Gate::new();
-    let run = drive(&gate, async { Ok(()) }, after(5_020), false).await;
+    let run = drive(&gate, after(0), async { true }, after(20), false).await;
     assert_eq!(run.result, Ok("interrupted"));
     assert!(gate.server.get().is_some() && run.revoked_first);
 }
@@ -549,6 +598,7 @@ async fn the_terminal_says_once_that_the_link_was_used() {
     let terminal = Terminal::default();
     let (mut stdout, mut notices) = (Terminal::default(), terminal.clone());
     let delivery = Delivery {
+        notice: demo_notice(),
         open: false,
         stdout: &mut stdout,
         notices: &mut notices,
@@ -557,7 +607,7 @@ async fn the_terminal_says_once_that_the_link_was_used() {
         &gate,
         HOST_NAME,
         async { Ok(()) },
-        demo_notice(),
+        async { true },
         create,
         delivery,
         |_| async { Ok(()) },
