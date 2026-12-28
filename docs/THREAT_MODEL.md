@@ -14,7 +14,7 @@ MCP hosts and OS-level sandboxing are outside this model. Remote access is outsi
 
 - source code, file names, history, and repository metadata;
 - data outside the authorized repository or worktree;
-- the single-use ticket and active session token;
+- the single-use ticket, the active session token, and the private device key of a visitor;
 - the integrity of authorization decisions;
 - the developer's browser, files, credentials, and network access; and
 - service availability on the developer's machine.
@@ -92,7 +92,7 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 | --- | --- | --- |
 | T-01 | Port discovery and unauthenticated requests | Loopback binding plus authentication on protected endpoints |
 | T-02 | Ticket theft, replay, or race | High-entropy opaque ticket, short configurable lifetime, atomic single use |
-| T-03 | Session reuse by another browser context | Opaque token kept only in trusted-host memory; no cookie or persistent storage |
+| T-03 | Session reuse by another browser context | Opaque token kept only in trusted-host memory; no cookie or persistent storage. A shared session can continue in the same browser [with a device key](#continuing-a-shared-session) |
 | T-04 | Credential access from the viewer | Opaque-origin iframe, no credential transfer, strict CSP |
 | T-05 | Forged or confused UI messages | Controlled bootstrap, schema and state validation, method allowlist; test the MessageChannel proposal |
 | T-06 | Unauthorized operation | Central authorization for every request using immutable scopes and resource constraints |
@@ -104,6 +104,22 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 | T-12 | DNS rebinding or host-header confusion | Validate request destination and host assumptions; test across supported browsers |
 | T-13 | Dependency or build compromise | Reviewable dependencies and reproducible builds |
 | T-14 | Misleading comparison data | Diff fidelity tests, text-safe rendering, and explicit errors for unavailable input |
+
+## Continuing a shared session
+
+With `--public`, a page can continue its session after a reload by signing a challenge ([US-070](stories/US-070.md), [ADR 0039](adr/0039-device-key.md)). Local sessions cannot.
+
+| ID | New threat | Control | What remains |
+| --- | --- | --- | --- |
+| TD-01 | Someone copies the private key from the browser profile | It cannot be exported by scripts, and is of use only while the session lasts | A copy of the profile may work until the session ends |
+| TD-02 | Someone uses the same browser and opens the address again | The limits of the session, and a line in the terminal | The comparison is visible again within these limits |
+| TD-03 | A signature is used again, or was made for another address | A challenge works once and for 30 seconds, and the signed text contains the origin | None known |
+| TD-04 | A stranger blocks the visitor by asking for challenges | A challenge is given only for the public key of the session. Every other request gets the same answer | The load of the requests, as in TP-02. Cloudflare sees the public key |
+| TD-05 | Reloads are used to go around a limit | Deadlines, scopes and the allowance belong to the session, not to the token | None known |
+| TD-06 | The viewer uses the key, or gets a new session after it broke a rule | The opaque origin has no access to the storage of the host, and the host deletes the key when it denies the viewer | A fault in the browser's isolation |
+| TD-07 | A stolen token is used | Continuing ends the old token, and the holder of a token cannot continue without the key | Until then it works, as before |
+
+Cloudflare can change the page (TP-04), so it could also replace the key or sign with it. This gives it no access that it does not have already.
 
 ## Trial of a public tunnel
 
