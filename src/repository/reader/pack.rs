@@ -146,7 +146,7 @@ impl PackIndex {
         let pack_end = pack_size - HASH_LEN as u64;
         let mut counts = [0u32; 256];
         for position in 0..file.num_objects() {
-            if position as usize % CHECK_INTERVAL == 0 {
+            if (position as usize).is_multiple_of(CHECK_INTERVAL) {
                 capture.check(cancelled)?;
             }
             let id = file.oid_at_index(position);
@@ -157,9 +157,9 @@ impl PackIndex {
             counts[usize::from(id.first_byte())] += 1;
         }
         let mut cumulative = 0u32;
-        for (count, actual) in counts.into_iter().zip(fan_out.chunks_exact(4)) {
+        for (count, actual) in counts.into_iter().zip(fan_out.as_chunks::<4>().0) {
             cumulative += count;
-            if cumulative.to_be_bytes() != actual {
+            if cumulative.to_be_bytes() != *actual {
                 return Err(ReaderError::InvalidPack);
             }
         }

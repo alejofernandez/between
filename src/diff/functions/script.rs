@@ -335,7 +335,7 @@ impl<'a> Finder<'_, 'a, '_, '_> {
                     _ => return Ok(None),
                 },
                 Kind::Open => match tokens.source(at) {
-                    "{" if !needed => return Ok(Some(at).filter(|_| here && stop == "{")),
+                    "{" if !needed => return Ok((here && stop == "{").then_some(at)),
                     // The parameters of a function type.
                     "(" if !needed && !tokens.is_punct(at - 1, ">") => return Ok(None),
                     "[" if !needed && breaks => return Ok(None),
@@ -514,7 +514,7 @@ impl<'a> Finder<'_, 'a, '_, '_> {
             // `extends mixin(A)<B>` is an expression, and the rest are types.
             let needed = self.needs_type(at) && at > from;
             match tokens.source(at) {
-                "{" if !needed => return Ok(Some(at).filter(|_| angles == 0)),
+                "{" if !needed => return Ok((angles == 0).then_some(at)),
                 "<" if tokens.is_punct(at, "<") => angles += 1,
                 ">" => {
                     let Some(fewer) = angles.checked_sub(1) else {

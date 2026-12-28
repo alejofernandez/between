@@ -447,7 +447,7 @@ fn rejects_invalid_paths_and_object_references() {
     );
     for path in [
         vec![b'a'; 256],
-        b"a/".repeat(64).into_iter().chain([b'a']).collect(),
+        b"a/".repeat(64).into_iter().chain(*b"a").collect(),
     ] {
         assert_eq!(
             capture_bytes(&repo, index(2, &[(0o100644, blob, &path, 0, None)], b"")).unwrap_err(),

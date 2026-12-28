@@ -183,7 +183,7 @@ impl Credential {
             return false;
         }
         let mut decoded = [0; CREDENTIAL_BYTES];
-        for (pair, output) in text.as_bytes().chunks_exact(2).zip(&mut decoded) {
+        for (pair, output) in text.as_bytes().as_chunks::<2>().0.iter().zip(&mut decoded) {
             let (Some(high), Some(low)) = (nibble(pair[0]), nibble(pair[1])) else {
                 return false;
             };

@@ -48,7 +48,7 @@ fn fixture(packed_objects: bool) -> (Repo, [ObjectId; 2]) {
         objects.push((id, kind, body));
         id
     };
-    let is_changed = |file: usize| file % (FILES / CHANGED) == 0;
+    let is_changed = |file: usize| file.is_multiple_of(FILES / CHANGED);
     let old: Vec<_> = (0..FILES).map(|n| add(Kind::Blob, text(n, 0))).collect();
     let new: Vec<_> = (0..FILES)
         .map(|n| {

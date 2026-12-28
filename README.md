@@ -6,7 +6,7 @@ The initial Rust CLI, local session transport, and synthetic browser viewer are 
 
 ## Quick start
 
-Install Rust 1.85 or newer with Cargo, rustfmt, and Clippy. The package uses Rust edition 2024. The session core uses `getrandom` for operating-system randomness and `subtle` for fixed-size credential comparison. The HTTP transport uses Hyper's HTTP/1 server, Tokio for connection and shutdown handling, `hyper-util` for the Tokio adapter, `http-body-util` for bounded body collection, and Serde with `serde_json` for request and response schemas. `Cargo.lock` records the Rust 1.85-compatible dependency resolution.
+Install Rust 1.101 or newer with Cargo, rustfmt, and Clippy. The package uses Rust edition 2024. The session core uses `getrandom` for operating-system randomness and `subtle` for fixed-size credential comparison. The HTTP transport uses Hyper's HTTP/1 server, Tokio for connection and shutdown handling, `hyper-util` for the Tokio adapter, `http-body-util` for bounded body collection, and Serde with `serde_json` for request and response schemas. `Cargo.lock` records the resolved dependency versions.
 
 On a new development environment, fetch the locked dependencies once with `cargo fetch --locked` (requires access to crates.io). Subsequent verification and build commands run offline.
 

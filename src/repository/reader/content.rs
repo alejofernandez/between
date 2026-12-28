@@ -110,10 +110,11 @@ impl ContentStore {
         bytes: Option<Vec<u8>>,
     ) {
         self.sizes.insert(entry.id, size);
-        if let Some(bytes) = bytes {
-            if size <= LARGE_FILE_BYTES && !is_lockfile(&entry.path, entry.kind) {
-                self.insert((entry.path.clone(), side), entry.id, bytes);
-            }
+        if let Some(bytes) = bytes
+            && size <= LARGE_FILE_BYTES
+            && !is_lockfile(&entry.path, entry.kind)
+        {
+            self.insert((entry.path.clone(), side), entry.id, bytes);
         }
     }
 

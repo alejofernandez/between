@@ -197,10 +197,11 @@ fn settings(
         let mut seen = BTreeSet::new();
         for section in config.sections() {
             budget.check(cancelled)?;
-            if path == "config" && section.header().name().eq_ignore_ascii_case(b"extensions") {
-                if let Some(value) = section.body().value_implicit("worktreeconfig") {
-                    worktree_config = parse_bool(value)?;
-                }
+            if path == "config"
+                && section.header().name().eq_ignore_ascii_case(b"extensions")
+                && let Some(value) = section.body().value_implicit("worktreeconfig")
+            {
+                worktree_config = parse_bool(value)?;
             }
             if !section.header().name().eq_ignore_ascii_case(b"core") {
                 continue;
@@ -641,26 +642,25 @@ impl Walker<'_, '_> {
         let base_len = prefix.len() + usize::from(!prefix.is_empty());
         let mut ignore_content = None;
         let mut ignore_stamp = None;
-        if !parent_ignored {
-            if let Some((_, stat)) = children
+        if !parent_ignored
+            && let Some((_, stat)) = children
                 .iter()
                 .find(|(path, _)| &path[base_len..] == b".gitignore")
-            {
-                match FileType::from_raw_mode(stat.st_mode) {
-                    FileType::RegularFile => {
-                        let data = self.read_file(
-                            dir,
-                            OsStr::new(".gitignore"),
-                            stat,
-                            IGNORE_FILE_LIMIT.min(self.ignore_bytes),
-                        )?;
-                        self.load_rules(&data, base_len)?;
-                        ignore_content = Some(data);
-                        ignore_stamp = Some(*stat);
-                    }
-                    FileType::Symlink => (),
-                    _ => return Err(ReaderError::UnsupportedIgnore),
+        {
+            match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile => {
+                    let data = self.read_file(
+                        dir,
+                        OsStr::new(".gitignore"),
+                        stat,
+                        IGNORE_FILE_LIMIT.min(self.ignore_bytes),
+                    )?;
+                    self.load_rules(&data, base_len)?;
+                    ignore_content = Some(data);
+                    ignore_stamp = Some(*stat);
                 }
+                FileType::Symlink => (),
+                _ => return Err(ReaderError::UnsupportedIgnore),
             }
         }
         for (path, info) in children {
@@ -673,16 +673,16 @@ impl Walker<'_, '_> {
             let is_dir = kind == FileType::Directory;
             let tracked = self.tracked(&path);
             let ignored = parent_ignored || self.ignored(&path, is_dir)?;
-            if let Some((CapturedEntryKind::Gitlink, id)) = tracked {
-                if is_dir {
-                    dir.work_verify(name, &info)?;
-                    self.push(content::Identity {
-                        path,
-                        id,
-                        kind: CapturedEntryKind::Gitlink,
-                    })?;
-                    continue;
-                }
+            if let Some((CapturedEntryKind::Gitlink, id)) = tracked
+                && is_dir
+            {
+                dir.work_verify(name, &info)?;
+                self.push(content::Identity {
+                    path,
+                    id,
+                    kind: CapturedEntryKind::Gitlink,
+                })?;
+                continue;
             }
             if is_dir {
                 if ignored && !self.tracked_below(&path) {

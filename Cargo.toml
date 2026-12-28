@@ -2,11 +2,11 @@
 name = "between"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.101"
 license = "MIT"
 
 [dependencies]
-getrandom = "=0.3.4"
+getrandom = "=0.4.4"
 subtle = "=2.6.1"
 http-body-util = "0.1"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
@@ -17,7 +17,7 @@ tokio = { version = "1", features = ["rt", "net", "time", "signal", "macros", "p
 gix-hash = { version = "=0.26.2", default-features = false, features = ["sha1"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs"] }
+rustix = { version = "=1.1.7", features = ["fs"] }
 gix-config = { version = "=0.60.0", default-features = false, features = ["sha1"] }
 gix-ref = { version = "=0.67.1", default-features = false, features = ["sha1"] }
 gix-object = { version = "=0.64.1", default-features = false, features = ["sha1"] }
