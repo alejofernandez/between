@@ -11,12 +11,10 @@ These requirements are the target for the standalone release. They are not secur
 - **SR-03** Ticket redemption must be atomic. If a valid, unused ticket is redeemed concurrently, at most one attempt may succeed.
 - **SR-04** The ticket lifetime must be configurable through the CLI and default to 60 seconds, or 10 minutes with `--public`. M0 accepts 1 second to 10 minutes.
 - **SR-05** Deliver the ticket only through the single-use launch URL and its redemption request. The CLI may deliberately print that URL once as its launch result, or open it in a browser with `--open`. Between must not otherwise log or persist the ticket, place it in a query string, or send it to the sandboxed UI. The trusted host must remove the fragment immediately after reading it.
-- **SR-06** Successful redemption must replace the ticket with a separate cryptographically random opaque session token. Store credentials only in backend memory and trusted-host JavaScript memory. Transmit the session token only in the redemption or resume response and authorization headers on host-to-backend requests. **Exception:** the resume key of SR-41 may be in the session storage of the trusted host while its page is hidden.
+- **SR-06** Successful redemption must replace the ticket with a separate cryptographically random opaque session token. Store credentials only in backend memory and trusted-host JavaScript memory. Transmit the session token only in the redemption response and authorization headers on host-to-backend requests.
 - **SR-07** The session token must not use cookies, local storage, session storage, URLs, or repository-controlled content.
-- **SR-41** A resume key may let the trusted host continue its own session after a reload ([ADR 0039](adr/0039-resume-after-reload.md)). It must be a separate random opaque value, and must be accepted only for the exchange for a new session token and a new key. The host may keep it in session storage only while its page is hidden or leaving, and must remove it when the page is visible, when a ticket is used, and when the session is denied. It must not be in cookies, local storage, URLs, logs, or the viewer.
-- **SR-42** Resuming must not extend a deadline, add a scope or resource, or reset an allowance. An ended session must not be resumed. The earlier token and key must stop working when the new token is first used. The backend must accept at most one earlier and one new pair at a time.
 - **SR-08** Session maximum lifetime and idle timeout must be configurable through the CLI and enforced by the backend. Defaults are 2 hours and 15 minutes, respectively. M0 accepts 1 second to 24 hours for either setting. Only successful authenticated and authorized viewer operations reset the idle timer. Background heartbeats, rejected requests and unauthenticated traffic must not extend it.
-- **SR-09** Process termination must revoke all tickets and sessions and close the listener. An unredeemed ticket or session expiration must terminate the process. Controlled shutdown must report the specific cause without exposing credentials. A reload of the host page may continue the session only as in SR-41 and SR-42.
+- **SR-09** Process termination must revoke all tickets and sessions and close the listener. An unredeemed ticket or session expiration must terminate the process. Controlled shutdown must report the specific cause without exposing credentials. Refreshing the host page requires a new session.
 - **SR-36** The HTTP server must validate the expected loopback host and port. Cross-origin requests, including DNS rebinding attempts, must not establish a session or access protected data. **Exception:** with `--public`, the only expected host is the name of the tunnel and the only origin is `https://` with that name. No loopback host is accepted.
 
 ## Authorization
@@ -30,7 +28,7 @@ These requirements are the target for the standalone release. They are not secur
 ## Browser isolation
 
 - **SR-15** The trusted host must embed the viewer in an iframe with an opaque origin. The sandbox must allow only the capabilities required to run the bundled UI; `allow-same-origin` must not be used with `allow-scripts`.
-- **SR-16** The viewer must never receive the ticket, session token or resume key and must not call protected backend endpoints directly.
+- **SR-16** The viewer must never receive the ticket or session token and must not call protected backend endpoints directly.
 - **SR-17** Host and viewer messages must use a versioned schema, strict validation, an operation allowlist, and explicit protocol states.
 - **SR-18** A dedicated `MessageChannel` is the leading proposal for host-viewer communication. Its bootstrap, navigation behavior, revocation, and browser support must be tested before adoption.
 - **SR-19** Failure of the selected channel's bootstrap or message validation must leave the viewer without authorized capabilities.
@@ -78,6 +76,6 @@ Separate requirements and threat models are required before enabling:
 - MCP App or other third-party host integration;
 - an Internet-accessible or tunneled viewer, other than the optional `--public` build ([US-060](stories/US-060.md)), which still needs an independent review;
 - repository mutation or code execution;
-- persistent or recoverable browser sessions, other than the resume key of SR-41;
+- persistent or recoverable browser sessions;
 - OS-level sandboxing; or
 - AI or external-service processing of repository data.

@@ -14,7 +14,7 @@ MCP hosts and OS-level sandboxing are outside this model. Remote access is outsi
 
 - source code, file names, history, and repository metadata;
 - data outside the authorized repository or worktree;
-- the single-use ticket, the active session token and the resume key;
+- the single-use ticket and active session token;
 - the integrity of authorization decisions;
 - the developer's browser, files, credentials, and network access; and
 - service availability on the developer's machine.
@@ -92,7 +92,7 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 | --- | --- | --- |
 | T-01 | Port discovery and unauthenticated requests | Loopback binding plus authentication on protected endpoints |
 | T-02 | Ticket theft, replay, or race | High-entropy opaque ticket, short configurable lifetime, atomic single use |
-| T-03 | Session reuse by another browser context | Opaque token kept only in trusted-host memory; no cookie. The resume key is in session storage only while the page is hidden, and each use replaces it ([below](#continuing-after-a-reload)) |
+| T-03 | Session reuse by another browser context | Opaque token kept only in trusted-host memory; no cookie or persistent storage |
 | T-04 | Credential access from the viewer | Opaque-origin iframe, no credential transfer, strict CSP |
 | T-05 | Forged or confused UI messages | Controlled bootstrap, schema and state validation, method allowlist; test the MessageChannel proposal |
 | T-06 | Unauthorized operation | Central authorization for every request using immutable scopes and resource constraints |
@@ -104,21 +104,6 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 | T-12 | DNS rebinding or host-header confusion | Validate request destination and host assumptions; test across supported browsers |
 | T-13 | Dependency or build compromise | Reviewable dependencies and reproducible builds |
 | T-14 | Misleading comparison data | Diff fidelity tests, text-safe rendering, and explicit errors for unavailable input |
-
-## Continuing after a reload
-
-With [US-070](stories/US-070.md) a page can continue its session after a reload. The host stores a resume key in the session storage of the tab while the page is hidden. [ADR 0039](adr/0039-resume-after-reload.md) has the decision.
-
-| ID | New threat | Control | What remains |
-| --- | --- | --- | --- |
-| TR-01 | Someone reads the key from the browser profile or its backup | The key works only while the command runs and the session lasts, and only at its address | Within that time they can take over the session. The browser may write the key to disk, and removing it may not erase it there |
-| TR-02 | Someone opens a closed tab again on the same computer or phone | The idle and absolute limits | The comparison is visible again within these limits |
-| TR-03 | A copy of the key is used while the page is still open | The first use of the new token ends the old one, so the original page stops | The stop shows the takeover, but does not prevent it |
-| TR-04 | Reloads are used to go around a limit | Deadlines, scopes and the allowance for unchanged lines belong to the session, not to the token | None known |
-| TR-05 | The viewer reads the key, or gets a new session after it broke a rule | The opaque origin has no access to the storage of the host, and the host drops the key when it denies the viewer | A fault in the browser's isolation |
-| TR-06 | A stranger tries keys through a public address | 256 random bits, and the same answer for every invalid key | The load of the requests, as in TP-02 |
-
-Cloudflare sees the resume key as it sees the token (TP-04), which gives it no new power.
 
 ## Trial of a public tunnel
 
