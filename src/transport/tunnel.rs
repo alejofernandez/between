@@ -40,6 +40,7 @@ const WORK_NOTICE: &str =
     "This includes your working copy, also new files that were never committed.";
 const CLOUDFLARE_NOTICE: &str =
     "Cloudflare carries the connection and can technically read and change it.";
+const SAFETY_NOTICE: &str = "What to know before you share: https://github.com/alejofernandez/between/blob/main/docs/SAFETY.md";
 const STOP_NOTICE: &str =
     "Press Ctrl+C to stop sharing. What was already seen cannot be taken back.";
 const OPENED: &str = "The link was opened in this browser and cannot be used again.";
@@ -64,6 +65,7 @@ impl Notice {
             writeln!(output, "{WORK_NOTICE}")?;
         }
         writeln!(output, "{CLOUDFLARE_NOTICE}")?;
+        writeln!(output, "{SAFETY_NOTICE}")?;
         writeln!(output, "{STOP_NOTICE}")
     }
 }

@@ -358,6 +358,7 @@ const SHARING: &str = "You are sharing Synthetic title with whoever opens this l
 const WORKING: &str =
     "This includes your working copy, also new files that were never committed.\n";
 const CARRIED: &str = "Cloudflare carries the connection and can technically read and change it.\n\
+     What to know before you share: https://github.com/alejofernandez/between/blob/main/docs/SAFETY.md\n\
      Press Ctrl+C to stop sharing. What was already seen cannot be taken back.\n";
 const IN_BROWSER: &str = "The link was opened in this browser and cannot be used again.\n";
 const USED: &str = "The link was opened. Nobody else can use it.\n";

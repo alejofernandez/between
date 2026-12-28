@@ -50,7 +50,7 @@ Every request must have the exact `Host` of the server and no query string. Both
 
 The host page shows "Shared through Cloudflare" when its address is not `127.0.0.1`.
 
-The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait 5 seconds until the name exists, create the session and the ticket, write what is shared to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. Standard error later says once that the link was opened. No reply tells this.
+The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait 5 seconds until the name exists, create the session and the ticket, write what is shared and the address of [the safety page](SAFETY.md) to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. Standard error later says once that the link was opened. No reply tells this.
 
 ### Browser protections
 

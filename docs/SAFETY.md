@@ -53,6 +53,7 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 - **A fault in the tunnel library or in Between** could give a stranger what your user account can read, not only the repository. There is no sandbox of the operating system.
 - **The browser of the visitor** has the same protections and the same [small leak](#what-is-not-protected). The isolation tests ran on the address of this computer, not on a public address.
 - **The page says "Shared through Cloudflare".** Cloudflare could remove it. An address under `trycloudflare.com` does not show who shares.
+- **About your computer.** The tunnel library also sends Cloudflare the address of this computer on its local network, the operating system and the processor type.
 - **Name lookups.** The tunnel library can start the system program `scutil` and ask the public name server `1.1.1.1`.
 
 Stop sharing with Ctrl+C. The session also ends after 15 minutes without use, or after 2 hours. You may need the permission of others, such as an employer, before you share. Between cannot check that. The [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) has the details.

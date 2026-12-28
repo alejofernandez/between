@@ -49,7 +49,7 @@ between --demo --public --open
 
 `--public` works with the demo and with every repository comparison. It shares through a Cloudflare quick tunnel and opens no loopback listener. The default ticket lifetime is 10 minutes, within the same limits as above. The session never has `diff:refresh`.
 
-The comparison is captured first. A failed capture opens no tunnel. A tunnel that cannot start is an error, never a local session instead. Before the link, standard error says what is shared, that the working copy is included if a side is `WORK`, that Cloudflare can read and change it, and how to stop. There is no question to confirm. Untrusted names in that text are escaped. With `--open`, standard error then says that the link is used up. It says once when the link was opened.
+The comparison is captured first. A failed capture opens no tunnel. A tunnel that cannot start is an error, never a local session instead. Before the link, standard error says what is shared, that the working copy is included if a side is `WORK`, that Cloudflare can read and change it, the address of [the safety page](SAFETY.md), and how to stop. There is no question to confirm. Untrusted names in that text are escaped. With `--open`, standard error then says that the link is used up. It says once when the link was opened.
 
 ## Standalone comparison commands (M1 and later)
 
