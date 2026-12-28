@@ -125,6 +125,15 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-057](stories/US-057.md) | Share a comparison on the local network | US-056 | `planned` | Not assigned |
 | [US-058](stories/US-058.md) | Use a current version of Rust | Approval of the maintainer | `landed` | Claude Sonnet agent, Lead review |
 | [US-059](stories/US-059.md) | Use the current Gitoxide | US-058 | `landed` | Claude Sonnet agent, Lead review |
+| [US-060](stories/US-060.md) | Share a real comparison through a tunnel | US-056, decisions of the maintainer | `planned` | Not assigned |
+| [US-061](stories/US-061.md) | Confirm who opened the link | US-060, a decision of the maintainer | `planned` | Not assigned |
+| [US-062](stories/US-062.md) | Show what the page can see | None | `planned` | Not assigned |
+| [US-063](stories/US-063.md) | Reduce the remaining browser risk | None | `planned` | Not assigned |
+| [US-064](stories/US-064.md) | Have the protections reviewed by someone independent | A reviewer | `planned` | Not assigned |
+| [US-065](stories/US-065.md) | Show a submodule that moved | Approval of a rule change | `planned` | Not assigned |
+| [US-066](stories/US-066.md) | Close the differences from Git | None | `planned` | Not assigned |
+| [US-067](stories/US-067.md) | Support more repositories, or say why not | None | `planned` | Not assigned |
+| [US-068](stories/US-068.md) | Install and update Between | Decisions of the maintainer | `planned` | Not assigned |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 

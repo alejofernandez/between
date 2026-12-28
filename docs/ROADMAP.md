@@ -96,13 +96,13 @@ Use Between in real agent-assisted development and complex change reviews. Measu
 
 The maintainer wants to share Between with more people at some point (2026-12-26). Today it is accepted only for the maintainer's own repositories on macOS. Before that changes:
 
-- reduce the remaining browser risk in [ADR 0031](adr/0031-browser-isolation-review.md) if possible, then decide on it again. Test two options after the first clarity work: a separate browser window with outside connections blocked, and a small macOS app without internet access;
-- show in the viewer which folder is open, that access is read-only, and when the session ends;
-- have the protections reviewed by someone independent;
-- show a submodule that moved to another commit. The proposal is to read only that commit, inside folders that are already authorized. It relaxes a rule in AGENTS.md, so the maintainer has to approve it first;
-- close the differences from Git listed in [US-034](stories/US-034.md#outcome), such as converted line endings;
-- support more repository formats, or say clearly why one is refused; and
-- decide on other platforms, and on how to install and update.
+- ([US-063](stories/US-063.md)) reduce the remaining browser risk in [ADR 0031](adr/0031-browser-isolation-review.md) if possible, then decide on it again. Test two options after the first clarity work: a separate browser window with outside connections blocked, and a small macOS app without internet access;
+- ([US-062](stories/US-062.md)) show in the viewer which folder is open, that access is read-only, and when the session ends;
+- ([US-064](stories/US-064.md)) have the protections reviewed by someone independent;
+- ([US-065](stories/US-065.md)) show a submodule that moved to another commit. The proposal is to read only that commit, inside folders that are already authorized. It relaxes a rule in AGENTS.md, so the maintainer has to approve it first;
+- ([US-066](stories/US-066.md)) close the differences from Git listed in [US-034](stories/US-034.md#outcome), such as converted line endings;
+- ([US-067](stories/US-067.md)) support more repository formats, or say clearly why one is refused; and
+- ([US-068](stories/US-068.md)) decide on other platforms, and on how to install and update.
 
 ## Later investigations
 
@@ -110,7 +110,8 @@ These are separate projects, not extensions to enable casually:
 
 - headless, structured access for automation;
 - MCP tools and MCP App hosting;
-- authenticated tunnel access for remote or mobile use, starting with [US-056](stories/US-056.md);
+- authenticated tunnel access for remote or mobile use, tried in [US-056](stories/US-056.md) and planned in [US-060](stories/US-060.md), with a confirmation of the person in [US-061](stories/US-061.md);
+- access from the local network, planned in [US-057](stories/US-057.md);
 - OS-level sandboxing;
 - merge conflict detection between branches;
 - higher-level change-comprehension features.
