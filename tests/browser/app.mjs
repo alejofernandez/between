@@ -3907,7 +3907,9 @@ async function cardComparison({ page, frame, engine }) {
   // above it can move it by less than a pixel, so that the line before it can be seen.
   await alone();
   await surround();
-  const toGap = () => card.locator(".gap-row").nth(3).evaluate(node => { const panel = node.closest(".file-detail"); panel.scrollTop += node.getBoundingClientRect().top - panel.getBoundingClientRect().top - 44; });
+  // Rounded up: WebKit scrolls in whole pixels, and a row that ends below the bar
+  // leaves a part of the line before it in view.
+  const toGap = () => card.locator(".gap-row").nth(3).evaluate(node => { const panel = node.closest(".file-detail"); panel.scrollTop += Math.ceil(node.getBoundingClientRect().top - panel.getBoundingClientRect().top - 44); });
   await toGap();
   await idle();
   const gapTop = () => card.locator(".gap-row").nth(3).evaluate(node => Math.round(node.getBoundingClientRect().top - node.closest(".file-detail").getBoundingClientRect().top - 44));
