@@ -1,7 +1,7 @@
 mod cli;
 use between::transport;
 
-use cli::Invocation;
+use cli::{Invocation, SessionOptions};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -15,10 +15,22 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Invocation::Demo(session)) => {
-            transport::run_demo(session.limits, session.open, session.public).map_err(String::from)
+            let SessionOptions {
+                limits,
+                open,
+                public,
+                confirm,
+            } = session;
+            transport::run_demo(limits, open, public, confirm).map_err(String::from)
         }
         Ok(Invocation::Repository(repository, session)) => {
-            transport::run_repository(repository, session.limits, session.open, session.public)
+            let SessionOptions {
+                limits,
+                open,
+                public,
+                confirm,
+            } = session;
+            transport::run_repository(repository, limits, open, public, confirm)
         }
         Err(message) => Err(format!("{message}; use --help.")),
     };

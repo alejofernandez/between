@@ -552,6 +552,7 @@ async fn a_local_session_has_no_limit_for_its_files() {
         authority: "127.0.0.1:1".into(),
         origin: "http://127.0.0.1:1".into(),
         shared: false,
+        confirm: false,
     };
     for _ in 0..MANY {
         for path in FILES {

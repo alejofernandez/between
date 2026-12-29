@@ -135,6 +135,9 @@ pub enum EndReason {
     Revoked,
     CredentialFailure,
     InvalidDeadline,
+    /// Every attempt to type the code was used up.
+    #[cfg(feature = "tunnel")]
+    WrongCodes,
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
@@ -145,6 +148,12 @@ pub enum Error {
     /// A valid request to continue, while a request of the session still runs.
     #[cfg(feature = "tunnel")]
     Busy,
+    /// The ticket is right, and the session also asks for its code.
+    #[cfg(feature = "tunnel")]
+    CodeNeeded {
+        /// How many wrong codes are left. With 0, the session has ended.
+        left: u8,
+    },
     Unavailable,
 }
 
@@ -156,6 +165,8 @@ impl fmt::Display for Error {
             Self::Denied => "request denied",
             #[cfg(feature = "tunnel")]
             Self::Busy => "session busy",
+            #[cfg(feature = "tunnel")]
+            Self::CodeNeeded { .. } => "code needed",
             Self::Unavailable => "session unavailable",
         })
     }
@@ -207,6 +218,9 @@ enum State {
     Pending {
         ticket: Credential,
         deadline: Instant,
+        /// Only a shared session with `--confirm` has one.
+        #[cfg(feature = "tunnel")]
+        confirmation: Option<confirmation::Confirmation>,
     },
     Active {
         token: Credential,
@@ -281,6 +295,8 @@ impl Lifecycle {
                 state: Mutex::new(State::Pending {
                     ticket: Credential(bytes),
                     deadline,
+                    #[cfg(feature = "tunnel")]
+                    confirmation: None,
                 }),
                 clock: Box::new(clock),
                 random: Box::new(random),
@@ -321,21 +337,40 @@ impl Lifecycle {
             presented,
             #[cfg(feature = "tunnel")]
             None,
+            #[cfg(feature = "tunnel")]
+            None,
         )
     }
 
+    /// The ticket, the code and the attempt are one step under the lock.
     fn redeem_with(
         &self,
         presented: &str,
         #[cfg(feature = "tunnel")] key: Option<DeviceKey>,
+        #[cfg(feature = "tunnel")] code: Option<&Code>,
     ) -> Result<Credential, Error> {
         let mut state = self.lock()?;
         self.expire(&mut state, (self.clock)());
-        let State::Pending { ticket, .. } = &*state else {
+        let State::Pending {
+            ticket,
+            #[cfg(feature = "tunnel")]
+            confirmation,
+            ..
+        } = &mut *state
+        else {
             return Err(Error::Denied);
         };
         if !ticket.matches(presented) {
             return Err(Error::Denied);
+        }
+        #[cfg(feature = "tunnel")]
+        if let Some(confirmation) = confirmation
+            && let Err(needed) = confirmation.check(code)
+        {
+            if needed == (Error::CodeNeeded { left: 0 }) {
+                self.terminate(&mut state, EndReason::WrongCodes);
+            }
+            return Err(needed);
         }
         let bytes = match (self.random)() {
             Ok(bytes) if !bool::from(ticket.0.ct_eq(&bytes)) => bytes,
@@ -506,6 +541,10 @@ impl SessionManager {
 
 #[cfg(unix)]
 mod allowance;
+#[cfg(feature = "tunnel")]
+mod confirmation;
+#[cfg(feature = "tunnel")]
+pub use confirmation::Code;
 #[cfg(feature = "tunnel")]
 pub(crate) mod device_key;
 #[cfg(feature = "tunnel")]

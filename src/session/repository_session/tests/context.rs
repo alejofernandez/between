@@ -419,7 +419,9 @@ fn continuing_keeps_the_allowance_and_the_wait() {
     let (manager, ticket, clock) = setup(owner, SCOPES, TimeLimits::default(), 1);
     let (browser, worker) = (Browser::new(), AtomicBool::new(false));
     let shared = manager.shared();
-    let first = shared.redeem(&ticket, Some(browser.device())).unwrap();
+    let first = shared
+        .redeem(&ticket, Some(browser.device()), None)
+        .unwrap();
     let reload = || {
         let challenge = shared.challenge(&browser.key(), &worker).unwrap();
         let signature = browser.sign(ORIGIN, &challenge.to_hex());
@@ -460,7 +462,9 @@ fn work_of_the_earlier_page_is_refused_when_it_completes() {
         let (manager, ticket, clock) = setup(owner, SCOPES, limits(), 1);
         let (browser, idle) = (Browser::new(), AtomicBool::new(false));
         let shared = manager.shared();
-        let old = shared.redeem(&ticket, Some(browser.device())).unwrap();
+        let old = shared
+            .redeem(&ticket, Some(browser.device()), None)
+            .unwrap();
         let mut new = None;
         let call = read(&manager.comparison_id, 1, 1, 20);
         clock.advance(4);

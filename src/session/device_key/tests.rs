@@ -62,7 +62,7 @@ impl Session {
         let token = session
             .manager
             .shared()
-            .redeem(&session.ticket, Some(browser.device()));
+            .redeem(&session.ticket, Some(browser.device()), None);
         let token = token.unwrap().to_hex();
         (session, browser, token)
     }
@@ -182,7 +182,7 @@ fn a_signature_of_webcrypto_is_accepted() {
     session.key = WEB_KEY.into();
     let key = DeviceKey::parse(WEB_KEY).unwrap();
     let shared = session.manager.shared();
-    shared.redeem(&session.ticket, Some(key)).unwrap();
+    shared.redeem(&session.ticket, Some(key), None).unwrap();
     assert_eq!(session.challenge(WEB_KEY).unwrap(), "03".repeat(32));
     assert!(session.proceed(WEB_SIGNATURE).is_ok());
 }
@@ -293,7 +293,7 @@ fn only_the_registered_key_gets_a_challenge_and_it_cannot_change() {
     let again = session
         .manager
         .shared()
-        .redeem(&session.ticket, Some(other.device()));
+        .redeem(&session.ticket, Some(other.device()), None);
     assert!(matches!(again, Err(Error::Denied)));
     // A stranger did not replace the challenge.
     assert!(session.proceed(&browser.sign(ORIGIN, &mine)).is_ok());
@@ -364,7 +364,7 @@ fn a_session_without_a_key_cannot_continue() {
         let token = if local {
             session.manager.redeem(&session.ticket)
         } else {
-            session.manager.shared().redeem(&session.ticket, None)
+            session.manager.shared().redeem(&session.ticket, None, None)
         };
         let token = token.unwrap().to_hex();
         assert_eq!(session.reload(&browser), Err(Error::Denied));

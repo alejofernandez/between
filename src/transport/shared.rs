@@ -2,7 +2,7 @@
 //! session has only the redemption, without a key.
 use super::{Backend, REDEEM, RedeemReply, Reply, Server, error, json_reply};
 use super::{RPC, single_header};
-use crate::session::{Credential, DeviceKey, Error, Proof, Shared};
+use crate::session::{Code, Credential, DeviceKey, Error, Proof, Shared};
 use hyper::header::AUTHORIZATION;
 use hyper::{HeaderMap, StatusCode};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -27,6 +27,17 @@ struct RedeemRequest {
     /// The field is left out when the page has no key. It is never `null`.
     #[serde(default, deserialize_with = "present")]
     key: Option<String>,
+    /// Only in a session that asks for a code. It is never `null` either.
+    #[serde(default, deserialize_with = "present")]
+    code: Option<String>,
+}
+
+/// The answer to the right ticket without the right code. It is not an error, and
+/// it says nothing about the comparison.
+#[derive(Serialize)]
+struct CodeNeededReply {
+    #[serde(rename = "attemptsLeft")]
+    attempts_left: u8,
 }
 
 fn present<'a, D: Deserializer<'a>>(field: D) -> Result<Option<String>, D::Error> {
@@ -84,7 +95,7 @@ impl Server {
         let shared = self.sessions.shared();
         match path {
             REDEEM => {
-                let Ok(RedeemRequest { ticket, key }) = serde_json::from_slice(body) else {
+                let Ok(RedeemRequest { ticket, key, code }) = serde_json::from_slice(body) else {
                     return error(StatusCode::BAD_REQUEST);
                 };
                 // Before the ticket is looked at, so a malformed key never uses it.
@@ -93,7 +104,19 @@ impl Server {
                     Some(Some(key)) => Some(key),
                     Some(None) => return error(StatusCode::BAD_REQUEST),
                 };
-                token(shared.redeem(&ticket, key))
+                // Without `--confirm` this is an unknown field. A malformed code uses
+                // no attempt.
+                let code = match code.as_deref().map(Code::parse) {
+                    None => None,
+                    Some(Some(code)) if self.confirm => Some(code),
+                    Some(_) => return error(StatusCode::BAD_REQUEST),
+                };
+                match shared.redeem(&ticket, key, code.as_ref()) {
+                    Err(Error::CodeNeeded { left }) => json_reply(&CodeNeededReply {
+                        attempts_left: left,
+                    }),
+                    result => token(result),
+                }
             }
             CHALLENGE => {
                 let Ok(ChallengeRequest { key }) = serde_json::from_slice(body) else {

@@ -52,6 +52,17 @@ async fn serve(gate: Arc<Gate>, listener: TcpListener) {
 #[tokio::test]
 #[ignore = "a server for tests/browser/shared.mjs"]
 async fn serves_a_shared_page_to_a_browser() {
+    serve_to_a_browser(false).await;
+}
+
+/// The same with `--confirm`.
+#[tokio::test]
+#[ignore = "a server for tests/browser/shared.mjs"]
+async fn serves_a_page_that_asks_for_a_code() {
+    serve_to_a_browser(true).await;
+}
+
+async fn serve_to_a_browser(confirm: bool) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     // The first line can follow text of the test runner.
     let port = listener.local_addr().unwrap().port();
@@ -86,6 +97,7 @@ async fn serves_a_shared_page_to_a_browser() {
     let delivery = Delivery {
         notice: demo_notice(),
         open: false,
+        confirm,
         stdout: &mut stdout,
         notices: &mut notices,
     };
@@ -99,7 +111,8 @@ async fn serves_a_shared_page_to_a_browser() {
         |_| async { panic!("no browser without --open") },
     );
     let ended = async {
-        assert_eq!(session.await, Ok("session revoked"));
+        // As the program says it at its end.
+        writeln!(io::stderr(), "Between: {}", session.await.unwrap()).unwrap();
         std::future::pending::<()>().await;
     };
     tokio::select! {

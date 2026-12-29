@@ -77,6 +77,8 @@ impl Fixture {
             authority,
             #[cfg(feature = "tunnel")]
             shared: false,
+            #[cfg(feature = "tunnel")]
+            confirm: false,
         });
         let task = tokio::spawn(serve_loop(
             listener,

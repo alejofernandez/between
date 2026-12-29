@@ -298,6 +298,17 @@ async fn drive(
     interrupt: impl Future<Output = Result<(), &'static str>>,
     open: bool,
 ) -> Run {
+    drive_with(gate, ready, name, interrupt, (open, false)).await
+}
+
+/// The same with the choice of `--confirm`.
+async fn drive_with(
+    gate: &Gate,
+    ready: impl Future<Output = Result<(), &'static str>>,
+    name: impl Future<Output = bool>,
+    interrupt: impl Future<Output = Result<(), &'static str>>,
+    (open, confirm): (bool, bool),
+) -> Run {
     let (stop, stopped) = oneshot::channel::<()>();
     let mut revoked_first = false;
     let tunnel = async {
@@ -312,6 +323,7 @@ async fn drive(
     let delivery = Delivery {
         notice: demo_notice(),
         open,
+        confirm,
         stdout: &mut stdout,
         notices: &mut notices,
     };
@@ -341,7 +353,8 @@ const WORKING: &str =
 const MORE_IGNORED: &str = "Git may ignore files that this comparison shows: Between does not follow includes in your Git configuration, or variables that replace it.\n";
 const CARRIED: &str = "Cloudflare carries the connection and can technically read and change it.\n\
      What to know before you share: https://github.com/alejofernandez/between/blob/main/docs/SAFETY.md\n\
-     Press Ctrl+C to stop sharing. What was already seen cannot be taken back.\n";
+     Press Ctrl+C to stop sharing. What was already seen cannot be taken back.\n\
+     Whoever opens the link first gets in. Use --confirm to ask for a code too.\n";
 const IN_BROWSER: &str = "The link was opened in this browser and cannot be used again.\n";
 const USED: &str = "The link was opened. Nobody else can use it.\n";
 
@@ -374,6 +387,7 @@ async fn the_notice_is_exact_and_comes_before_the_link() {
                 ..demo_notice()
             },
             open: false,
+            confirm: false,
             stdout: &mut stdout,
             notices: &mut notices,
         };
@@ -429,7 +443,7 @@ async fn untrusted_titles_cannot_change_the_terminal() {
             work: false,
             more_ignored: false,
         };
-        notice.write(&mut output).unwrap();
+        notice.write(None, &mut output).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert_eq!(
             text,
@@ -494,6 +508,7 @@ async fn an_interrupt_or_the_end_of_the_tunnel_stops_the_name_check() {
     let delivery = Delivery {
         notice: demo_notice(),
         open: false,
+        confirm: false,
         stdout: &mut stdout,
         notices: &mut notices,
     };
@@ -591,6 +606,7 @@ async fn the_terminal_says_once_that_the_link_was_used() {
     let delivery = Delivery {
         notice: demo_notice(),
         open: false,
+        confirm: false,
         stdout: &mut stdout,
         notices: &mut notices,
     };
@@ -780,6 +796,8 @@ mod repository {
 
 #[path = "tunnel_tests/browser.rs"]
 mod browser;
+#[path = "tunnel_tests/confirming.rs"]
+mod confirming;
 #[path = "tunnel_tests/continuing.rs"]
 mod continuing;
 #[path = "tunnel_tests/places.rs"]

@@ -7,7 +7,7 @@ use super::{
     Backend, CONNECTION_TIMEOUT, Credential, MAX_BYTES, RPC, Reply, Route, Server, TimeLimits,
     create_demo, deliver_launch, error, interrupt_signal, open_browser, termination_message,
 };
-use crate::session::ComparisonId;
+use crate::session::{Code, ComparisonId};
 use futures_io::AsyncRead;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
@@ -45,12 +45,20 @@ const WORK_NOTICE: &str =
     "This includes your working copy, also new files that were never committed.";
 const CLOUDFLARE_NOTICE: &str =
     "Cloudflare carries the connection and can technically read and change it.";
+/// Without `--confirm`.
+const FIRST_NOTICE: &str =
+    "Whoever opens the link first gets in. Use --confirm to ask for a code too.";
+/// Followed by the code.
+const CODE_NOTICE: &str = "The visitor must type this code: ";
+const CODE_WAY_NOTICE: &str = "Send the code another way than the link, for example in a call. The fifth wrong code ends the session.";
 const SAFETY_NOTICE: &str = "What to know before you share: https://github.com/alejofernandez/between/blob/main/docs/SAFETY.md";
 const STOP_NOTICE: &str =
     "Press Ctrl+C to stop sharing. What was already seen cannot be taken back.";
 /// A link that is opened before its name exists fails for more than a minute.
 const SLOW_NAME: &str = "The address of this link may need a minute before it works.";
 const OPENED: &str = "The link was opened in this browser and cannot be used again.";
+const OPENED_CONFIRM: &str =
+    "The link was opened in this browser. It is used up when the code is typed.";
 const REDEEMED: &str = "The link was opened. Nobody else can use it.";
 /// A visitor can reload as often as they like, so lines closer than this are one.
 const CONTINUED_PAUSE: Duration = Duration::from_secs(10);
@@ -66,12 +74,14 @@ pub(super) struct Notice {
 }
 
 impl Notice {
-    fn write(&self, output: &mut impl Write) -> io::Result<()> {
+    /// With `code`, the visitor must type it. This is its only way out of Between.
+    fn write(&self, code: Option<&Code>, output: &mut impl Write) -> io::Result<()> {
         let title = visible(&self.title);
-        writeln!(
-            output,
-            "You are sharing {title} with whoever opens this link first."
-        )?;
+        let who = match code {
+            None => "opens this link first",
+            Some(_) => "opens this link and types the code first",
+        };
+        writeln!(output, "You are sharing {title} with whoever {who}.")?;
         if self.work {
             writeln!(output, "{WORK_NOTICE}")?;
         }
@@ -81,7 +91,14 @@ impl Notice {
         }
         writeln!(output, "{CLOUDFLARE_NOTICE}")?;
         writeln!(output, "{SAFETY_NOTICE}")?;
-        writeln!(output, "{STOP_NOTICE}")
+        writeln!(output, "{STOP_NOTICE}")?;
+        match code {
+            None => writeln!(output, "{FIRST_NOTICE}"),
+            Some(code) => {
+                writeln!(output, "{CODE_NOTICE}{}", code.digits())?;
+                writeln!(output, "{CODE_WAY_NOTICE}")
+            }
+        }
     }
 }
 
@@ -137,6 +154,7 @@ impl Gate {
 struct Delivery<'a, W, N> {
     notice: Notice,
     open: bool,
+    confirm: bool,
     stdout: &'a mut W,
     notices: &'a mut N,
 }
@@ -144,6 +162,7 @@ struct Delivery<'a, W, N> {
 pub(super) async fn share_demo(
     limits: TimeLimits,
     open: bool,
+    confirm: bool,
 ) -> Result<&'static str, &'static str> {
     let notice = Notice {
         title: ComparisonId::DemoA.synthetic_text().to_owned(),
@@ -151,7 +170,7 @@ pub(super) async fn share_demo(
         more_ignored: false,
     };
     let interrupt = pin!(interrupt_signal()?);
-    run(notice, || create_demo(limits), interrupt, open).await
+    run(notice, || create_demo(limits), interrupt, open, confirm).await
 }
 
 /// Capture the comparison, and only then open a tunnel for it.
@@ -161,6 +180,7 @@ pub(super) async fn share_repository(
     environment: super::UserEnvironment,
     limits: TimeLimits,
     open: bool,
+    confirm: bool,
 ) -> Result<&'static str, String> {
     let interrupt = pin!(interrupt_signal()?);
     super::repository::capture_then(
@@ -173,6 +193,7 @@ pub(super) async fn share_repository(
                 move || captured.shared_session(limits),
                 interrupt,
                 open,
+                confirm,
             )
         },
     )
@@ -185,6 +206,7 @@ async fn run(
     create: impl FnOnce() -> Result<(Backend, Credential), crate::session::Error>,
     mut interrupt: Pin<&mut impl Future<Output = Result<(), &'static str>>>,
     open: bool,
+    confirm: bool,
 ) -> Result<&'static str, &'static str> {
     let deadline = Instant::now() + SETUP_TIMEOUT;
     let options = QuickTunnelOptions::default();
@@ -227,6 +249,7 @@ async fn run(
     let delivery = Delivery {
         notice,
         open,
+        confirm,
         stdout: &mut io::stdout().lock(),
         notices: &mut io::stderr(),
     };
@@ -304,23 +327,39 @@ where
     Fut: Future<Output = Result<(), &'static str>>,
 {
     const OUTPUT: &str = "launch output failed";
+    const FAILED_SESSION: &str = "session initialization failed";
     ready.await?;
     let found = name.await;
     // Created only now, so that the ticket lifetime starts when it can be used.
-    let (sessions, ticket) = create().map_err(|_| "session initialization failed")?;
+    let (sessions, ticket) = create().map_err(|_| FAILED_SESSION)?;
+    // Before anybody can reach the session.
+    let code = match delivery.confirm {
+        true => Some(
+            sessions
+                .shared()
+                .require_code()
+                .map_err(|_| FAILED_SESSION)?,
+        ),
+        false => None,
+    };
     let (server, url) = public_server(sessions, &ticket, host);
     let server = Arc::clone(gate.server.get_or_init(|| server));
 
     delivery
         .notice
-        .write(delivery.notices)
+        .write(code.as_ref(), delivery.notices)
         .map_err(|_| OUTPUT)?;
     if !found {
         writeln!(delivery.notices, "{SLOW_NAME}").map_err(|_| OUTPUT)?;
     }
     deliver_launch(url, delivery.open, delivery.stdout, opener).await?;
     if delivery.open {
-        writeln!(delivery.notices, "{OPENED}").map_err(|_| OUTPUT)?;
+        let opened = if delivery.confirm {
+            OPENED_CONFIRM
+        } else {
+            OPENED
+        };
+        writeln!(delivery.notices, "{opened}").map_err(|_| OUTPUT)?;
     }
 
     let mut timer = interval(Duration::from_millis(50));
@@ -378,12 +417,14 @@ impl Continued {
 fn public_server(sessions: Backend, ticket: &Credential, host: &str) -> (Arc<Server>, String) {
     let origin = format!("https://{host}");
     let url = format!("{origin}/#ticket={}", ticket.to_hex());
+    let confirm = sessions.shared().requires_code();
     let server = Server {
         sessions,
         busy: Arc::new(AtomicBool::new(false)),
         authority: host.to_owned(),
         origin,
         shared: true,
+        confirm,
     };
     (Arc::new(server), url)
 }

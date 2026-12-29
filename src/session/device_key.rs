@@ -179,9 +179,25 @@ pub struct Shared<'a> {
 }
 
 impl Shared<'_> {
-    /// Redeem the ticket, and register `key` for the session.
-    pub fn redeem(&self, presented: &str, key: Option<DeviceKey>) -> Result<Credential, Error> {
-        self.lifecycle.redeem_with(presented, key)
+    /// Ask for a code with the ticket. The terminal shows it.
+    pub fn require_code(&self) -> Result<Code, Error> {
+        self.lifecycle.require_code()
+    }
+
+    /// Whether the session waits for a code.
+    pub fn requires_code(&self) -> bool {
+        self.lifecycle.requires_code()
+    }
+
+    /// Redeem the ticket, with `code` if the session asks for one, and register
+    /// `key` for the session.
+    pub fn redeem(
+        &self,
+        presented: &str,
+        key: Option<DeviceKey>,
+        code: Option<&Code>,
+    ) -> Result<Credential, Error> {
+        self.lifecycle.redeem_with(presented, key, code)
     }
 
     /// A challenge for the registered key. `worker` tells if a request runs.
@@ -210,9 +226,12 @@ impl Shared<'_> {
         };
         let now = (self.lifecycle.clock)();
         match (&*state, proof) {
-            (State::Pending { ticket, deadline }, Proof::Ticket(text)) => {
-                now < *deadline && ticket.matches(text)
-            }
+            (
+                State::Pending {
+                    ticket, deadline, ..
+                },
+                Proof::Ticket(text),
+            ) => now < *deadline && ticket.matches(text),
             (
                 State::Active {
                     token,

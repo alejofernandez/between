@@ -71,7 +71,11 @@ mod tunnel {
     #[cfg(unix)]
     use super::{RepositoryOptions, UserEnvironment};
 
-    pub(super) async fn share_demo(_: TimeLimits, _: bool) -> Result<&'static str, &'static str> {
+    pub(super) async fn share_demo(
+        _: TimeLimits,
+        _: bool,
+        _: bool,
+    ) -> Result<&'static str, &'static str> {
         Err(NO_TUNNEL)
     }
 
@@ -80,6 +84,7 @@ mod tunnel {
         _: RepositoryOptions,
         _: UserEnvironment,
         _: TimeLimits,
+        _: bool,
         _: bool,
     ) -> Result<&'static str, String> {
         Err(NO_TUNNEL.into())
@@ -197,6 +202,9 @@ struct Server {
     /// page continue the session after a reload.
     #[cfg(feature = "tunnel")]
     shared: bool,
+    /// Whether this session was started with `--confirm`.
+    #[cfg(feature = "tunnel")]
+    confirm: bool,
 }
 
 /// What one invocation is allowed to open. Names and paths are raw bytes.
@@ -216,15 +224,17 @@ pub enum Mode {
 }
 
 /// Run the standalone synthetic demo with the selected lifetime and launch
-/// options. With `public`, it is shared through a tunnel without a local listener.
+/// options. With `public`, it is shared through a tunnel without a local listener,
+/// and with `confirm` the visitor must also type a code.
 pub fn run_demo(
     limits: TimeLimits,
     open: bool,
     public: bool,
+    confirm: bool,
 ) -> Result<&'static str, &'static str> {
     block_on(async {
         if public {
-            tunnel::share_demo(limits, open).await
+            tunnel::share_demo(limits, open, confirm).await
         } else {
             run_async(limits, open, &mut io::stdout().lock(), open_browser).await
         }
@@ -238,11 +248,12 @@ pub fn run_repository(
     limits: TimeLimits,
     open: bool,
     public: bool,
+    confirm: bool,
 ) -> Result<&'static str, String> {
     let environment = UserEnvironment::of_this_process();
     block_on(async {
         if public {
-            return tunnel::share_repository(options, environment, limits, open).await;
+            return tunnel::share_repository(options, environment, limits, open, confirm).await;
         }
         repository::run(
             move |cancelled| repository::capture(&options, &environment, cancelled),
@@ -260,6 +271,7 @@ pub fn run_repository(
 pub fn run_repository(
     _: RepositoryOptions,
     _: TimeLimits,
+    _: bool,
     _: bool,
     _: bool,
 ) -> Result<&'static str, String> {
@@ -329,6 +341,8 @@ where
         origin,
         #[cfg(feature = "tunnel")]
         shared: false,
+        #[cfg(feature = "tunnel")]
+        confirm: false,
     });
     tokio::pin!(interrupt);
     let launch = tokio::select! {
@@ -413,6 +427,8 @@ fn termination_message(reason: EndReason) -> &'static str {
         EndReason::Revoked => "session revoked",
         EndReason::CredentialFailure => "credential generation failed",
         EndReason::InvalidDeadline => "invalid session deadline",
+        #[cfg(feature = "tunnel")]
+        EndReason::WrongCodes => "too many wrong codes",
     }
 }
 

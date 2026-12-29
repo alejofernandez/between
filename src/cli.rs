@@ -41,6 +41,8 @@ Options:
   --open               Open the browser instead of printing the launch URL
   --public             Share with one person through a public Cloudflare tunnel
                        (only in a build with the tunnel feature)
+  --confirm            With --public: the visitor must also type a code that only
+                       this terminal shows
   --ticket-ttl TIME    Ticket lifetime (default 60s, with --public 10m, maximum 10m)
   --session-ttl TIME   Absolute session lifetime (default 2h, maximum 24h)
   --idle-timeout TIME  Inactivity timeout (default 15m, maximum 24h)
@@ -59,10 +61,12 @@ pub enum Invocation {
 pub struct SessionOptions {
     pub open: bool,
     pub public: bool,
+    pub confirm: bool,
     pub limits: TimeLimits,
 }
 
 const INVALID: &str = "unsupported arguments or invalid option value";
+const CONFIRM_ALONE: &str = "--confirm needs --public";
 const NO_REPOSITORY: &str = "opening a repository is available only on macOS";
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, &'static str> {
@@ -87,6 +91,7 @@ fn parse_on(
     let mut session = SessionOptions {
         open: false,
         public: false,
+        confirm: false,
         limits: TimeLimits::default(),
     };
     let (mut repo, mut mode, mut git_dir, mut common_dir) = (None, None, None, None);
@@ -104,6 +109,7 @@ fn parse_on(
             "--demo" => {}
             "--open" => session.open = true,
             "--public" => session.public = true,
+            "--confirm" => session.confirm = true,
             "--ticket-ttl" => session.limits.ticket = duration(args.next(), 600)?,
             "--session-ttl" => session.limits.absolute = duration(args.next(), 86400)?,
             "--idle-timeout" => session.limits.idle = duration(args.next(), 86400)?,
@@ -129,6 +135,8 @@ fn parse_on(
         if !seen.iter().any(|arg| arg == "--ticket-ttl") {
             session.limits.ticket = Duration::from_secs(600);
         }
+    } else if session.confirm {
+        return Err(CONFIRM_ALONE);
     }
     if seen.iter().any(|arg| arg == "--demo") {
         let repository = [
@@ -395,6 +403,43 @@ mod tests {
                 _ => panic!("unexpected result: {args:?}"),
             };
             assert!(!options.public && options.limits.ticket.as_secs() == 60);
+        }
+    }
+
+    // US-061
+    #[test]
+    fn a_code_is_asked_for_only_with_its_option_and_only_with_public() {
+        let parse = |args: &[&str], tunnel| parse_on(words(args).into_iter(), true, tunnel);
+        for (args, confirm) in [
+            (vec!["--public"], false),
+            (vec!["--public", "--confirm"], true),
+            (vec!["--confirm", "--open", "HEAD~1", "--public"], true),
+            (vec!["--demo", "--confirm", "--public"], true),
+        ] {
+            let options = match parse(&args, true) {
+                Ok(Invocation::Demo(options) | Invocation::Repository(_, options)) => options,
+                _ => panic!("unexpected result: {args:?}"),
+            };
+            assert!(options.public);
+            assert_eq!(options.confirm, confirm, "{args:?}");
+            assert_eq!(options.limits.ticket.as_secs(), 600);
+            assert_eq!(parse(&args, false).err(), Some(NO_TUNNEL), "{args:?}");
+        }
+        for tunnel in [false, true] {
+            for args in [
+                vec!["--confirm"],
+                vec!["--demo", "--confirm"],
+                vec!["HEAD", "WORK", "--confirm", "--open"],
+            ] {
+                assert_eq!(parse(&args, tunnel).err(), Some(CONFIRM_ALONE), "{args:?}");
+            }
+        }
+        // A code cannot be chosen.
+        for args in [
+            vec!["--public", "--confirm", "--confirm"],
+            vec!["--public", "--confirm=123456"],
+        ] {
+            assert_eq!(parse(&args, true).err(), Some(INVALID), "{args:?}");
         }
     }
 

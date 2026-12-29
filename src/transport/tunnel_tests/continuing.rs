@@ -278,6 +278,7 @@ async fn only_the_page_of_the_tunnel_may_connect_to_the_routes() {
         authority: "127.0.0.1:1".into(),
         origin: "http://127.0.0.1:1".into(),
         shared: false,
+        confirm: false,
     };
     let policy = local.static_asset("/").headers()["content-security-policy"].clone();
     let expected = [REDEEM, RPC].map(|path| format!("http://127.0.0.1:1{path}"));
@@ -294,6 +295,7 @@ async fn a_local_session_refuses_a_key_and_has_no_such_routes() {
         authority: "127.0.0.1:1".into(),
         origin: origin.into(),
         shared: false,
+        confirm: false,
     };
     let send = async |path: &str, body: Value| {
         let sent = Request::post(path)
@@ -417,6 +419,7 @@ async fn the_terminal_says_that_the_session_continued() {
     let delivery = Delivery {
         notice: demo_notice(),
         open: false,
+        confirm: false,
         stdout: &mut stdout,
         notices: &mut notices,
     };
