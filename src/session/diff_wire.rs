@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 10;
+pub(super) const VERSION: u32 = 11;
 /// The largest integer that the viewer can represent exactly.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_REQUEST_ID: u64 = MAX_SAFE_INTEGER;
@@ -133,6 +133,10 @@ impl<'a> Budget<'a> {
             cancelled,
             deadline: Instant::now() + DEADLINE,
         }
+    }
+    #[cfg(unix)]
+    pub(super) fn is_used_up(&self) -> bool {
+        self.check().is_err()
     }
     fn check(&self) -> Result<(), ConversionError> {
         if self.cancelled.load(Ordering::Relaxed) {
@@ -642,11 +646,14 @@ fn encode_with_limit<T: Serialize>(
     Ok(out.bytes)
 }
 
+/// `review` is the number of seconds that a review session has left. Every other
+/// reply has no such field.
 pub(super) fn session_reply(
     request_id: u64,
     comparison_id: &str,
     generation: u64,
     scopes: &[super::Scope],
+    review: Option<u64>,
     budget: &Budget<'_>,
 ) -> Result<Vec<u8>, ConversionError> {
     if !valid_generation(generation) || !valid_request_id(request_id) {
@@ -659,13 +666,14 @@ pub(super) fn session_reply(
             super::Scope::DiffRead => "diff:read",
             super::Scope::ContextRead => "context:read",
             super::Scope::DiffRefresh => "diff:refresh",
+            super::Scope::ReviewSend => "review:send",
         })
         .collect();
-    encode(
-        request_id,
-        serde_json::json!({"comparison": comparison_id, "generation": generation, "scopes": scopes}),
-        budget,
-    )
+    let mut result = serde_json::json!({"comparison": comparison_id, "generation": generation, "scopes": scopes});
+    if let Some(remaining) = review {
+        result["review"] = serde_json::json!({"remaining": remaining});
+    }
+    encode(request_id, result, budget)
 }
 
 /// What a refresh did. Only `Refreshed` replaces the comparison, and nothing
@@ -782,6 +790,17 @@ pub(super) type LoadedSides = [Option<CapturedEntry>; 2];
 pub(super) struct DetailReply {
     pub(super) bytes: Vec<u8>,
     pub(super) unavailable: bool,
+}
+
+/// A file of a comparison that can be listed.
+#[cfg(unix)]
+pub(super) fn change<'m, 'a>(
+    value: &'m DiffManifest<'a>,
+    index: usize,
+) -> Option<&'m FileChange<'a>> {
+    listable(value.changes())
+        .then(|| value.changes().get(index))
+        .flatten()
 }
 
 /// Resolve a selection only within a comparison that can be listed, and `open`

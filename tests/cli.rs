@@ -75,6 +75,7 @@ fn help_describes_demo_and_lifecycle_options() {
         "--open",
         "--public",
         "--confirm",
+        "--review",
         "--ticket-ttl",
         "--session-ttl",
         "--idle-timeout",

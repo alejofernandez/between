@@ -479,7 +479,7 @@ fn an_old_request_has_the_worker_before_or_never() {
 fn work_of_the_demo_counts_as_running_and_its_old_result_is_refused() {
     let call = || {
         serde_json::from_value::<DemoRpcRequest>(
-            serde_json::json!({"v":10,"id":1,"op":"session:read","resource":null}),
+            serde_json::json!({"v":11,"id":1,"op":"session:read","resource":null}),
         )
         .unwrap()
     };

@@ -1,6 +1,6 @@
 # Browser and CLI API
 
-This is the contract between the `between` process and the page it serves. It covers RPC version 10. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
+This is the contract between the `between` process and the page it serves. It covers RPC version 11. A comparison of a repository and the synthetic `--demo` use the same protocol. A repository can be opened only on macOS, and only with its own committed, staged and working copy changes ([ADR 0031](adr/0031-browser-isolation-review.md)).
 
 With [`--public`](#public-mode), the same routes are reached through a Cloudflare tunnel instead of `127.0.0.1`.
 
@@ -183,12 +183,12 @@ Shared values:
 Returns what this session may read.
 
 ```json request
-{"v": 10, "id": 1, "op": "session:read", "resource": null}
+{"v": 11, "id": 1, "op": "session:read", "resource": null}
 ```
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 1,
   "result": {"comparison": "demo-a", "generation": 1, "scopes": ["session:read", "diff:read"]}
 }
@@ -199,12 +199,12 @@ Returns what this session may read.
 Returns the changed files, one page at a time. `after` is the number of files already received, so the first request uses 0. A page holds as many files as fit in one reply.
 
 ```json request
-{"v": 10, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
+{"v": 11, "id": 2, "op": "diff:manifest", "resource": "demo-a", "generation": 1, "after": 0}
 ```
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 2,
   "result": {
     "id": "demo-a",
@@ -265,7 +265,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 15,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -278,7 +278,7 @@ Returns one file of the list. `open` is `false` for an ordinary read. Set it to 
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 15,
   "result": {
     "id": "demo-a",
@@ -338,7 +338,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 18,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -351,7 +351,7 @@ This is the last page of a file with 2,060 rows. The file is closed, so `open` i
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 18,
   "result": {
     "id": "demo-a",
@@ -410,7 +410,7 @@ The diff is always complete and correct, but not always the shortest. Above 2,00
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 21,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -423,7 +423,7 @@ The diff is always complete and correct, but not always the shortest. Above 2,00
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 21,
   "result": {
     "id": "demo-a",
@@ -518,7 +518,7 @@ Only the first difference is shown. The rest of the line can contain more.
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 9,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -531,7 +531,7 @@ Only the first difference is shown. The rest of the line can contain more.
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 9,
   "result": {
     "id": "demo-a",
@@ -566,7 +566,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 10,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -579,7 +579,7 @@ The content was not loaded. `size` is in bytes, and `oid` is the Git object ID. 
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 10,
   "result": {
     "id": "demo-a",
@@ -600,7 +600,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 17,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -613,7 +613,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 17,
   "result": {
     "id": "demo-a",
@@ -653,7 +653,7 @@ Loading it on request:
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 3,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -666,7 +666,7 @@ Loading it on request:
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 3,
   "result": {
     "id": "demo-a",
@@ -687,7 +687,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 5,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -700,7 +700,7 @@ The raw bytes of each target. The link is never followed.
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 5,
   "result": {
     "id": "demo-a",
@@ -717,7 +717,7 @@ The recorded commit of a submodule.
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 16,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -730,7 +730,7 @@ The recorded commit of a submodule.
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 16,
   "result": {
     "id": "demo-a",
@@ -751,7 +751,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json request
 {
-  "v": 10,
+  "v": 11,
   "id": 8,
   "op": "diff:detail",
   "resource": "demo-a",
@@ -764,7 +764,7 @@ The content is the same and only the name or mode changed, or the file changed t
 
 ```json reply
 {
-  "v": 10,
+  "v": 11,
   "id": 8,
   "result": {"id": "demo-a", "generation": 1, "fileId": "f6", "detail": {"kind": "metadata"}}
 }
@@ -790,7 +790,7 @@ Returns unchanged lines that the detail of a text file leaves out, for example b
 
 ```json context_request
 {
-  "v": 10,
+  "v": 11,
   "id": 21,
   "op": "context:read",
   "resource": "65656565656565656565656565656565",
@@ -805,7 +805,7 @@ Returns unchanged lines that the detail of a text file leaves out, for example b
 
 ```json context_reply
 {
-  "v": 10,
+  "v": 11,
   "id": 21,
   "result": {
     "id": "65656565656565656565656565656565",
@@ -836,7 +836,7 @@ The rows have the shape of the rows in a [text](#text) detail, and are the compl
 
 ```json context_request
 {
-  "v": 10,
+  "v": 11,
   "id": 22,
   "op": "context:read",
   "resource": "65656565656565656565656565656565",
@@ -851,7 +851,7 @@ The rows have the shape of the rows in a [text](#text) detail, and are the compl
 
 ```json context_reply
 {
-  "v": 10,
+  "v": 11,
   "id": 22,
   "result": {
     "id": "65656565656565656565656565656565",
@@ -876,11 +876,11 @@ The limit bounds work and reading in bulk. It does not protect lines that a view
 Reads the staged changes, the working copy, or both again, for the same comparison. Everything chosen at the start stays: the folder, and the commit on the other side even if its branch has moved. The request says only which `generation` is shown now, and has no other parameter. Nothing refreshes a comparison unless this request is sent.
 
 ```json refresh_request
-{"v": 10, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
+{"v": 11, "id": 19, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 1}
 ```
 
 ```json refresh_reply
-{"v": 10, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
+{"v": 11, "id": 19, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "refreshed"}}
 ```
 
 After `refreshed`, the generation is exactly the next one. The earlier list, its file IDs and its details are no longer valid, so start again with `diff:manifest`.
@@ -888,11 +888,11 @@ After `refreshed`, the generation is exactly the next one. The earlier list, its
 A refresh that fails for an ordinary reason is a normal reply with the same generation. The earlier comparison stays complete, and reading it can continue, also in the middle of a long diff:
 
 ```json refresh_request
-{"v": 10, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
+{"v": 11, "id": 20, "op": "diff:refresh", "resource": "65656565656565656565656565656565", "generation": 2}
 ```
 
 ```json refresh_reply
-{"v": 10, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
+{"v": 11, "id": 20, "result": {"id": "65656565656565656565656565656565", "generation": 2, "outcome": "unsupported"}}
 ```
 
 | `outcome` | Meaning |

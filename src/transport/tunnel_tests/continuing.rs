@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 const CHALLENGE: &str = "/api/session/challenge";
 const CONTINUE: &str = "/api/session/continue";
 const RPC: &str = "/api/rpc";
-const SUMMARY: &str = r#"{"v":10,"id":1,"op":"session:read","resource":null}"#;
+const SUMMARY: &str = r#"{"v":11,"id":1,"op":"session:read","resource":null}"#;
 const CONTINUED: &str = "The visitor continued the session after a reload.\n";
 
 struct Visitor {

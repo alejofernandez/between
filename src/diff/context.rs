@@ -1,6 +1,6 @@
 //! The unchanged lines that the hunks of a text diff leave out.
 use super::{DiffError, DiffLine, FileChange, Hunk, LineKind};
-use crate::repository::{CapturedContent, CapturedEntry};
+use crate::repository::{CapturedContent, CapturedEntry, CapturedEntryKind};
 
 /// The lines of one side, with their endings. An absent side has none.
 fn lines(entry: Option<&CapturedEntry>) -> Result<impl Iterator<Item = &[u8]>, DiffError> {
@@ -21,6 +21,32 @@ fn end(hunk: &Hunk<'_>) -> (usize, usize) {
 }
 
 impl<'a> FileChange<'a> {
+    /// All lines of one side, without their line feeds. `None` if the file has
+    /// no text diff, or this side has no content here.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn text_lines(&self, new: bool) -> Option<Vec<&'a [u8]>> {
+        let regular = |entry: &CapturedEntry| {
+            matches!(
+                entry.kind(),
+                CapturedEntryKind::Regular | CapturedEntryKind::Executable
+            )
+        };
+        let text = |entry: &CapturedEntry| match entry.content() {
+            CapturedContent::Bytes(bytes) => super::looks_like_text(bytes),
+            _ => false,
+        };
+        if !self.content_changed() || !self.sides().all(|side| regular(side) && text(side)) {
+            return None;
+        }
+        let entry = if new { self.target } else { self.base }?;
+        let lines = lines(Some(entry)).ok()?;
+        Some(
+            lines
+                .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
+                .collect(),
+        )
+    }
+
     /// The number of unchanged lines after the last of `hunks`, which are all
     /// hunks of this file.
     pub(crate) fn rest(&self, hunks: &[Hunk<'_>]) -> Result<usize, DiffError> {

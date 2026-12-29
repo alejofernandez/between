@@ -7,7 +7,7 @@ use std::collections::HashSet;
 const CHALLENGE: &str = "/api/session/challenge";
 const CONTINUE: &str = "/api/session/continue";
 const RPC: &str = "/api/rpc";
-const SUMMARY: &str = r#"{"v":10,"id":1,"op":"session:read","resource":null}"#;
+const SUMMARY: &str = r#"{"v":11,"id":1,"op":"session:read","resource":null}"#;
 const SHARING_WITH_CODE: &str =
     "You are sharing Synthetic title with whoever opens this link and types the code first.\n";
 const CODE_LINE: &str = "The visitor must type this code: ";

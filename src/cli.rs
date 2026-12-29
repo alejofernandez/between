@@ -43,9 +43,15 @@ Options:
                        (only in a build with the tunnel feature)
   --confirm            With --public: the visitor must also type a code that only
                        this terminal shows
-  --ticket-ttl TIME    Ticket lifetime (default 60s, with --public 10m, maximum 10m)
+  --review             Let the reviewer comment on lines and send feedback once.
+                       Standard output then has only the feedback, and standard
+                       error the launch URL. Exit code 3 means no feedback. Not
+                       with --demo or --public
+  --ticket-ttl TIME    Ticket lifetime (default 60s, with --public or --review 10m,
+                       maximum 10m)
   --session-ttl TIME   Absolute session lifetime (default 2h, maximum 24h)
-  --idle-timeout TIME  Inactivity timeout (default 15m, maximum 24h)
+  --idle-timeout TIME  Inactivity timeout (default 15m, with --review none, maximum
+                       24h)
   --help               Show this help
   --version            Show the package version
 
@@ -62,11 +68,14 @@ pub struct SessionOptions {
     pub open: bool,
     pub public: bool,
     pub confirm: bool,
+    pub review: bool,
     pub limits: TimeLimits,
 }
 
 const INVALID: &str = "unsupported arguments or invalid option value";
 const CONFIRM_ALONE: &str = "--confirm needs --public";
+const REVIEW_LOCAL: &str = "--review is not available together with --public yet";
+const REVIEW_DEMO: &str = "--review needs a repository and is not available with --demo";
 const NO_REPOSITORY: &str = "opening a repository is available only on macOS";
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, &'static str> {
@@ -92,6 +101,7 @@ fn parse_on(
         open: false,
         public: false,
         confirm: false,
+        review: false,
         limits: TimeLimits::default(),
     };
     let (mut repo, mut mode, mut git_dir, mut common_dir) = (None, None, None, None);
@@ -110,6 +120,7 @@ fn parse_on(
             "--open" => session.open = true,
             "--public" => session.public = true,
             "--confirm" => session.confirm = true,
+            "--review" => session.review = true,
             "--ticket-ttl" => session.limits.ticket = duration(args.next(), 600)?,
             "--session-ttl" => session.limits.absolute = duration(args.next(), 86400)?,
             "--idle-timeout" => session.limits.idle = duration(args.next(), 86400)?,
@@ -127,18 +138,35 @@ fn parse_on(
         }
         seen.push(arg);
     }
+    let given = |option: &str| seen.iter().any(|arg| arg == option);
+    if session.review {
+        if session.public {
+            return Err(REVIEW_LOCAL);
+        }
+        if given("--demo") {
+            return Err(REVIEW_DEMO);
+        }
+        // A review waits for a person who reads and writes. One time limit is
+        // enough, because the page can warn before it.
+        if !given("--ticket-ttl") {
+            session.limits.ticket = Duration::from_secs(600);
+        }
+        if !given("--idle-timeout") {
+            session.limits.idle = session.limits.absolute;
+        }
+    }
     if session.public {
         if !tunnel {
             return Err(NO_TUNNEL);
         }
         // A person who receives a link needs longer than a local browser.
-        if !seen.iter().any(|arg| arg == "--ticket-ttl") {
+        if !given("--ticket-ttl") {
             session.limits.ticket = Duration::from_secs(600);
         }
     } else if session.confirm {
         return Err(CONFIRM_ALONE);
     }
-    if seen.iter().any(|arg| arg == "--demo") {
+    if given("--demo") {
         let repository = [
             "--repo",
             "--mode",
@@ -440,6 +468,39 @@ mod tests {
             vec!["--public", "--confirm=123456"],
         ] {
             assert_eq!(parse(&args, true).err(), Some(INVALID), "{args:?}");
+        }
+    }
+
+    // US-073, SR-44: only this option makes a review, with its own defaults.
+    #[test]
+    fn a_review_is_explicit_and_only_for_a_local_repository() {
+        for (args, ticket, absolute, idle) in [
+            (vec!["--review"], 600, 7200, 7200),
+            (vec!["HEAD", "WORK", "--review", "--open"], 600, 7200, 7200),
+            (vec!["--review", "--session-ttl", "3h"], 600, 10800, 10800),
+            (vec!["--idle-timeout", "15m", "--review"], 600, 7200, 900),
+            (vec!["--review", "--ticket-ttl", "60s"], 60, 7200, 7200),
+        ] {
+            let (_, session) = repository(&words(&args)).unwrap();
+            assert!(session.review && !session.public, "{args:?}");
+            let limits = session.limits;
+            let seconds = [limits.ticket, limits.absolute, limits.idle].map(|d| d.as_secs());
+            assert_eq!(seconds, [ticket, absolute, idle], "{args:?}");
+        }
+        let (_, session) = repository(&words(&["HEAD", "WORK"])).unwrap();
+        assert!(!session.review);
+        for (args, message) in [
+            (vec!["--review", "--public"], REVIEW_LOCAL),
+            (vec!["--public", "--confirm", "--review"], REVIEW_LOCAL),
+            (vec!["--demo", "--review"], REVIEW_DEMO),
+            (vec!["--demo", "--public", "--review"], REVIEW_LOCAL),
+            (vec!["--review", "--review"], INVALID),
+            (vec!["--review=yes"], INVALID),
+        ] {
+            for tunnel in [false, true] {
+                let parsed = parse_on(words(&args).into_iter(), true, tunnel);
+                assert_eq!(parsed.err(), Some(message), "{args:?}");
+            }
         }
     }
 

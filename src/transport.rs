@@ -44,6 +44,9 @@ const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
 const STYLESHEET: &str = include_str!("web/style.css");
 const REDEEM: &str = "/api/session/redeem";
 const RPC: &str = "/api/rpc";
+/// Not an operation of the RPC route, so nothing that the viewer asks for can
+/// reach it (ADR 0042).
+const REVIEW: &str = "/api/review";
 #[cfg(target_os = "macos")]
 const LAUNCH_FAILED: &str = "browser launch failed";
 const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
@@ -54,6 +57,8 @@ mod file_limit;
 mod name;
 #[cfg(unix)]
 mod repository;
+#[cfg(unix)]
+mod review;
 #[cfg(feature = "tunnel")]
 mod shared;
 #[cfg(feature = "tunnel")]
@@ -113,6 +118,15 @@ impl Backend {
             Self::Demo(manager) => manager.poll(),
             #[cfg(unix)]
             Self::Repository(manager) => manager.poll(),
+        }
+    }
+
+    /// Whether the page may ask for the route of the review. No authorization.
+    fn is_review(&self) -> bool {
+        match self {
+            Self::Demo(_) => false,
+            #[cfg(unix)]
+            Self::Repository(manager) => manager.is_review(),
         }
     }
 
@@ -223,6 +237,17 @@ pub enum Mode {
     Direct,
 }
 
+/// How an invocation without an error ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// A session for reading, with the reason.
+    Reading(&'static str),
+    /// The report of a review was written to standard output.
+    Feedback,
+    /// A review that ended without feedback, with the reason.
+    NoFeedback(&'static str),
+}
+
 /// Run the standalone synthetic demo with the selected lifetime and launch
 /// options. With `public`, it is shared through a tunnel without a local listener,
 /// and with `confirm` the visitor must also type a code.
@@ -249,21 +274,35 @@ pub fn run_repository(
     open: bool,
     public: bool,
     confirm: bool,
-) -> Result<&'static str, String> {
+    review: bool,
+) -> Result<Ended, String> {
     let environment = UserEnvironment::of_this_process();
     block_on(async {
         if public {
-            return tunnel::share_repository(options, environment, limits, open, confirm).await;
+            if review {
+                return Err("--review is not available together with --public".into());
+            }
+            return tunnel::share_repository(options, environment, limits, open, confirm)
+                .await
+                .map(Ended::Reading);
+        }
+        let output = (&mut io::stdout().lock(), &mut io::stderr());
+        let interrupt = interrupt_signal()?;
+        if review {
+            let capture =
+                move |cancelled: &_| repository::capture(&options, &environment, cancelled);
+            return review::run(capture, interrupt, limits, open, output, open_browser).await;
         }
         repository::run(
             move |cancelled| repository::capture(&options, &environment, cancelled),
-            interrupt_signal()?,
+            interrupt,
             limits,
             open,
-            (&mut io::stdout().lock(), &mut io::stderr()),
+            output,
             open_browser,
         )
         .await
+        .map(Ended::Reading)
     })
 }
 
@@ -274,7 +313,8 @@ pub fn run_repository(
     _: bool,
     _: bool,
     _: bool,
-) -> Result<&'static str, String> {
+    _: bool,
+) -> Result<Ended, String> {
     Err("opening a repository is unsupported on this platform".into())
 }
 
@@ -368,6 +408,8 @@ async fn serve_loop(
 ) -> Result<&'static str, &'static str> {
     tokio::pin!(interrupt);
     let mut connections = JoinSet::new();
+    // Whether the connection that sent the feedback is done with its reply.
+    let mut answered = false;
     let mut timer = interval(Duration::from_millis(50));
     let result = loop {
         tokio::select! {
@@ -382,7 +424,7 @@ async fn serve_loop(
                     Err(_) => break Err("session unavailable"),
                 }
             }
-            _ = connections.join_next(), if !connections.is_empty() => {},
+            Some(ended) = connections.join_next() => answered |= ended.unwrap_or(false),
             accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                 match accepted {
                     Ok((socket, _)) => { connections.spawn(serve(socket, Arc::clone(&server))); }
@@ -391,9 +433,24 @@ async fn serve_loop(
             }
         }
     };
-    let _ = server.sessions.revoke();
+    // What the session says counts: an interruption can come after the feedback.
+    let sent = server.sessions.revoke() == Ok(EndReason::FeedbackSent);
     drop(listener);
+    if sent && !answered {
+        // Every connection ends by itself within this time.
+        let reply = async {
+            while let Some(ended) = connections.join_next().await {
+                if ended.unwrap_or(false) {
+                    break;
+                }
+            }
+        };
+        let _ = timeout(CONNECTION_TIMEOUT, reply).await;
+    }
     connections.shutdown().await;
+    if sent {
+        return Ok(termination_message(EndReason::FeedbackSent));
+    }
     result
 }
 
@@ -427,6 +484,8 @@ fn termination_message(reason: EndReason) -> &'static str {
         EndReason::Revoked => "session revoked",
         EndReason::CredentialFailure => "credential generation failed",
         EndReason::InvalidDeadline => "invalid session deadline",
+        EndReason::FeedbackSent => "feedback received",
+        EndReason::RefusedFeedback => "too many wrong requests to send feedback",
         #[cfg(feature = "tunnel")]
         EndReason::WrongCodes => "too many wrong codes",
     }
@@ -517,12 +576,23 @@ async fn open_browser(_: String) -> Result<(), &'static str> {
     Err("browser launch is unsupported on this platform")
 }
 
-async fn serve(socket: TcpStream, server: Arc<Server>) {
+/// Returns whether this connection carried the feedback that the session took.
+async fn serve(socket: TcpStream, server: Arc<Server>) -> bool {
     let refreshing = Arc::new(AtomicBool::new(false));
     let admitted = Arc::clone(&refreshing);
-    let service = service_fn(move |request| {
+    let sent = Arc::new(AtomicBool::new(false));
+    let carried = Arc::clone(&sent);
+    let service = service_fn(move |request: Request<hyper::body::Incoming>| {
         let (server, admitted) = (Arc::clone(&server), Arc::clone(&admitted));
-        async move { Ok::<_, Infallible>(server.handle(request, &admitted).await) }
+        let carried = Arc::clone(&carried);
+        async move {
+            let review = request.uri().path() == REVIEW;
+            let reply = server.handle(request, &admitted).await;
+            if review && reply.status() == StatusCode::OK {
+                carried.store(true, Ordering::Relaxed);
+            }
+            Ok::<_, Infallible>(reply)
+        }
     });
     let connection = http1::Builder::new()
         .keep_alive(false)
@@ -538,6 +608,7 @@ async fn serve(socket: TcpStream, server: Arc<Server>) {
     if !ended && refreshing.load(Ordering::Relaxed) {
         let _ = timeout(REFRESH_TIMEOUT - CONNECTION_TIMEOUT, connection).await;
     }
+    sent.load(Ordering::Relaxed)
 }
 
 #[derive(Deserialize)]
@@ -586,7 +657,9 @@ impl Server {
         if single_header(request.headers(), HOST) != Some(self.authority.as_str()) {
             return Err(StatusCode::FORBIDDEN);
         }
-        if request.body().size_hint().lower() > MAX_BYTES as u64 {
+        // The review has its own limit, which only its scope opens.
+        let review = request.uri().path() == REVIEW;
+        if !review && request.body().size_hint().lower() > MAX_BYTES as u64 {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
         #[cfg(feature = "tunnel")]
@@ -600,10 +673,11 @@ impl Server {
             (&Method::GET, "/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css") => {
                 Ok(Route::Asset)
             }
-            (&Method::POST, REDEEM | RPC) => self.check_post(request),
-            (_, "/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css" | REDEEM | RPC) => {
-                Err(StatusCode::METHOD_NOT_ALLOWED)
-            }
+            (&Method::POST, REDEEM | RPC | REVIEW) => self.check_post(request),
+            (
+                _,
+                "/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css" | REDEEM | RPC | REVIEW,
+            ) => Err(StatusCode::METHOD_NOT_ALLOWED),
             _ => Err(StatusCode::NOT_FOUND),
         }
     }
@@ -618,7 +692,7 @@ impl Server {
         {
             return Err(StatusCode::BAD_REQUEST);
         }
-        if request.uri().path() != RPC {
+        if ![RPC, REVIEW].contains(&request.uri().path()) {
             return Ok(Route::Post { bearer: None });
         }
         let token = single_header(headers, AUTHORIZATION)
@@ -639,12 +713,17 @@ impl Server {
         };
         #[cfg(not(feature = "tunnel"))]
         let more = "";
+        let review = if self.sessions.is_review() {
+            format!(" {origin}{REVIEW}")
+        } else {
+            String::new()
+        };
         let (body, content_type, csp) = match path {
             "/" => (
                 HOST_HTML,
                 "text/html; charset=utf-8",
                 Some(format!(
-                    "{CSP_BASE}; script-src {origin}/host.js; style-src {origin}/style.css; connect-src {origin}{REDEEM} {origin}{RPC}{more}; frame-src {origin}/viewer; frame-ancestors 'none'"
+                    "{CSP_BASE}; script-src {origin}/host.js; style-src {origin}/style.css; connect-src {origin}{REDEEM} {origin}{RPC}{more}{review}; frame-src {origin}/viewer; frame-ancestors 'none'"
                 )),
             ),
             "/viewer" => (
@@ -686,6 +765,9 @@ impl Server {
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         let path = request.uri().path().to_owned();
+        if path == REVIEW {
+            return self.review(request, bearer).await;
+        }
         let body = match Limited::new(request.into_body(), MAX_BYTES).collect().await {
             Ok(body) => body.to_bytes(),
             Err(error_value) if error_value.is::<http_body_util::LengthLimitError>() => {
@@ -737,6 +819,11 @@ impl Server {
             Ok(Ok(reply)) => self.deliver_rpc(&token, reply),
             _ => error(StatusCode::FORBIDDEN),
         }
+    }
+
+    #[cfg(not(unix))]
+    async fn review<B>(&self, _: Request<B>, _: Option<String>) -> Reply {
+        error(StatusCode::FORBIDDEN)
     }
 
     fn prepare_rpc(

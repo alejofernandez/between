@@ -211,14 +211,22 @@ impl RepositorySessionManager {
                         scopes,
                         generation,
                     },
-                ) => wire::session_reply(
-                    *id,
-                    &comparison_id,
-                    generation,
-                    &scopes,
-                    &wire::Budget::new(&self.lifecycle.cancelled),
-                )
-                .map_err(RepositorySessionError::from),
+                ) => {
+                    // The page of a reviewer warns before the end.
+                    let review = match self.is_review() {
+                        true => Some(self.lifecycle.remaining()?),
+                        false => None,
+                    };
+                    wire::session_reply(
+                        *id,
+                        &comparison_id,
+                        generation,
+                        &scopes,
+                        review,
+                        &wire::Budget::new(&self.lifecycle.cancelled),
+                    )
+                    .map_err(RepositorySessionError::from)
+                }
                 (RpcRequest::Manifest { .. }, RepositoryResponse::Manifest { bytes, .. })
                 | (RpcRequest::Detail { .. }, RepositoryResponse::Detail { bytes, .. })
                 | (RpcRequest::Context { .. }, RepositoryResponse::Context { bytes, .. }) => {

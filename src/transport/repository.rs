@@ -6,7 +6,7 @@ use crate::repository::{
     RepositoryLayout, RepositoryReader, SnapshotComparison, SnapshotEndpoint, SnapshotOwner,
     split_steps,
 };
-use crate::session::{RepositorySessionManager, Scope, TimeLimits};
+use crate::session::{EndpointNames, RepositorySessionManager, Scope, TimeLimits};
 use std::fmt::Write as _;
 use std::future::Future;
 use std::io::Write;
@@ -27,11 +27,16 @@ const NAME_LIMIT: usize = 154;
 pub(super) const MORE_IGNORED: &str = "Git may ignore files that this comparison shows: Between \
      does not follow includes in your Git configuration, or variables that replace it.";
 
+/// The one error of a capture that is an end chosen by the person.
+pub(super) const INTERRUPTED: &str = "interrupted before the comparison was ready";
+
 pub(super) struct Captured {
-    owner: SnapshotOwner,
-    text: String,
+    pub(super) owner: SnapshotOwner,
+    pub(super) text: String,
+    /// What the person typed for both endpoints.
+    pub(super) names: EndpointNames,
     /// Whether to say `MORE_IGNORED` before the link.
-    more_ignored: bool,
+    pub(super) more_ignored: bool,
 }
 
 #[cfg(feature = "tunnel")]
@@ -91,6 +96,10 @@ pub(super) fn capture(
     Ok(Captured {
         owner,
         text,
+        names: EndpointNames {
+            base: base.to_vec(),
+            target: target.to_vec(),
+        },
         more_ignored,
     })
 }
@@ -114,7 +123,7 @@ where
         signal = interrupt.as_mut() => {
             cancelled.store(true, Ordering::Relaxed);
             signal?;
-            return Err("interrupted before the comparison was ready".into());
+            return Err(INTERRUPTED.into());
         }
         result = worker => result.map_err(|_| "comparison capture failed")??,
     };
@@ -140,6 +149,7 @@ where
             owner,
             text,
             more_ignored,
+            names: _,
         } = captured;
         if more_ignored {
             writeln!(notices, "{MORE_IGNORED}").map_err(|_| "launch output failed")?;

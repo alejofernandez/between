@@ -942,6 +942,7 @@ mod context;
 mod diff;
 mod open;
 mod refresh;
+mod review;
 
 // SR-08, SR-31, SR-40: a deadline-limited refresh must not renew inactivity.
 #[test]

@@ -55,12 +55,12 @@ function setup() {
   function reply(data) { port.onmessage({ ports: [], data }); }
   handlers.message({ ports: [], data: { v: 1, kind: "probe", nonce: marker }, source: parent, origin: "http://127.0.0.1:12345" });
   reply({ v: 1, kind: "connected" });
-  function summary(generation = 1, ...more) { reply({ v: 10, id: posted.at(-1).id, result: { comparison: "demo-a", generation, scopes: ["session:read", "diff:read", ...more] } }); }
-  function refreshed(outcome, generation, extra = {}) { reply({ v: 10, id: posted.at(-1).id, result: { id: "demo-a", generation, outcome, ...extra } }); }
-  function manifest(overrides = {}) { reply({ v: 10, id: posted.at(-1).id, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files, ...overrides } }); }
+  function summary(generation = 1, ...more) { reply({ v: 11, id: posted.at(-1).id, result: { comparison: "demo-a", generation, scopes: ["session:read", "diff:read", ...more] } }); }
+  function refreshed(outcome, generation, extra = {}) { reply({ v: 11, id: posted.at(-1).id, result: { id: "demo-a", generation, outcome, ...extra } }); }
+  function manifest(overrides = {}) { reply({ v: 11, id: posted.at(-1).id, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files, ...overrides } }); }
   function detail(overrides = {}) {
     const request = posted.at(-1), file = fixture.find(file => file.id === request.fileId);
-    reply({ v: 10, id: request.id, result: { id: "demo-a", generation: request.generation, fileId: request.fileId, detail: file.detail, ...overrides } });
+    reply({ v: 11, id: request.id, result: { id: "demo-a", generation: request.generation, fileId: request.fileId, detail: file.detail, ...overrides } });
   }
   return { channel, port, posted, callbacks, progresses, delays, timers, waits, refreshed, reply, summary, manifest, detail, set during(action) { during = action; }, get currentData() { return currentData; } };
 }
@@ -144,7 +144,7 @@ test("viewer closes when a reply does not match the list", () => {
 
 test("viewer rejects stale request ID and invalid generation", () => {
   const stale = setup(); stale.summary();
-  stale.reply({ v: 10, id: 1, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files } });
+  stale.reply({ v: 11, id: 1, result: { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files } });
   assert.equal(stale.callbacks.at(-1), "closed");
   const invalid = setup(); invalid.summary(); invalid.manifest({ generation: -1 });
   assert.equal(invalid.callbacks.at(-1), "closed");
@@ -349,7 +349,7 @@ test("a refresh needs the scope, and is sent after the present request", () => {
   busy.detail({ detail: emptyText });
   busy.channel.refresh(); busy.channel.selectFile("f1"); busy.channel.readComparison();
   assert.equal(busy.posted.length, pending + 1, "one request, and nothing else meanwhile");
-  assert.deepEqual({ ...busy.posted.at(-1) }, { v: 10, id: pending + 1, op: "diff:refresh", resource: "demo-a", generation: 1 });
+  assert.deepEqual({ ...busy.posted.at(-1) }, { v: 11, id: pending + 1, op: "diff:refresh", resource: "demo-a", generation: 1 });
   assert.equal(busy.delays.at(-1), 36000);
   assert.deepEqual([...new Set(busy.delays.slice(1, -1))], [6000]);
 });
@@ -363,7 +363,7 @@ test("the earlier comparison stays visible until the refreshed list is complete"
   assert.ok(shown());
   viewer.refreshed("refreshed", 2);
   assert.ok(shown());
-  assert.deepEqual({ ...viewer.posted.at(-1) }, { v: 10, id: viewer.posted.length, op: "diff:manifest", resource: "demo-a", generation: 2, after: 0 });
+  assert.deepEqual({ ...viewer.posted.at(-1) }, { v: 11, id: viewer.posted.length, op: "diff:manifest", resource: "demo-a", generation: 2, after: 0 });
   viewer.manifest({ generation: 2, total: 2, files: listFiles([">0"]) });
   assert.ok(shown(), "not a partial list");
   assert.equal(viewer.posted.at(-1).after, 1);
@@ -461,7 +461,7 @@ function gappy(...scopes) {
   viewer.lines = (context, extra = {}) => {
     const { id, generation, fileId, start, count } = viewer.posted.at(-1);
     context ??= { kind: "lines", rows: Array.from({ length: count }, (_, index) => unchanged(start + index)) };
-    viewer.reply({ v: 10, id, result: { id: "demo-a", generation, fileId, start, context, ...extra } });
+    viewer.reply({ v: 11, id, result: { id: "demo-a", generation, fileId, start, context, ...extra } });
   };
   // Copied, because the arrays of the viewer belong to its own context.
   viewer.gap = id => { const gap = viewer.currentData.detail.context.get(id); return [gap.above, gap.below].map(pages => Array.from(pages, rows => Array.from(rows, row => row.new)).flat()); };
@@ -472,7 +472,7 @@ test("shown lines are requested at an edge of a gap and kept apart from the diff
   const viewer = gappy();
   const original = viewer.currentData.detail.detail;
   viewer.channel.showLines(1, "end", 2);
-  assert.deepEqual({ ...viewer.posted.at(-1) }, { v: 10, id: 4, op: "context:read", resource: "demo-a", generation: 1, fileId: "f1", open: false, start: 19, count: 2, edge: "end" });
+  assert.deepEqual({ ...viewer.posted.at(-1) }, { v: 11, id: 4, op: "context:read", resource: "demo-a", generation: 1, fileId: "f1", open: false, start: 19, count: 2, edge: "end" });
   assert.equal(viewer.callbacks.at(-1), "loading");
   viewer.channel.showLines(1, "end", 2); viewer.channel.loadMore();
   assert.equal(viewer.posted.length, 4, "one request at a time");
@@ -583,7 +583,7 @@ function panel(count = 8, change = {}, ...scopes) {
   viewer.lines = context => {
     const { id, generation, fileId, start, count: lines } = viewer.posted.at(-1);
     context ??= { kind: "lines", rows: Array.from({ length: lines }, (_, index) => unchanged(start + index)) };
-    viewer.reply({ v: 10, id, result: { id: "demo-a", generation, fileId, start, context } });
+    viewer.reply({ v: 11, id, result: { id: "demo-a", generation, fileId, start, context } });
   };
   return viewer;
 }
@@ -699,7 +699,7 @@ test("a reply for another file closes the viewer", () => {
     raw.want(["f3"]); ask(raw);
     if (viewer.currentData.kept) viewer.detail(gapped(0));
     const { id, op } = viewer.posted.at(-1);
-    viewer.reply({ v: 10, id, result: op === "context:read" ? { id: "demo-a", generation: 1, fileId: "f2", start: 19, context: { kind: "lines", rows: [unchanged(19), unchanged(20)] } } :
+    viewer.reply({ v: 11, id, result: op === "context:read" ? { id: "demo-a", generation: 1, fileId: "f2", start: 19, context: { kind: "lines", rows: [unchanged(19), unchanged(20)] } } :
       { id: "demo-a", generation: 1, fileId: "f2", ...gapped(viewer.posted.at(-1).after) } });
     assert.equal(viewer.callbacks.at(-1), "closed");
   }

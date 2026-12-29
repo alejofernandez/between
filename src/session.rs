@@ -45,6 +45,8 @@ pub enum Scope {
     DiffRead,
     ContextRead,
     DiffRefresh,
+    /// Send the feedback of a review, once. Only `--review` grants it.
+    ReviewSend,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,6 +137,10 @@ pub enum EndReason {
     Revoked,
     CredentialFailure,
     InvalidDeadline,
+    /// The session took the feedback of the reviewer.
+    FeedbackSent,
+    /// Too many wrong requests to send feedback.
+    RefusedFeedback,
     /// Every attempt to type the code was used up.
     #[cfg(feature = "tunnel")]
     WrongCodes,
@@ -401,6 +407,17 @@ impl Lifecycle {
         Ok(Credential(bytes))
     }
 
+    /// Whole seconds until the end of an active session, without the limit for
+    /// inactivity.
+    #[cfg(unix)]
+    fn remaining(&self) -> Result<u64, Error> {
+        let now = (self.clock)();
+        match &*self.lock()? {
+            State::Active { absolute, .. } => Ok(absolute.saturating_duration_since(now).as_secs()),
+            _ => Err(Error::Denied),
+        }
+    }
+
     fn check_active(&self, state: &mut State, presented: &str, now: Instant) -> Result<(), Error> {
         self.expire(state, now);
         match state {
@@ -555,6 +572,9 @@ mod diff_wire;
 pub(crate) use demo_rpc::RpcRequest;
 pub use demo_rpc::{DemoWork, RpcRequest as DemoRpcRequest};
 
+#[cfg(unix)]
+pub(crate) mod review;
+
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;
@@ -563,6 +583,6 @@ mod tests;
 mod repository_session;
 #[cfg(unix)]
 pub use repository_session::{
-    Edge, RefreshOutcome, RepositoryRequest, RepositoryResponse, RepositorySessionError,
-    RepositorySessionManager,
+    Edge, EndpointNames, RefreshOutcome, RepositoryRequest, RepositoryResponse,
+    RepositorySessionError, RepositorySessionManager, ReviewError,
 };

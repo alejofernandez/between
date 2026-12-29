@@ -33,14 +33,14 @@ fn session(scopes: &[Scope]) -> (Repo, Arc<RepositorySessionManager>, String, Te
 
 fn read(id: &str, generation: u64, start: u32, count: u32) -> RpcRequest {
     serde_json::from_value(json!({
-        "v": 10, "id": 7, "op": "context:read", "resource": id, "generation": generation,
+        "v": 11, "id": 7, "op": "context:read", "resource": id, "generation": generation,
         "fileId": "f1", "open": false, "start": start, "count": count, "edge": "start",
     }))
     .unwrap()
 }
 
 fn other(id: &str, op: &str, generation: u64) -> RpcRequest {
-    let mut request = json!({"v": 10, "id": 7, "op": op, "resource": id, "generation": generation});
+    let mut request = json!({"v": 11, "id": 7, "op": op, "resource": id, "generation": generation});
     if op != "diff:refresh" {
         request["after"] = json!(0);
     }
@@ -160,7 +160,7 @@ fn denied_requests_are_charged_only_for_work() {
     let (_repo, manager, token, _) = session(SCOPES);
     let id = manager.comparison_id.clone();
     // Over the hunk, after the last line, and a file that is not listed.
-    let mut unlisted = json!({"v": 10, "id": 7, "op": "context:read", "resource": id, "generation": 1, "fileId": "f2", "open": false, "start": 1, "count": 100, "edge": "end"});
+    let mut unlisted = json!({"v": 11, "id": 7, "op": "context:read", "resource": id, "generation": 1, "fileId": "f2", "open": false, "start": 1, "count": 100, "edge": "end"});
     for request in [
         read(&id, 1, 550, 100),
         read(&id, 1, 700, 100),
@@ -355,7 +355,7 @@ fn a_closed_file_that_changed_is_unavailable_and_still_charged() {
     let id = manager.comparison_id.clone();
     let request = |open: bool| -> RpcRequest {
         serde_json::from_value(json!({
-            "v": 10, "id": 7, "op": "context:read", "resource": id, "generation": 1,
+            "v": 11, "id": 7, "op": "context:read", "resource": id, "generation": 1,
             "fileId": "f1", "open": open, "start": 1, "count": 500, "edge": "end",
         }))
         .unwrap()

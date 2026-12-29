@@ -16,7 +16,7 @@ fn staged() -> (Repo, ObjectId) {
 }
 
 fn call(id: &str, op: &str, generation: u64) -> RpcRequest {
-    let mut request = json!({"v": 10, "id": 7, "op": op, "resource": id, "generation": generation});
+    let mut request = json!({"v": 11, "id": 7, "op": op, "resource": id, "generation": generation});
     if op != "diff:refresh" {
         request["after"] = json!(0);
     }
@@ -40,7 +40,7 @@ fn rpc(
 
 fn reply(id: &str, generation: u64, outcome: &str) -> Result<Value, Error> {
     Ok(
-        json!({"v": 10, "id": 7, "result": {"id": id, "generation": generation, "outcome": outcome}}),
+        json!({"v": 11, "id": 7, "result": {"id": id, "generation": generation, "outcome": outcome}}),
     )
 }
 

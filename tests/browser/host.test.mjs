@@ -78,7 +78,7 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
       if (path === "/api/session/redeem") return jsonResponse({ token });
       pending = options.signal;
       return rpc ? rpc(options) : jsonResponse({
-        v: 10, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read"] },
+        v: 11, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read"] },
       });
     },
   };
@@ -147,7 +147,7 @@ test("launch clears fragment, iframe receives only marker and RPC mediates crede
   const channel = connect(host);
   assert.equal(host.sent[0].origin, "*");
   assert.equal(host.sent[0].data.nonce, marker);
-  await channel.request({ v: 10, id: 1, op: "session:read", resource: null });
+  await channel.request({ v: 11, id: 1, op: "session:read", resource: null });
   assert.equal(host.calls[1].path, "/api/rpc");
   assert.equal(host.calls[1].headers.Authorization === "Bearer " + token, true);
   assert.equal(channel.messages[1].result.comparison, "demo-a");
@@ -205,10 +205,10 @@ test("unrelated window cannot bootstrap; duplicate readiness revokes", async () 
 
 test("invalid operation, resource shape and request id stay out of backend", async () => {
   for (const data of [
-    { v: 10, id: 1, op: "other", resource: null },
-    { v: 10, id: 1, op: "diff:read", resource: {} },
-    { v: 10, id: 1, op: "session:read", resource: null, extra: true },
-    { v: 10, id: Number.MAX_SAFE_INTEGER + 1, op: "session:read", resource: null },
+    { v: 11, id: 1, op: "other", resource: null },
+    { v: 11, id: 1, op: "diff:read", resource: {} },
+    { v: 11, id: 1, op: "session:read", resource: null, extra: true },
+    { v: 11, id: Number.MAX_SAFE_INTEGER + 1, op: "session:read", resource: null },
   ]) {
     const host = await setup();
     const channel = connect(host);
@@ -221,7 +221,7 @@ test("invalid operation, resource shape and request id stay out of backend", asy
 test("backend denial revokes the viewer", async () => {
   const host = await setup({ rpc: () => ({ status: 403 }) });
   const channel = connect(host);
-  await channel.request({ v: 10, id: 1, op: "session:read", resource: null });
+  await channel.request({ v: 11, id: 1, op: "session:read", resource: null });
   assert.equal(host.calls.length, 2);
   assert.equal(channel.closed, true);
   assert.equal(host.removed, true);
@@ -232,11 +232,11 @@ test("subsequent load cancels a pending operation and suppresses late response",
   let finish;
   const host = await setup({ rpc: () => new Promise(resolve => { finish = resolve; }) });
   const channel = connect(host);
-  const request = channel.request({ v: 10, id: 1, op: "session:read", resource: null });
+  const request = channel.request({ v: 11, id: 1, op: "session:read", resource: null });
   host.load();
   assert.equal(host.pending.aborted, true);
   finish(jsonResponse({
-    v: 10, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] },
+    v: 11, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] },
   }));
   await request;
   assert.equal(channel.messages.length, 1);
@@ -256,13 +256,13 @@ test("concurrent request and message deserialization failure revoke the channel"
   let finish;
   const host = await setup({ rpc: () => new Promise(resolve => { finish = resolve; }) });
   const channel = connect(host);
-  const request = channel.request({ v: 10, id: 1, op: "session:read", resource: null });
-  await channel.request({ v: 10, id: 2, op: "session:read", resource: null });
+  const request = channel.request({ v: 11, id: 1, op: "session:read", resource: null });
+  await channel.request({ v: 11, id: 2, op: "session:read", resource: null });
   assert.equal(host.pending.aborted, true);
   assert.equal(host.calls.length, 2);
   assert.equal(channel.closed, true);
   finish(jsonResponse({
-    v: 10, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] },
+    v: 11, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] },
   }));
   await request;
   assert.equal(channel.messages.length, 1);
@@ -281,15 +281,15 @@ test("host forwards only a validated bounded manifest and selected detail", asyn
     const call = JSON.parse(options.body);
     const data = call.op === "session:read" ? { comparison:"demo-a", generation:1, scopes:["session:read","diff:read"] } :
       call.op === "diff:manifest" ? result : { id:"demo-a",generation:1,fileId:call.fileId,detail:fixture[0].detail };
-    return jsonResponse({v:10,id:call.id,result:data});
+    return jsonResponse({v:11,id:call.id,result:data});
   }});
   const channel = connect(host);
-  await channel.request({v:10,id:1,op:"session:read",resource:null});
-  await channel.request({v:10,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0});
+  await channel.request({v:11,id:1,op:"session:read",resource:null});
+  await channel.request({v:11,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0});
   assert.equal(channel.messages[2].result.files.length, demoFiles.length);
-  await channel.request({v:10,id:3,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false,after:0});
+  await channel.request({v:11,id:3,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false,after:0});
   assert.equal(channel.messages[3].result.fileId, "f1");
-  await channel.request({v:10,id:4,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f64",open:false,after:0});
+  await channel.request({v:11,id:4,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f64",open:false,after:0});
   assert.equal(channel.closed,true);
   assert.equal(host.calls.length,4);
 });
@@ -303,11 +303,11 @@ test("invalid and oversized responses fail closed without forwarding partial dat
   ]) {
     const host = await setup({ rpc: options => {
       const call = JSON.parse(options.body);
-      return jsonResponse({v:10,id:call.id,result: call.op === "session:read" ? { comparison:"demo-a", generation:1, scopes:["session:read","diff:read"] } : result});
+      return jsonResponse({v:11,id:call.id,result: call.op === "session:read" ? { comparison:"demo-a", generation:1, scopes:["session:read","diff:read"] } : result});
     }});
     const channel = connect(host);
-    await channel.request({v:10,id:1,op:"session:read",resource:null});
-    await channel.request({v:10,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0});
+    await channel.request({v:11,id:1,op:"session:read",resource:null});
+    await channel.request({v:11,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0});
     assert.equal(channel.messages.length, 2);
     assert.equal(channel.closed, true);
     assert.equal(host.removed, true);
@@ -333,11 +333,11 @@ async function connected({ detail, pages, scopes = both, refreshes = [], context
       call.op === "diff:manifest" ? pages.shift() : call.op === "diff:refresh" ? refreshes.shift() :
       call.op === "context:read" ? { id: "demo-a", generation: call.generation, fileId: call.fileId, start: call.start, context: context(call) } :
       { id: "demo-a", generation: call.generation, fileId: call.fileId, detail: detail(call) };
-    return jsonResponse({ v: 10, id: call.id, result });
+    return jsonResponse({ v: 11, id: call.id, result });
   } });
   const channel = connect(host);
   let id = 0;
-  const send = (op, fields = {}) => channel.request({ v: 10, id: ++id, op, resource: op === "session:read" ? null : "demo-a", ...(op === "session:read" ? {} : { generation: 1 }), ...fields });
+  const send = (op, fields = {}) => channel.request({ v: 11, id: ++id, op, resource: op === "session:read" ? null : "demo-a", ...(op === "session:read" ? {} : { generation: 1 }), ...fields });
   await send("session:read");
   return { host, channel,
     session: () => send("session:read"),
@@ -571,7 +571,7 @@ test("host relays a refresh only with its scope, resource and generation", async
   denied(only, 3, "a refresh scope does not allow reading");
   const early = await setup();
   const channel = connect(early);
-  await channel.request({ v: 10, id: 1, op: "diff:refresh", resource: "demo-a", generation: 1 });
+  await channel.request({ v: 11, id: 1, op: "diff:refresh", resource: "demo-a", generation: 1 });
   assert.equal(early.calls.length, 1);
   assert.equal(channel.closed, true, "before the session was read");
 });
@@ -589,21 +589,21 @@ test("closing the page or another request ends a pending refresh", async () => {
   for (const [name, end] of [
     ["page closed", (host, channel) => host.unload()],
     ["time limit", host => host.expire()],
-    ["concurrent request", (host, channel) => channel.request({ v: 10, id: 3, op: "diff:refresh", resource: "demo-a", generation: 1 })],
+    ["concurrent request", (host, channel) => channel.request({ v: 11, id: 3, op: "diff:refresh", resource: "demo-a", generation: 1 })],
   ]) {
     let finish;
     const host = await setup({ rpc: options => {
       const call = JSON.parse(options.body);
-      if (call.op === "session:read") return jsonResponse({ v: 10, id: call.id, result: { comparison: "demo-a", generation: 1, scopes: [...both, "diff:refresh"] } });
+      if (call.op === "session:read") return jsonResponse({ v: 11, id: call.id, result: { comparison: "demo-a", generation: 1, scopes: [...both, "diff:refresh"] } });
       return new Promise((resolve, reject) => { finish = resolve; options.signal.addEventListener("abort", () => reject(new Error("aborted"))); });
     } });
     const channel = connect(host);
-    await channel.request({ v: 10, id: 1, op: "session:read", resource: null });
-    const request = channel.request({ v: 10, id: 2, op: "diff:refresh", resource: "demo-a", generation: 1 });
+    await channel.request({ v: 11, id: 1, op: "session:read", resource: null });
+    const request = channel.request({ v: 11, id: 2, op: "diff:refresh", resource: "demo-a", generation: 1 });
     await tick();
     await end(host, channel);
     assert.equal(host.pending.aborted, true, name);
-    finish(jsonResponse({ v: 10, id: 2, result: refreshed("refreshed", 2) }));
+    finish(jsonResponse({ v: 11, id: 2, result: refreshed("refreshed", 2) }));
     await request;
     assert.equal(channel.closed, true, name);
     assert.equal(channel.messages.length, 2, name);
@@ -693,7 +693,7 @@ test("host relays unchanged lines of each gap and keeps the position in the deta
   await run.context(22, 19); await run.context(42, 19); await run.context(60, 1);
   assert.equal(run.channel.closed, false);
   assert.equal(run.channel.messages.at(-1).result.context.rows[0].text, "line 60");
-  assert.deepEqual(run.host.calls.at(-1).body, { v: 10, id: 9, op: "context:read", resource: "demo-a", generation: 1, fileId: "f1", open: false, start: 60, count: 1, edge: "start" });
+  assert.deepEqual(run.host.calls.at(-1).body, { v: 11, id: 9, op: "context:read", resource: "demo-a", generation: 1, fileId: "f1", open: false, start: 60, count: 1, edge: "start" });
   assert.ok(run.host.delays.every(delay => delay === 5000));
 });
 
@@ -952,7 +952,7 @@ test("generated requests for several files are permitted exactly as in a simple 
         call.op === "diff:refresh" ? pick([refreshed("refreshed", call.generation + 1), refreshed("changed", call.generation)]) :
         call.op === "context:read" ? { ...base, fileId: call.fileId, start: call.start, context: linesOf(call) } :
         { ...base, fileId: call.fileId, detail: severalDetail(call) };
-      return jsonResponse({ v: 10, id: call.id, result });
+      return jsonResponse({ v: 11, id: call.id, result });
     } });
     const channel = connect(host);
     // Mostly requests that could follow, from the position of any file.
@@ -972,7 +972,7 @@ test("generated requests for several files are permitted exactly as in a simple 
     const history = [];
     for (let id = 1; id <= 60 && !channel.closed; id++) {
       const chosen = id === 1 ? { op: "session:read" } : choose();
-      const request = { v: 10, id, resource: chosen.op === "session:read" ? null : "demo-a",
+      const request = { v: 11, id, resource: chosen.op === "session:read" ? null : "demo-a",
         ...(chosen.op === "session:read" ? {} : { generation: model.generation() > 1 && random(200) === 0 ? model.generation() - 1 : model.generation() }), ...chosen };
       history.push(request);
       const permitted = model.permits(request);
@@ -1167,7 +1167,7 @@ test("a reloaded shared page signs the challenge and continues", async () => {
   const text = `between continue-session v1\nhttps://${publicHost}\n${challenge}`;
   assert.equal(await globalThis.crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, verifier, bytes(signature), new TextEncoder().encode(text)), true);
   const channel = connect(next);
-  await channel.request({ v: 10, id: 1, op: "session:read", resource: null });
+  await channel.request({ v: 11, id: 1, op: "session:read", resource: null });
   assert.equal(next.calls[2].headers.Authorization === "Bearer " + token, true);
   // The viewer gets the marker and the replies, as without a key.
   const received = JSON.stringify([next.sent, channel.messages, next.frame.src]);
@@ -1197,7 +1197,7 @@ test("a busy session is asked again for a limited time and keeps the key", async
 
 /** What Between answers when it has no place. It did nothing with the request. */
 const full = () => ({ ...jsonResponse({ error: "request rejected" }), ok: false, status: 503 });
-const summary = { v: 10, id: 1, op: "session:read", resource: null };
+const summary = { v: 11, id: 1, op: "session:read", resource: null };
 
 // US-071. The proof is in the headers, so that Between reads no body without one.
 test("a shared page proves each request in its headers, and a local page only the RPC", async () => {
@@ -1247,7 +1247,7 @@ test("a shared page asks again for a redemption that was not processed, for a li
 
 test("a shared page asks again for an RPC that was not processed, within one time limit", async () => {
   let turns = 3;
-  const { host } = await visited({ rpc: () => turns-- > 0 ? full() : jsonResponse({ v: 10, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] } }) });
+  const { host } = await visited({ rpc: () => turns-- > 0 ? full() : jsonResponse({ v: 11, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] } }) });
   const channel = connect(host);
   const before = host.delays.length;
   const request = channel.request(summary);
@@ -1348,20 +1348,20 @@ test("a failed network keeps the key", async () => {
   assert.equal(host.status.textContent, "Session initialization failed. Reload this page to try again.");
   assert.equal(storage.records.size, 1);
   const during = await visited({ rpc: lost });
-  await connect(during.host).request({ v: 10, id: 1, op: "session:read", resource: null });
+  await connect(during.host).request({ v: 11, id: 1, op: "session:read", resource: null });
   assert.equal(during.host.status.textContent, "Backend unavailable. Reload this page to try again.");
   assert.equal(during.host.removed, true);
   assert.equal(during.storage.records.size, 1);
 });
 
 test("a viewer that breaks a rule or an invalid answer deletes the key", async () => {
-  const summary = { v: 10, id: 1, op: "session:read", resource: null };
+  const summary = { v: 11, id: 1, op: "session:read", resource: null };
   const ends = {
     "wrong marker": host => { host.load(); host.message({ v: 1, kind: "ready", nonce: "wrong" }, [port()]); },
     "second load": host => { host.load(); host.load(); },
     "second bootstrap": host => { connect(host); host.message({ v: 1, kind: "ready", nonce: marker }, [port()]); },
     "unknown operation": host => connect(host).request({ ...summary, op: "session:other" }),
-    "read without a session": host => connect(host).request({ v: 10, id: 1, op: "diff:manifest", resource: "demo-a", generation: 1, after: 0 }),
+    "read without a session": host => connect(host).request({ v: 11, id: 1, op: "diff:manifest", resource: "demo-a", generation: 1, after: 0 }),
     "two at once": host => { const channel = connect(host); void channel.request(summary); return channel.request(summary); },
     "unreadable message": host => connect(host).onmessageerror(),
   };
@@ -1376,7 +1376,7 @@ test("a viewer that breaks a rule or an invalid answer deletes the key", async (
     await settle();
     assert.equal(storage.records.size, 0, name);
   }
-  for (const [name, rpc] of Object.entries({ denied: () => refused(403), invalid: () => jsonResponse({ v: 10, id: 2, result: {} }) })) {
+  for (const [name, rpc] of Object.entries({ denied: () => refused(403), invalid: () => jsonResponse({ v: 11, id: 2, result: {} }) })) {
     const { storage, host } = await visited({ rpc });
     await connect(host).request(summary);
     await settle();
@@ -1401,7 +1401,7 @@ test("a page that lost its session to another one leaves the key to it", async (
   const channel = connect(host);
   const second = await visit(storage);
   assert.ok(second.frame);
-  await channel.request({ v: 10, id: 1, op: "session:read", resource: null });
+  await channel.request({ v: 11, id: 1, op: "session:read", resource: null });
   await settle();
   assert.equal(host.removed, true);
   assert.equal(storage.records.size, 1);
@@ -1521,7 +1521,7 @@ test("a local page uses neither storage nor keys", async () => {
     await settle();
     if (fragment) {
       assert.deepEqual(host.calls[0].body, { ticket });
-      await connect(host).request({ v: 10, id: 1, op: "session:other", resource: null });
+      await connect(host).request({ v: 11, id: 1, op: "session:other", resource: null });
     } else assert.equal(host.status.textContent, "Missing or invalid launch ticket. Start a new Between invocation.");
     host.unload();
     host.show(true);

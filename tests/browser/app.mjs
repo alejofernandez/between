@@ -419,7 +419,7 @@ async function longDiff(page, launch, engine) {
 
   // The working file changed between two pages.
   const answer = (route, call, detail) => route.fulfill({ status: 200, contentType: "application/json",
-    body: JSON.stringify({ v: 10, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
+    body: JSON.stringify({ v: 11, id: call.id, result: { id: "demo-a", generation: 1, fileId: call.fileId, detail } }) });
   backend = async (route, call) => answer(route, call, { kind: "unavailable", reason: "changed" });
   await frame.locator("#read").click();
   await firstPage();
@@ -2905,7 +2905,7 @@ async function generatedBackend(page, total, listed, files) {
     }
     await backend.hold?.(call);
     backend.sentAt[`${call.op}:${call.after ?? call.fileId ?? ""}`] = Date.now();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 10, id: call.id, result }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 11, id: call.id, result }) });
   });
   return backend;
 }
@@ -2973,7 +2973,7 @@ async function contextComparison({ page, frame, engine }) {
     await page.keyboard.press("Enter");
     await status("Showing 20 unchanged lines, 18 to 37");
     const sent = calls.findLast(call => call.op === "context:read");
-    same({ ...sent, id: 0, resource: "" }, { v: 10, id: 0, op: "context:read", resource: "", generation: split ? 1 : 2, fileId: sent.fileId, open: false, start: 18, count: 20, edge: "end" }, "one exact request");
+    same({ ...sent, id: 0, resource: "" }, { v: 11, id: 0, op: "context:read", resource: "", generation: split ? 1 : 2, fileId: sent.fileId, open: false, start: 18, count: 20, edge: "end" }, "one exact request");
     same((await gapsOf(frame))[0], "17 unchanged lines|all", "a shorter gap");
     check(await focusedOn(frame) === "Show all 17 unchanged lines, 1 to 17", "focus on another button of the gap");
     check(await scrollerTop(frame) > 0 && Math.abs(await gapTop() - top) < 1, `the row of the gap stays: ${await scrollerTop(frame)}, ${top} and ${await gapTop()}`);
@@ -3089,7 +3089,7 @@ async function contextComparison({ page, frame, engine }) {
   await page.route("**/api/rpc", async route => {
     const call = route.request().postDataJSON();
     if (call.op !== "context:read") return route.fallback();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 10, id: call.id, result: {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 11, id: call.id, result: {
       id: call.resource, generation: call.generation, fileId: call.fileId, start: call.start, context: { kind: "unavailable", reason: "limit" } } }) });
   });
   const shownRows = await rows.count();
@@ -3359,7 +3359,7 @@ const wholeFunctions = split => async ({ page, frame, engine }) => {
   await page.route("**/api/rpc", async route => {
     const call = route.request().postDataJSON();
     if (call.op !== "context:read" || ++asked !== 2) return route.fallback();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 10, id: call.id, result: {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 11, id: call.id, result: {
       id: call.resource, generation: call.generation, fileId: call.fileId, start: call.start, context: { kind: "wait", seconds } } }) });
   });
   await wholeOf("part_1_1").first().click();
@@ -5282,7 +5282,7 @@ async function panelKinds({ page, frame, repository: { git } }) {
   await page.route("**/api/rpc", async route => {
     const call = route.request().postDataJSON();
     if (call.op !== "diff:detail" || call.fileId !== failing) return route.fallback();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 10, id: call.id, result: { id: call.resource, generation: call.generation, fileId: call.fileId, detail: { kind: "unavailable", reason: "limit" } } }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ v: 11, id: call.id, result: { id: call.resource, generation: call.generation, fileId: call.fileId, detail: { kind: "unavailable", reason: "limit" } } }) });
   });
   await refreshed(frame);
   await idle();

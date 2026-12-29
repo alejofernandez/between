@@ -140,7 +140,7 @@ async function startServer(program, confirm) {
   server.read = token => new Promise((resolve, reject) => {
     const request = http.request({ port: server.port, host: "127.0.0.1", method: "POST", path: "/api/rpc", headers: { Host: host, Origin: origin, "Content-Type": "application/json", Authorization: `Bearer ${token}` } }, reply => { reply.resume(); resolve(reply.statusCode); });
     request.on("error", reject);
-    request.end(JSON.stringify({ v: 10, id: 1, op: "session:read", resource: null }));
+    request.end(JSON.stringify({ v: 11, id: 1, op: "session:read", resource: null }));
   });
   try {
     await until(() => value(/^(https:.+)$/), "the server starts");

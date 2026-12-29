@@ -259,6 +259,9 @@ pub struct RepositorySessionManager {
     /// Describes the comparison to the user. Untrusted text within 512 bytes.
     text: String,
     scopes: Vec<Scope>,
+    /// For the report of a review.
+    names: EndpointNames,
+    taken: Mutex<review::Taken>,
     owner: Mutex<SnapshotOwner>,
     /// For unchanged lines. Nothing resets it during the session.
     allowance: Mutex<Allowance>,
@@ -307,14 +310,17 @@ impl RepositorySessionManager {
         let mutable = [comparison.effective_base, comparison.target]
             .iter()
             .any(|endpoint| matches!(endpoint, SnapshotEndpoint::Index | SnapshotEndpoint::Work));
+        // Comments belong to one captured state, so a review has no refresh.
+        let refreshable = mutable && !scopes.contains(&Scope::ReviewSend);
         let scopes = [
             Scope::SessionRead,
             Scope::DiffRead,
             Scope::ContextRead,
             Scope::DiffRefresh,
+            Scope::ReviewSend,
         ]
         .into_iter()
-        .filter(|scope| scopes.contains(scope) && (*scope != Scope::DiffRefresh || mutable))
+        .filter(|scope| scopes.contains(scope) && (*scope != Scope::DiffRefresh || refreshable))
         .collect();
         let (lifecycle, ticket) = Lifecycle::create_with(limits, clock, random)?;
         Ok((
@@ -323,6 +329,8 @@ impl RepositorySessionManager {
                 comparison_id: encode_hex(&comparison_id),
                 text,
                 scopes,
+                names: EndpointNames::default(),
+                taken: Mutex::default(),
                 owner: Mutex::new(owner),
                 allowance: Mutex::default(),
             },
@@ -676,7 +684,9 @@ impl RepositorySessionManager {
     }
 }
 
+mod review;
 mod rpc;
 pub use super::diff_wire::{Edge, RefreshOutcome};
+pub use review::{EndpointNames, ReviewError};
 #[cfg(test)]
 mod tests;

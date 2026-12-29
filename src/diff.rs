@@ -476,9 +476,14 @@ fn body<'a>(
     }
 }
 
+/// Content that a text diff can show.
+fn looks_like_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
 fn is_text(bytes: &[u8], budget: &Budget<'_>) -> Result<bool, DiffError> {
     budget.check()?;
-    let text = !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
+    let text = looks_like_text(bytes);
     budget.check()?;
     Ok(text)
 }

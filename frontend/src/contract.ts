@@ -1,4 +1,4 @@
-// US-055 protocol v10. Keep independent of UI and transport.
+// Protocol v11. Keep independent of UI and transport.
 import type { ShownContext } from "./context";
 
 // A demo name, or 32 lowercase hexadecimal digits for a repository.
@@ -40,11 +40,11 @@ export type DetailReply = { id: ComparisonId; generation: number; fileId: string
 export type Edge = "start" | "end";
 export type Context = { kind: "lines"; rows: Row[] } | { kind: "wait"; seconds: number } | { kind: "unavailable"; reason: Reason };
 export type ContextReply = { id: ComparisonId; generation: number; fileId: string; start: number; context: Context };
-type ContextRequest = { v: 10; id: number; op: "context:read"; resource: ComparisonId; generation: number; fileId: string; open: boolean; start: number; count: number; edge: Edge };
-export type Request = { v: 10; id: number; op: "session:read"; resource: null } |
-  { v: 10; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
-  { v: 10; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
-  { v: 10; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number } | ContextRequest;
+type ContextRequest = { v: 11; id: number; op: "context:read"; resource: ComparisonId; generation: number; fileId: string; open: boolean; start: number; count: number; edge: Edge };
+export type Request = { v: 11; id: number; op: "session:read"; resource: null } |
+  { v: 11; id: number; op: "diff:manifest"; resource: ComparisonId; generation: number; after: number } |
+  { v: 11; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
+  { v: 11; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number } | ContextRequest;
 
 export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, functions: 200, functionName: 256, outlineBytes: 64 * 1024, textBytes: 256 * 1024, responseBytes: 256 * 1024, contextLines: 500, contextWait: 300, line: 131072, field: 4096, cutText: 512, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
@@ -681,7 +681,7 @@ function validContext(value: unknown, request: ContextRequest, gap: HiddenLines)
 }
 
 /** `file` is for a detail, and `gap` for unchanged lines. */
-export function validReply(value: unknown, request: Request, file?: FileChange, gap?: HiddenLines): value is {v: 10, id: number, result: unknown} {
+export function validReply(value: unknown, request: Request, file?: FileChange, gap?: HiddenLines): value is {v: 11, id: number, result: unknown} {
   if (!exact(value, ["v", "id", "result"]) || value.v !== 10 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :

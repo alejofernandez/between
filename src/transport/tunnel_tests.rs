@@ -743,7 +743,7 @@ mod repository {
             let token = redeemed["token"].as_str().unwrap();
             let rpc = |body: Value| public("/api/rpc", Some(token), body.to_string());
 
-            let summary = json!({"v":10,"id":1,"op":"session:read","resource":null});
+            let summary = json!({"v":11,"id":1,"op":"session:read","resource":null});
             let (status, session) = rpc(summary).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(
@@ -752,27 +752,33 @@ mod repository {
             );
             let id = session["result"]["comparison"].as_str().unwrap();
             let list =
-                json!({"v":10,"id":2,"op":"diff:manifest","resource":id,"generation":1,"after":0});
+                json!({"v":11,"id":2,"op":"diff:manifest","resource":id,"generation":1,"after":0});
             let (status, manifest) = rpc(list.clone()).await;
             assert_eq!(status, StatusCode::OK);
             let changed = base == "WORK" || target == "WORK";
             assert_eq!(manifest["result"]["total"], u64::from(changed));
             if changed {
-                let detail = json!({"v":10,"id":3,"op":"diff:detail","resource":id,"generation":1,"fileId":"f1","open":false,"after":0});
+                let detail = json!({"v":11,"id":3,"op":"diff:detail","resource":id,"generation":1,"fileId":"f1","open":false,"after":0});
                 let (status, detail) = rpc(detail).await;
                 assert_eq!(status, StatusCode::OK);
                 assert_eq!(detail["result"]["detail"]["kind"], "text");
-                let context = json!({"v":10,"id":4,"op":"context:read","resource":id,"generation":1,"fileId":"f1","open":false,"start":10,"count":2,"edge":"end"});
+                let context = json!({"v":11,"id":4,"op":"context:read","resource":id,"generation":1,"fileId":"f1","open":false,"start":10,"count":2,"edge":"end"});
                 // Line 10 has the same number on both sides.
                 let (status, context) = rpc(context).await;
                 assert_eq!(status, StatusCode::OK);
                 assert_eq!(context["result"]["context"]["rows"][0]["text"], "line 10");
             }
 
+            // SR-44: there is no way to send feedback through the tunnel yet.
+            let feedback =
+                json!({"v":11,"resource":id,"generation":1,"comments":[],"general":null});
+            let (status, _) = public("/api/review", Some(token), feedback.to_string()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+
             // Later changes are not read, and a refresh cannot ask for them.
             std::fs::write(repo.git.parent().unwrap().join("file"), &lines).unwrap();
             std::fs::write(repo.git.parent().unwrap().join("later"), "new\n").unwrap();
-            let refresh = json!({"v":10,"id":5,"op":"diff:refresh","resource":id,"generation":1});
+            let refresh = json!({"v":11,"id":5,"op":"diff:refresh","resource":id,"generation":1});
             let (status, refused) = rpc(refresh).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{base} {target}");
             assert_eq!(refused, json!({"error":"request rejected"}));

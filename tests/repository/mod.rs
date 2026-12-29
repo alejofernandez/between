@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod names;
 mod personal;
+mod review;
 mod work;
 
 /// Git reads no configuration from outside the repository.
@@ -183,7 +184,7 @@ impl Viewer {
     }
 
     fn send(&self, mut request: Value) -> String {
-        request["v"] = json!(10);
+        request["v"] = json!(11);
         request["id"] = json!(1);
         let headers = format!(
             "{}Authorization: Bearer {}\r\n",

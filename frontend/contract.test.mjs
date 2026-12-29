@@ -115,17 +115,17 @@ test("manifest/detail correlation, missing fields, scope-independent request sha
   assert.equal(validDetail({...detailReply(file), generation: 2}, "demo-a", 1, file, false, 0), false);
   assert.equal(goodDetail(files[6], { kind: "symlink", old: "zz", new: "aa" }), false);
   assert.equal(goodDetail(files[7], { kind: "gitlink", old: "deadbeef", new: "aa" }), false);
-  assert.ok(validRequest({v:10, id:1, op:"session:read", resource:null}));
-  assert.equal(validRequest({v:10,id:1,op:"session:read"}), false);
+  assert.ok(validRequest({v:11, id:1, op:"session:read", resource:null}));
+  assert.equal(validRequest({v:11,id:1,op:"session:read"}), false);
   assert.equal(validRequest({v:9,id:1,op:"session:read",resource:null}), false);
-  const manifest = {v:10,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0};
+  const manifest = {v:11,id:2,op:"diff:manifest",resource:"demo-a",generation:1,after:0};
   assert.ok(validRequest(manifest));
   assert.ok(validRequest({...manifest, after: 1999}));
   for (const after of [-1, 1.5, 2000, "0", undefined]) assert.equal(validRequest({...manifest, after}), false, `after ${after}`);
-  for (const fileId of ["f65", "f2000"]) assert.ok(validRequest({v:10,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId,open:false,after:0}));
-  assert.equal(validRequest({v:10,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f2001",open:false,after:0}), false);
-  assert.ok(validRequest({v:10,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false,after:0}));
-  assert.equal(validRequest({v:10,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f01",open:false,after:0}), false);
+  for (const fileId of ["f65", "f2000"]) assert.ok(validRequest({v:11,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId,open:false,after:0}));
+  assert.equal(validRequest({v:11,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f2001",open:false,after:0}), false);
+  assert.ok(validRequest({v:11,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f1",open:false,after:0}));
+  assert.equal(validRequest({v:11,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:"f01",open:false,after:0}), false);
 });
 
 
@@ -198,14 +198,14 @@ test("binary sides and unavailable reasons are exact", () => {
 });
 
 test("a detail request always says whether to open", () => {
-  const request = { v: 10, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", after: 0 };
+  const request = { v: 11, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", after: 0 };
   for (const open of [true, false]) assert.ok(validRequest({ ...request, open }));
   for (const open of [undefined, null, 1, "true"]) assert.equal(validRequest({ ...request, open }), false);
   assert.equal(validRequest(request), false);
 });
 
 test("a detail request always has a row position", () => {
-  const { after: _, ...request } = { v: 10, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", open: false, after: 0 };
+  const { after: _, ...request } = { v: 11, id: 2, op: "diff:detail", resource: "demo-a", generation: 1, fileId: "f1", open: false, after: 0 };
   for (const after of [0, 1, limits.detailRows - 1]) assert.ok(validRequest({ ...request, after }), `after ${after}`);
   for (const after of [-1, 1.5, limits.detailRows, "0", null, undefined]) assert.equal(validRequest({ ...request, after }), false, `after ${after}`);
   assert.equal(validRequest(request), false);
@@ -213,9 +213,9 @@ test("a detail request always has a row position", () => {
 
 test("full validated RPC envelope at exact 256 KiB boundary", () => {
   const file = files[1];
-  const request = {v:10,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:file.id,open:false,after:0};
+  const request = {v:11,id:2,op:"diff:detail",resource:"demo-a",generation:1,fileId:file.id,open:false,after:0};
   const rows = Array.from({length:64}, (_,index) => ({kind:"addition",old:null,new:index+1,text:"a".repeat(3900),ending:"lf", cut: null}));
-  const reply = {v:10,id:2,result:detailReply(file,text([{oldStart:0,oldCount:0,newStart:1,newCount:64,rows}]))};
+  const reply = {v:11,id:2,result:detailReply(file,text([{oldStart:0,oldCount:0,newStart:1,newCount:64,rows}]))};
   let remaining = limits.responseBytes - Buffer.byteLength(JSON.stringify(reply));
   for (const row of rows) {
     const append = Math.min(remaining, 4095 - row.text.length);
@@ -582,7 +582,7 @@ test("API document: the examples are valid and the limits are the real ones", as
 
 test("a comparison ID is a demo name or 32 lowercase hexadecimal digits", () => {
   const session = comparison => validSession({ comparison, generation: 1, scopes: ["session:read", "diff:read"] });
-  const request = resource => validRequest({ v: 10, id: 2, op: "diff:manifest", resource, generation: 1, after: 0 });
+  const request = resource => validRequest({ v: 11, id: 2, op: "diff:manifest", resource, generation: 1, after: 0 });
   const id = "0123456789abcdef".repeat(2);
   for (const good of ["demo-a", "demo-b", id]) assert.ok(session(good) && request(good), good);
   for (const bad of ["demo-c", "demo-a ", id.toUpperCase(), id.slice(1), id + "0", id + "\n", "\n" + id, "g" + id.slice(1), id.replace("0", "\u0660"), "", null, 1, [id]]) {
@@ -609,7 +609,7 @@ test("a session has at most the four known scopes, once each", () => {
   for (const scopes of [[...all, "diff:read"], ["diff:refresh", "diff:refresh"], ["diff:write"], [...all, "diff:write"]]) assert.equal(session(scopes), false, scopes.join());
 });
 
-const refresh = (generation = 1) => ({ v: 10, id: 4, op: "diff:refresh", resource: "demo-a", generation });
+const refresh = (generation = 1) => ({ v: 11, id: 4, op: "diff:refresh", resource: "demo-a", generation });
 
 test("a refresh request has only the current generation", () => {
   assert.ok(validRequest(refresh()) && validRequest(refresh(limits.generation - 1)));
@@ -621,7 +621,7 @@ test("a refresh request has only the current generation", () => {
 });
 
 test("a refresh reply has the next generation only after a success", () => {
-  const reply = (outcome, generation, extra = {}, request = refresh(3)) => validReply({ v: 10, id: 4, result: { id: "demo-a", generation, outcome, ...extra } }, request);
+  const reply = (outcome, generation, extra = {}, request = refresh(3)) => validReply({ v: 11, id: 4, result: { id: "demo-a", generation, outcome, ...extra } }, request);
   assert.ok(reply("refreshed", 4));
   for (const generation of [1, 2, 3, 5, 0, -1, "4", 4.5, null]) assert.equal(reply("refreshed", generation), false, `refreshed ${generation}`);
   for (const outcome of ["changed", "limit", "unsupported", "unreadable"]) {
@@ -633,8 +633,8 @@ test("a refresh reply has the next generation only after a success", () => {
   }
   assert.equal(reply("refreshed", 4, { reason: "path" }), false, "additional field");
   assert.equal(reply("refreshed", 4, { id: "demo-b" }), false, "another comparison");
-  assert.equal(validReply({ v: 10, id: 4, result: { id: "demo-a", generation: 4 } }, refresh(3)), false, "no outcome");
-  assert.equal(validReply({ v: 10, id: 5, result: { id: "demo-a", generation: 4, outcome: "refreshed" } }, refresh(3)), false, "another request");
+  assert.equal(validReply({ v: 11, id: 4, result: { id: "demo-a", generation: 4 } }, refresh(3)), false, "no outcome");
+  assert.equal(validReply({ v: 11, id: 5, result: { id: "demo-a", generation: 4, outcome: "refreshed" } }, refresh(3)), false, "another request");
 });
 
 // US-041. Three lines change in a file of 200 lines, and one more is new.
@@ -688,7 +688,7 @@ test("the lines after the last hunk are the same on every page and can exist", (
   assert.equal(validDetail(detailReply(empty, { ...addition, rest: 1 }), "demo-a", 1, empty, false, 0), false, "an added file");
 });
 
-const ask = (extra = {}) => ({ v: 10, id: 6, op: "context:read", resource: "demo-a", generation: 1, fileId: "f1", open: false, start: 24, count: 5, edge: "start", ...extra });
+const ask = (extra = {}) => ({ v: 11, id: 6, op: "context:read", resource: "demo-a", generation: 1, fileId: "f1", open: false, start: 24, count: 5, edge: "start", ...extra });
 
 test("a request for unchanged lines is exact and bounded", () => {
   assert.ok(validRequest(ask()) && validRequest(ask({ edge: "end", open: true, start: limits.line, count: limits.contextLines })) && validRequest(ask({ count: 1, start: 1 })));
@@ -701,7 +701,7 @@ test("a reply has exactly the requested lines, or fewer from the edge", () => {
   const gap = { start: 24, end: 61, offset: -1, last: false };
   const rows = (from, count) => Array.from({ length: count }, (_, index) => context(from + index - 1, from + index));
   const lines = rows => ({ kind: "lines", rows });
-  const reply = (context, extra = {}) => ({ v: 10, id: 6, result: { id: "demo-a", generation: 1, fileId: "f1", start: 24, context, ...extra } });
+  const reply = (context, extra = {}) => ({ v: 11, id: 6, result: { id: "demo-a", generation: 1, fileId: "f1", start: 24, context, ...extra } });
   const valid = (value, request = ask(), hidden = gap) => validReply(value, request, undefined, hidden ?? undefined);
   assert.ok(valid(reply(lines(rows(24, 5)))));
   assert.ok(valid(reply(lines(rows(24, 3)))));
