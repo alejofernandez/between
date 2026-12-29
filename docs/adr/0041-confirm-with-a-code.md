@@ -1,4 +1,4 @@
-# ADR 0041: Confirm the visitor with a code
+# 0041 — Confirm the visitor with a code
 
 Status: accepted on 2026-12-29, for [US-061](../stories/US-061.md)
 
