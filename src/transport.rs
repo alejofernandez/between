@@ -49,6 +49,8 @@ const LAUNCH_FAILED: &str = "browser launch failed";
 const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
 #[cfg(feature = "tunnel")]
+mod file_limit;
+#[cfg(feature = "tunnel")]
 mod name;
 #[cfg(unix)]
 mod repository;

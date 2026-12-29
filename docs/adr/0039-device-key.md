@@ -32,6 +32,7 @@ The session token exists only in the memory of the host page, so a reload ends t
 
 ## Costs accepted
 
+- Since US-071, whoever knows the address can use up the limit of the static files, and so delay a reload. The key stays valid meanwhile.
 - The private key is on the disk of the visitor. Whoever copies the browser profile may be able to use it until the session ends.
 - Whoever uses the same browser can open the comparison again until then, also from a closed tab.
 - A key can stay in the browser after the session. It is of no use then.

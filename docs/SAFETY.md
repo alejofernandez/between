@@ -43,7 +43,7 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 | The visitor | The complete comparison: names of files, the title, all changes, and hidden lines of changed files within the rate limit. They can copy or photograph it. They cannot read other files, change anything or refresh |
 | Someone else who opens the link first | The same as the visitor. The link works once and expires after 10 minutes if it is not used |
 | Cloudflare, and whoever can act through it | Everything the visitor receives, and the secrets of the session. They can use the session and change the page. **Nothing in Between prevents this** |
-| A stranger on the internet | That the address runs Between, and its static page. They can try to overload it. Requests without a secret of the session do not make Between wait, but a very large number of them can still slow it down or stop it from working |
+| A stranger on the internet | That the address runs Between, and its static page. They can try to overload it. Requests without a secret of the session do not make Between wait, but a very large number of them can still slow it down or stop it from working. Anyone who knows the address can also keep the page from loading for as long as they keep asking for it, because Between limits how often it sends the page. A page that is already open goes on, and a reload works again later, if the session has not ended |
 | Where you send the link, such as a chat or a mail service | The link, and with it the comparison if they open it first |
 | The networks of you and the visitor | That a tunnel to Cloudflare is used, not the content. Your network can also see the random name of the tunnel |
 

@@ -59,7 +59,7 @@ These requirements are the target for the standalone release. They are not secur
 
 ## Resilience and verification
 
-- **SR-31** Limits must exist for input size, diff size, file count, path length, nesting, memory use, and processing time. Exact values require measurement. With `--public`, a request that proves nothing in its headers must be answered without waiting for its body, and must not take a place that another request needs.
+- **SR-31** Limits must exist for input size, diff size, file count, path length, nesting, memory use, and processing time. Exact values require measurement. With `--public`, a request that proves nothing in its headers must be answered without waiting for its body, and must not take a place that another request needs. What such a request can get, the static files, must have a limit over time that does not affect requests with a proof.
 - **SR-32** Long operations must be cancellable, and limit failures must not expose data outside the authorized scope.
   [US-020](stories/US-020.md) verifies a shared 30-second cooperative deadline across committed, staged and working-copy captures and refreshes after reader preparation. Individual bounded calls may finish after expiry. See [ADR 0021](adr/0021-comparison-capture-deadline.md).
   The internal diff engine applies counted work, trace and output limits and a cooperative deadline to individual manifest and file-detail computations. Transport response limits and rendering limits still require verification. See [ADR 0015](adr/0015-bounded-diff-engine.md).

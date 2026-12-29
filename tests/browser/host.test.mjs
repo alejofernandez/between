@@ -1283,6 +1283,9 @@ test("nothing that may have been processed is sent again", async () => {
     assert.equal(opening.status.textContent, "Session initialization failed. Reload this page to try again.");
   }
   // A local session has no such answer, and its page never repeats.
+  const unopened = await setup({ session: full });
+  assert.equal(unopened.calls.length, 1);
+  assert.equal(unopened.status.textContent, "Session initialization failed. Start a new Between invocation.");
   const local = await setup({ rpc: full });
   await connect(local).request(summary);
   assert.equal(local.calls.length, 2);

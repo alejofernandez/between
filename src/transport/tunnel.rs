@@ -1,6 +1,7 @@
 //! Sharing through a public Cloudflare tunnel (`--public`, US-060). There is no
 //! local listener: requests come from libcfd and pass through the same checks as
 //! loopback requests, in `Server::handle`.
+use super::file_limit::FileLimit;
 use super::name;
 use super::{
     Backend, CONNECTION_TIMEOUT, Credential, MAX_BYTES, RPC, Reply, Route, Server, TimeLimits,
@@ -10,7 +11,7 @@ use crate::session::ComparisonId;
 use futures_io::AsyncRead;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
-use hyper::header::{CONTENT_LENGTH, HOST, HeaderValue};
+use hyper::header::{CONTENT_LENGTH, HOST, HeaderValue, RETRY_AFTER};
 use hyper::{Method, Request, StatusCode, Uri, Version};
 use libcfd::{
     EdgeConnector, EdgeOptions, Origin, QuickTunnelOptions, Transport, Tunnel, create_quick_tunnel,
@@ -19,7 +20,7 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::io::{self, Write};
 use std::pin::{Pin, pin};
-use std::sync::{Arc, OnceLock, atomic::AtomicBool};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, atomic::AtomicBool};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
@@ -108,6 +109,8 @@ struct Gate {
     server: OnceLock<Arc<Server>>,
     visitor: Arc<Semaphore>,
     entry: Arc<Semaphore>,
+    /// For the files of the page, which need no proof.
+    files: Mutex<FileLimit>,
 }
 
 impl Gate {
@@ -116,6 +119,7 @@ impl Gate {
             server: OnceLock::new(),
             visitor: Arc::new(Semaphore::new(VISITOR_PLACES)),
             entry: Arc::new(Semaphore::new(ENTRY_PLACES)),
+            files: Mutex::default(),
         }
     }
 
@@ -445,7 +449,17 @@ fn admit(gate: &Gate, request: libcfd::Request) -> Result<Admitted, Reply> {
         Route::Asset if request.body_mut().has_begun() => {
             return Err(error(StatusCode::BAD_REQUEST));
         }
-        Route::Asset => return Err(server.static_asset(request.uri().path())),
+        Route::Asset => {
+            let mut files = gate.files.lock().unwrap_or_else(PoisonError::into_inner);
+            return Err(match files.take(Instant::now()) {
+                Ok(()) => server.static_asset(request.uri().path()),
+                Err(seconds) => {
+                    let mut reply = error(StatusCode::TOO_MANY_REQUESTS);
+                    reply.headers_mut().insert(RETRY_AFTER, seconds.into());
+                    reply
+                }
+            });
+        }
         Route::Post { bearer } => bearer,
     };
     let path = request.uri().path();

@@ -63,7 +63,7 @@ const listen = server => new Promise(resolve => server.listen(0, "127.0.0.1", ()
 
 /** One address at a time. `edge.server` is what it leads to now. */
 async function startEdge() {
-  const edge = { server: undefined, strays: [], cut: () => false, hold: undefined };
+  const edge = { server: undefined, strays: [], cut: () => false, hold: undefined, limited: undefined };
   const secure = https.createServer(certificate(), async (request, response) => {
     response.on("error", () => {});
     const chunks = [];
@@ -74,6 +74,8 @@ async function startEdge() {
     }
     const { server } = edge;
     if (!server || edge.cut(request.url)) return request.socket.destroy();
+    // What Between answers above the limit for the files.
+    if (edge.limited === request.url) return response.writeHead(429, { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "1" }).end('{"error":"request rejected"}');
     server.requests.push(request.url);
     const forwarded = http.request({ port: server.port, host: "127.0.0.1", method: request.method, path: request.url, headers: request.headers }, async reply => {
       const parts = [];
@@ -331,6 +333,26 @@ const scenarios = {
     await reload(page);
     await connected(page);
   },
+  async "a file of the page that is refused"({ page, server, edge }) {
+    edge.limited = "/host.js";
+    await page.goto(server.link, { waitUntil: "domcontentloaded" });
+    await said(page, "If this does not change, reload the page.");
+    check(server.tokens.length === 0, "the ticket was not used");
+    edge.limited = undefined;
+    await reload(page);
+    await connected(page);
+    for (const path of ["/viewer", "/viewer.js"]) {
+      edge.limited = path;
+      await reload(page);
+      await said(page, "Viewer initialization timed out. Reload this page to try again.");
+      edge.limited = undefined;
+      await reload(page);
+      await connected(page);
+    }
+    edge.limited = "/style.css";
+    await reload(page);
+    await connected(page);
+  },
   async "a reload after the end"({ page, server }) {
     await open(page, server);
     await server.command("end");
@@ -525,7 +547,7 @@ async function run(name, type, program, edge) {
     const violations = [];
     try {
       server = await startServer(program);
-      Object.assign(edge, { server, cut: () => false, hold: undefined });
+      Object.assign(edge, { server, cut: () => false, hold: undefined, limited: undefined });
       context = await newContext();
       const page = await context.newPage();
       page.setDefaultTimeout(10000);

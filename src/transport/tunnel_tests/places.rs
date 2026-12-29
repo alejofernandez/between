@@ -251,7 +251,8 @@ async fn a_visitor_loads_and_reloads_while_strangers_stall() {
         for _ in 0..3 {
             let requests = unproven(more).into_iter();
             waiting.extend(requests.map(|request| Box::pin(answer(&visitor.gate, request))));
-            waiting.extend((0..10).map(|_| {
+            // Few of these, because they use up what the page needs, see below.
+            waiting.extend((0..2).map(|_| {
                 let mut request = get("/viewer.js");
                 request.body = libcfd::Body::from_reader(Stalled);
                 Box::pin(answer(&visitor.gate, request))
@@ -455,6 +456,111 @@ async fn replies_that_wait_are_bounded() {
         unsent.push(answer(gate, stalled(RPC, None)).await);
     }
     assert_eq!(status(gate, next()).await, StatusCode::OK);
+}
+
+const FILES: [&str; 5] = ["/", "/viewer", "/host.js", "/viewer.js", "/style.css"];
+
+/// A visit with all files, and whether every one of them was sent.
+async fn load(gate: &Gate) -> bool {
+    let mut sent = true;
+    for path in FILES {
+        sent &= at_once(gate, get(path)).await == StatusCode::OK;
+    }
+    sent
+}
+
+/// TP-02: the files are the only thing that a request without a proof gets.
+#[tokio::test(start_paused = true)]
+async fn the_files_of_the_page_have_one_limit_for_everybody() {
+    let (gate, _) = open_gate();
+    for visit in 1..=12 {
+        assert!(load(&gate).await, "visit {visit}");
+    }
+    for path in FILES {
+        let mut reply = answer(&gate, get(path)).await;
+        assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert_eq!(reply.headers["retry-after"], "1");
+        assert_eq!(reply.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(reply.headers["x-content-type-options"], "nosniff");
+        let body = reply.body.collect().await.unwrap();
+        assert_eq!(body, br#"{"error":"request rejected"}"#);
+    }
+    // A refusal costs nothing, and one file is earned in 200 milliseconds.
+    tokio::time::advance(Duration::from_millis(200) - Duration::from_nanos(1)).await;
+    assert_eq!(
+        at_once(&gate, get("/")).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    tokio::time::advance(Duration::from_nanos(1)).await;
+    assert_eq!(at_once(&gate, get("/")).await, StatusCode::OK);
+    assert_eq!(
+        at_once(&gate, get("/")).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(load(&gate).await);
+    assert!(!load(&gate).await);
+    // Never more than the first amount is saved.
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    for _ in 0..12 {
+        assert!(load(&gate).await);
+    }
+    assert_eq!(
+        at_once(&gate, get("/")).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn proven_requests_and_junk_do_not_touch_the_limit_of_the_files() {
+    let visitor = Visitor::new();
+    let gate = &visitor.gate;
+    for _ in 0..3 {
+        for request in unproven(&[]) {
+            assert_eq!(at_once(gate, request).await, StatusCode::FORBIDDEN);
+        }
+        // Requests that are refused for another reason are no files either.
+        let mut head = get("/");
+        head.method = Method::HEAD;
+        assert_eq!(at_once(gate, head).await, StatusCode::METHOD_NOT_ALLOWED);
+        for path in ["/missing", "/?a", "/favicon.ico"] {
+            assert_ne!(at_once(gate, get(path)).await, StatusCode::OK);
+        }
+        let mut with_body = get("/");
+        with_body.body = libcfd::Body::from_bytes(b"x".to_vec());
+        assert_eq!(at_once(gate, with_body).await, StatusCode::BAD_REQUEST);
+    }
+    let mut bearer = visitor.open().await;
+    for _ in 0..12 {
+        assert!(load(gate).await);
+    }
+    // The visitor who is there goes on while nobody can load the page.
+    for _ in 0..MANY {
+        assert_eq!(at_once(gate, get("/")).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(visitor.read(&bearer).await, StatusCode::OK);
+    }
+    bearer = visitor.reload().await;
+    assert_eq!(visitor.read(&bearer).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_local_session_has_no_limit_for_its_files() {
+    let (sessions, _) = create_demo(TimeLimits::default()).unwrap();
+    let local = Server {
+        sessions,
+        busy: Arc::new(AtomicBool::new(false)),
+        authority: "127.0.0.1:1".into(),
+        origin: "http://127.0.0.1:1".into(),
+        shared: false,
+    };
+    for _ in 0..MANY {
+        for path in FILES {
+            let sent = Request::get(path).header(HOST, "127.0.0.1:1");
+            let sent = sent.body(http_body_util::Empty::<Bytes>::new()).unwrap();
+            let reply = local.handle(sent, &AtomicBool::new(false)).await;
+            assert_eq!(reply.status(), StatusCode::OK);
+        }
+    }
 }
 
 #[tokio::test]

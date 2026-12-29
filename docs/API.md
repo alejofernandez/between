@@ -61,6 +61,8 @@ There is one space, the digits are lowercase, and the header occurs once. Anythi
 
 At most 8 requests with the token can be open at once, and 8 others with the ticket or the key. A successful reply keeps its place until it was sent. A request without a proof, a refusal and a static file need no place. So a stranger cannot take one, but can still send a very large number of requests.
 
+The static files (`/`, `/viewer`, `/host.js`, `/viewer.js`, `/style.css`) need no proof. One limit holds for all requests for them together: at most 60 files at once, and 5 more each second. A page has 5 files, so 12 visits can start at once and then one each second. Above it the answer is `429`, with `Retry-After` in seconds. Only a file that is sent counts. Between does not look at addresses. No other request uses this limit or is refused by it, and a local session has none.
+
 The host page shows "Shared through Cloudflare" when its address is not `127.0.0.1`.
 
 The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait until both name servers of `trycloudflare.com` have the name and then 1 second more (at most 25 seconds; after that the link is shown with a line that it may need a minute), create the session and the ticket, write what is shared and the address of [the safety page](SAFETY.md) to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. Standard error later says once that the link was opened, and each time that the visitor continued the session after a reload. Between two of these lines are at least 10 seconds. What happens in the meantime becomes one line with a number. No reply tells any of this.
@@ -83,6 +85,7 @@ Errors carry no detail, so that they reveal nothing about the session or the rep
 | `403` | Wrong host or origin, missing or invalid credentials, expired session, denied operation, another request still running, or a failure while computing the reply |
 | `404`, `405` | Unknown path, or wrong method |
 | `413`, `431` | Body or headers too large |
+| `429` | With `--public` only: too many requests for the static files. `Retry-After` has the seconds to wait |
 | `500` | Internal error while building a response |
 | `503` | With `--public` only: no place for the request, no session yet, a session that stopped, or a valid request to [continue](#continuing-a-shared-session) while another request still runs |
 
