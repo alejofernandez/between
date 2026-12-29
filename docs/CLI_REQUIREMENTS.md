@@ -32,7 +32,7 @@ For controlled termination, report the reason on standard error without exposing
 
 ## Agreed browser launch behavior
 
-By default, Between writes the single-use launch URL to standard output and keeps the local server running. A human or an authorized local agent can deliver the URL to the intended user. `--open` opens the user's default browser instead.
+By default, Between writes the single-use launch URL to standard output and keeps the local server running. A human or an authorized local agent can deliver the URL to the intended user. `--open` opens the user's default browser instead. On macOS, Between gives the URL to `/usr/bin/osascript` on standard input, never as an argument.
 
 The launch URL contains the ticket in its fragment. Treat it as a credential. Deliver it once through the selected launch mechanism, and never include it in diagnostic logs or error messages. M0 writes one URL line on standard output, flushed immediately, with credential-free diagnostics on standard error. When `--open` is used, do not print the credential-bearing URL. The initial implementation supports the macOS opener. Other platforms report an unsupported-platform error. Automated tests use an injected opener; launching the actual default browser still needs manual verification.
 
@@ -119,7 +119,9 @@ Agreed examples using mode inference:
 
 `WORK` includes untracked files that Git does not ignore by default. Display them as additions where appropriate. Git-ignored untracked files are excluded. Tracked files remain included even if a later ignore rule matches their paths. Apply existing resource boundaries and limits to every eligible file.
 
-Ignore rules come from the repository and from `~/.config/git/ignore`. No other file outside the repository is read. See [ADR 0012](adr/0012-working-copy-capture.md) and [ADR 0033](adr/0033-personal-ignore-file.md).
+Ignore rules come from the repository and from the user's personal ignore file. That is the file of `core.excludesFile` in the user's own Git configuration, or else `git/ignore` in `$XDG_CONFIG_HOME` or `~/.config`. To find it, Between reads `git/config` in the same folder and then `~/.gitconfig`. No other file outside the repository is read, and no other comparison reads these.
+
+The value must be an absolute path, start with `~/`, or be empty, which means no file. If the value is something else, or if a configuration cannot be read, the command fails with an error that names the setting and not its value. If the configuration has includes, or if `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` is set, standard error says before the link that Git may ignore files that the comparison shows. The system configuration of Git is not read. See [ADR 0012](adr/0012-working-copy-capture.md), [ADR 0033](adr/0033-personal-ignore-file.md) and [ADR 0040](adr/0040-ignore-file-that-git-uses.md).
 
 Index and working-tree comparisons read mutable data. The initial release captures a stable comparison snapshot at launch. The viewer offers an explicit refresh action that creates a new snapshot of the same authorized `INDEX` or `WORK` endpoints. There is no automatic refresh. Resolved Git commits, comparison mode, repository, and worktree remain fixed. A browser page reload is different from the viewer's comparison refresh action.
 

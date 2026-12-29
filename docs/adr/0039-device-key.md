@@ -24,6 +24,8 @@ The session token exists only in the memory of the host page, so a reload ends t
 
 **The used link opened again.** A visitor can tap the link in a chat once more. So a page with a ticket first looks for a stored key, and redeems the ticket with it instead of creating another. If the ticket is denied and the key was stored before, the page continues with a challenge as if it had no ticket. If the key was just created, the page deletes it and says that the link is denied. An unusable stored key is replaced, so there is never more than one. One time limit of two seconds covers finding and creating the key.
 
+**A proof before the body.** Added on 2026-12-29 for [US-071](../stories/US-071.md). A stranger could hold every place for requests with bodies that never arrive. So each `POST` of a shared session proves itself in its `Authorization` header before its body is read: `Ticket` with the unused ticket, `Key` with the registered public key, or `Bearer` with the current token. The public key is still no secret and gives no access. The header only decides whether Between waits for the body. It changes nothing, and every check above follows when the body is there. The key of a page that redeems is new, so it stays in the body, and the ticket proves that request.
+
 **The terminal says it.** Each time a session continues, standard error has a line without any credential.
 
 `ring` checks the signatures. It was already in the `tunnel` build through `rustls`, and becomes a direct dependency of that build.

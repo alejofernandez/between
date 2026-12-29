@@ -45,9 +45,21 @@ Every request must have the exact `Host` of the server and no query string. Both
 - The only authority is the name of the tunnel, `<label>.trycloudflare.com`, and the only origin is `https://` with that name. Loopback names are refused. Headers that the edge adds give no authority.
 - The session never has `diff:refresh`, for any endpoints.
 - A page can [continue its session](#continuing-a-shared-session) after a reload. Two more routes, `POST /api/session/challenge` and `POST /api/session/continue`, exist only here. A local session answers `404` to them, and its policy does not list them.
-- A request gets `503` before the session exists, or above 32 requests at once.
+- Every `POST` proves itself in its headers before its body is read, see below.
+- The answer to a request for a static file never waits for a body. If a body is announced with `Content-Length`, or a part of it is already there, the answer is `400`. Otherwise the file is sent, and a body that comes later is not read. A loopback connection knows whether there is a body, and always refuses it.
+- A request gets `503` before the session exists, after it stopped, or if there is no place for it.
 - At most 64 headers and 16 KiB of them, else `431`. A request has 5 seconds, else `408`.
 - Cloudflare ends the encrypted connection, so it can read and change everything, also the ticket and the token.
+
+| Route | The only accepted `Authorization` | Valid |
+| --- | --- | --- |
+| `/api/session/redeem` | `Ticket <64 hex digits>` | The unused ticket |
+| `/api/session/challenge`, `/api/session/continue` | `Key <130 hex digits>` | The public key that was registered with the ticket |
+| `/api/rpc` | `Bearer <64 hex digits>` | The current token |
+
+There is one space, the digits are lowercase, and the header occurs once. Anything else gets `403` at once, without reading the body. This check changes nothing and renews nothing. The body has the same fields as without it, and is checked again when it is there, because the session can change in the meantime. A new device key is only in the body of the redemption. A local session needs no header for the redemption and ignores it.
+
+At most 8 requests with the token can be open at once, and 8 others with the ticket or the key. A successful reply keeps its place until it was sent. A request without a proof, a refusal and a static file need no place. So a stranger cannot take one, but can still send a very large number of requests.
 
 The host page shows "Shared through Cloudflare" when its address is not `127.0.0.1`.
 
@@ -72,9 +84,9 @@ Errors carry no detail, so that they reveal nothing about the session or the rep
 | `404`, `405` | Unknown path, or wrong method |
 | `413`, `431` | Body or headers too large |
 | `500` | Internal error while building a response |
-| `503` | With `--public` only: more than 32 requests at once, no session yet, or a valid request to [continue](#continuing-a-shared-session) while another request still runs |
+| `503` | With `--public` only: no place for the request, no session yet, a session that stopped, or a valid request to [continue](#continuing-a-shared-session) while another request still runs |
 
-The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. While it continues a shared session, it asks again a few times, as described there. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
+The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. There are two exceptions, both only in a shared session. While the host continues a session, it asks again a few times, as described there. And after a `503` with exactly the body above, which means that nothing was done with the request, it sends the request again: a redemption after 1 second, at most 35 times in all, and an RPC after 250 ms, 500 ms and then each second, all within the 5 seconds that one RPC may take. A `503` with another body can come from Cloudflare and is final. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
 
 ## Session
 
@@ -117,11 +129,11 @@ The backend builds this text from its own origin, never from the request.
 | `503` | The request is valid, but a request of the session still runs. Nothing changes, and the challenge can still be used |
 | `403` | Everything else: another or a malformed key, a wrong or malformed signature, no challenge or an old one, no key in the session, or an ended session. A wrong signature with the right key uses up the challenge. A wrong key does not |
 
-Both routes have the same checks as the redemption. Continuing changes no lifetime, scope or allowance, and does not count as activity.
+Both routes have the same checks as the redemption, and need the public key in the [`Authorization` header](#public-mode) too. Continuing changes no lifetime, scope or allowance, and does not count as activity.
 
 The host asks again after `503`, once each second and at most 35 times. It asks up to 4 times after `403`, with random pauses below a second, because another page of the same browser can replace the challenge. When the challenge is denied to the end, it deletes the key and says that the session has ended. It also deletes the key when the viewer breaks a rule, when a reply is invalid or a request is denied. It keeps the key when the page is closed, when the connection fails, and when the viewer does not start in time. A denied signature alone does not delete the key.
 
-When the used link is opened again, the host sends its ticket with the stored key. If the ticket is denied and the key was stored before, the host continues with step 2. If it had just created the key, it deletes it and says that the ticket is denied. In a tab where the page still works, the browser only changes the address. The host removes the ticket from it and goes on. A page that has ended loads again.
+When the used link is opened again, the host sends its ticket with the stored key. The used ticket proves nothing, so the answer is `403`. If the ticket is denied and the key was stored before, the host continues with step 2. If it had just created the key, it deletes it and says that the ticket is denied. In a tab where the page still works, the browser only changes the address. The host removes the ticket from it and goes on. A page that has ended loads again.
 
 Only one page can use the session. When a second tab continues it, the next request of the first tab is denied. The first tab then leaves the key to the second one.
 

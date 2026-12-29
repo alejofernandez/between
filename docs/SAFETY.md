@@ -7,7 +7,7 @@ A short explanation for people who use Between. The [threat model](THREAT_MODEL.
 ## What Between reads
 
 - The Git data of the repository you name, and in a comparison with `WORK`, its files. Files that Git ignores are not opened.
-- One file outside it, only for `WORK`: your personal ignore list, `~/.config/git/ignore`. Its content is never shown.
+- Outside it, only for `WORK`: your personal ignore list, usually `~/.config/git/ignore`, and your own Git configuration, to find out if you chose another list. Neither is ever shown. Between does not follow includes in your configuration and does not read the configuration of the whole system. If yours has includes, the terminal says that Git may ignore files that Between shows.
 
 The page first receives the changed lines and three lines around them. When you press a button to show more, it also receives those unchanged lines, only from files that changed.
 
@@ -43,7 +43,7 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 | The visitor | The complete comparison: names of files, the title, all changes, and hidden lines of changed files within the rate limit. They can copy or photograph it. They cannot read other files, change anything or refresh |
 | Someone else who opens the link first | The same as the visitor. The link works once and expires after 10 minutes if it is not used |
 | Cloudflare, and whoever can act through it | Everything the visitor receives, and the secrets of the session. They can use the session and change the page. **Nothing in Between prevents this** |
-| A stranger on the internet | That the address runs Between, and its static page. They can try to overload it |
+| A stranger on the internet | That the address runs Between, and its static page. They can try to overload it. Requests without a secret of the session do not make Between wait, but a very large number of them can still slow it down or stop it from working |
 | Where you send the link, such as a chat or a mail service | The link, and with it the comparison if they open it first |
 | The networks of you and the visitor | That a tunnel to Cloudflare is used, not the content. Your network can also see the random name of the tunnel |
 

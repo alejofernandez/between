@@ -63,7 +63,7 @@ The port is a transport boundary, not a security boundary. The sandbox, CSP, ses
 
 1. The CLI establishes the authorized resource scope. Any external Git metadata needed for a real comparison must be validated and authorized before use. M0 uses synthetic resources.
 2. The backend creates an opaque, short-lived, single-use ticket.
-3. The CLI delivers a URL whose fragment contains the ticket. By default it prints the URL as the launch result. With `--open`, it opens the URL in the default browser instead.
+3. The CLI delivers a URL whose fragment contains the ticket. By default it prints the URL as the launch result. With `--open`, it opens the URL in the default browser instead. The system program for this gets the URL on its standard input, because other accounts of the computer can see the arguments of a program.
 4. The trusted host removes the fragment and redeems the ticket with a POST request.
 5. The backend atomically consumes the ticket and returns a separate opaque session token.
 6. The host keeps the token only in JavaScript memory and then starts the viewer.
@@ -111,7 +111,7 @@ The repository adapter must present a read-only model of commits, trees, worktre
 
 Index and working-tree comparisons are part of M1. Capture a stable comparison snapshot at launch and replace it only after an explicit refresh operation. Each snapshot must provide consistent diff and context results. The Git spike must evaluate how to capture bounded snapshots safely while other processes change the files. A failed refresh must not expose a partial snapshot as if it were complete. Conflict detection between branches is deferred.
 
-`WORK` includes non-ignored untracked files. US-012 evaluates repository-local `.gitignore` and common `info/exclude` rules before opening untracked content. Global ignore files require a future explicit authorization design. See [ADR 0012](adr/0012-working-copy-capture.md).
+`WORK` includes non-ignored untracked files. US-012 evaluates repository-local `.gitignore` and common `info/exclude` rules before opening untracked content. The launch code also allows the personal ignore file of the user, which it finds as Git does. See [ADR 0012](adr/0012-working-copy-capture.md), [ADR 0033](adr/0033-personal-ignore-file.md) and [ADR 0040](adr/0040-ignore-file-that-git-uses.md).
 
 Linked worktrees require separate authorization for their working directory, worktree-specific Git metadata, and shared Git metadata or objects. Access to shared metadata does not grant access to sibling working directories. Validate repository-controlled pointers before opening their targets.
 
