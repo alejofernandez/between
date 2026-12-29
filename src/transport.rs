@@ -1,4 +1,6 @@
 //! Standalone loopback transport. Authority remains in the session dispatcher.
+#[cfg(unix)]
+use crate::repository::personal::UserEnvironment;
 use crate::session::{
     ComparisonId, Credential, EndReason, Policy, RpcRequest, Scope, SessionManager, TimeLimits,
 };
@@ -61,7 +63,9 @@ pub const NO_TUNNEL: &str =
 /// `--public` first.
 #[cfg(not(feature = "tunnel"))]
 mod tunnel {
-    use super::{NO_TUNNEL, RepositoryOptions, TimeLimits};
+    use super::{NO_TUNNEL, TimeLimits};
+    #[cfg(unix)]
+    use super::{RepositoryOptions, UserEnvironment};
 
     pub(super) async fn share_demo(_: TimeLimits, _: bool) -> Result<&'static str, &'static str> {
         Err(NO_TUNNEL)
@@ -70,6 +74,7 @@ mod tunnel {
     #[cfg(unix)]
     pub(super) async fn share_repository(
         _: RepositoryOptions,
+        _: UserEnvironment,
         _: TimeLimits,
         _: bool,
     ) -> Result<&'static str, String> {
@@ -230,16 +235,17 @@ pub fn run_repository(
     open: bool,
     public: bool,
 ) -> Result<&'static str, String> {
+    let environment = UserEnvironment::of_this_process();
     block_on(async {
         if public {
-            return tunnel::share_repository(options, limits, open).await;
+            return tunnel::share_repository(options, environment, limits, open).await;
         }
         repository::run(
-            move |cancelled| repository::capture(&options, cancelled),
+            move |cancelled| repository::capture(&options, &environment, cancelled),
             interrupt_signal()?,
             limits,
             open,
-            &mut io::stdout().lock(),
+            (&mut io::stdout().lock(), &mut io::stderr()),
             open_browser,
         )
         .await

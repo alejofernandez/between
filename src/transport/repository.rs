@@ -1,17 +1,17 @@
 //! Open one repository and capture its comparison, before any session exists.
 use super::{Backend, Mode, RepositoryOptions, launch};
+use crate::repository::personal::{self, UserEnvironment};
 use crate::repository::{
     CommittedEndpoint, ComparisonMode, LayoutError, ReaderError, RepositoryGrants,
     RepositoryLayout, RepositoryReader, SnapshotComparison, SnapshotEndpoint, SnapshotOwner,
     split_steps,
 };
 use crate::session::{RepositorySessionManager, Scope, TimeLimits};
-use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{
     Arc,
@@ -23,9 +23,15 @@ use std::sync::{
 /// browser accepts.
 const NAME_LIMIT: usize = 154;
 
+/// Said when Git may use an ignore file that Between did not look for.
+pub(super) const MORE_IGNORED: &str = "Git may ignore files that this comparison shows: Between \
+     does not follow includes in your Git configuration, or variables that replace it.";
+
 pub(super) struct Captured {
     owner: SnapshotOwner,
     text: String,
+    /// Whether to say `MORE_IGNORED` before the link.
+    more_ignored: bool,
 }
 
 #[cfg(feature = "tunnel")]
@@ -36,6 +42,7 @@ impl Captured {
         super::tunnel::Notice {
             title: self.text.clone(),
             work: [comparison.effective_base, comparison.target].contains(&SnapshotEndpoint::Work),
+            more_ignored: self.more_ignored,
         }
     }
 
@@ -52,6 +59,7 @@ impl Captured {
 /// Read everything the comparison needs. This can take up to 30 seconds.
 pub(super) fn capture(
     options: &RepositoryOptions,
+    environment: &UserEnvironment,
     cancelled: &AtomicBool,
 ) -> Result<Captured, String> {
     let layout = RepositoryLayout::authorize(RepositoryGrants {
@@ -62,10 +70,17 @@ pub(super) fn capture(
     .map_err(|error| layout_message(&error))?;
     let folder = layout.worktree().display_path().to_owned();
     let mut reader = RepositoryReader::new(layout).map_err(|error| reader_message(&error))?;
-    if let Some(file) = personal_ignore_file(std::env::var_os("HOME")) {
-        reader = reader.allow_personal_ignore(file);
-    }
     let (base, target) = (options.base.as_bytes(), options.target.as_bytes());
+    let mut more_ignored = false;
+    // The one file outside the repository that a comparison may read. Nothing in
+    // the repository can choose it, and no other comparison looks for it.
+    if [base, target].contains(&b"WORK".as_slice()) {
+        let found = personal::find(environment).map_err(|error| error.to_string())?;
+        more_ignored = found.uncertain;
+        if let Some(file) = found.file {
+            reader = reader.allow_personal_ignore(file);
+        }
+    }
     let mode = options.mode.map(|mode| match mode {
         Mode::MergeBase => ComparisonMode::MergeBase,
         Mode::Direct => ComparisonMode::Direct,
@@ -73,14 +88,11 @@ pub(super) fn capture(
     let owner = SnapshotOwner::new(reader, base, target, mode, cancelled)
         .map_err(|error| reader_message(&error))?;
     let text = describe(&folder, base, target, owner.current().comparison());
-    Ok(Captured { owner, text })
-}
-
-/// The one file outside the repository that a comparison with `WORK` may read.
-/// Nothing in the repository, and no other variable, can choose another one.
-fn personal_ignore_file(home: Option<OsString>) -> Option<PathBuf> {
-    let home = PathBuf::from(home?);
-    home.is_absolute().then(|| home.join(".config/git/ignore"))
+    Ok(Captured {
+        owner,
+        text,
+        more_ignored,
+    })
 }
 
 /// Capture first, and call `then` only when that succeeds. So a failed capture
@@ -115,7 +127,7 @@ pub(super) async fn run<F, Fut>(
     interrupt: impl Future<Output = Result<(), &'static str>>,
     limits: TimeLimits,
     open: bool,
-    stdout: &mut impl Write,
+    (stdout, notices): (&mut impl Write, &mut impl Write),
     opener: F,
 ) -> Result<&'static str, String>
 where
@@ -124,7 +136,14 @@ where
 {
     tokio::pin!(interrupt);
     capture_then(capture, interrupt, |captured, interrupt| async move {
-        let Captured { owner, text } = captured;
+        let Captured {
+            owner,
+            text,
+            more_ignored,
+        } = captured;
+        if more_ignored {
+            writeln!(notices, "{MORE_IGNORED}").map_err(|_| "launch output failed")?;
+        }
         let create = || {
             // The session keeps the last one only when an endpoint can change.
             let scopes = [
@@ -190,7 +209,8 @@ fn reader_message(error: &ReaderError) -> String {
         }
         ReaderError::UnmergedIndex => "resolve the conflicts first",
         ReaderError::PersonalIgnore => {
-            "it must be a readable file of at most 64 KiB with simple patterns"
+            "it is core.excludesFile of your Git configuration, or else git/ignore in ~/.config, \
+             and must be a readable file of at most 64 KiB with simple patterns"
         }
         _ => return error.to_string(),
     };
@@ -296,7 +316,8 @@ mod tests {
             git_dir: None,
             common_dir: None,
         };
-        let captured = capture(&options, &AtomicBool::new(false)).unwrap();
+        let nobody = UserEnvironment::default();
+        let captured = capture(&options, &nobody, &AtomicBool::new(false)).unwrap();
         (repo, captured)
     }
 
@@ -483,7 +504,7 @@ mod tests {
             std::future::pending(),
             TimeLimits::default(),
             true,
-            &mut output,
+            (&mut output, &mut Vec::new()),
             |_| async move {
                 assert!(seen.load(Ordering::SeqCst), "launched before the capture");
                 Err("stop here")
@@ -503,7 +524,7 @@ mod tests {
                 std::future::pending(),
                 TimeLimits::default(),
                 open,
-                &mut output,
+                (&mut output, &mut Vec::new()),
                 |_| async { panic!("opener reached") },
             )
             .await;
@@ -534,7 +555,7 @@ mod tests {
             },
             TimeLimits::default(),
             false,
-            &mut output,
+            (&mut output, &mut Vec::new()),
             |_| async { panic!("opener reached") },
         )
         .await;
@@ -546,15 +567,48 @@ mod tests {
         assert!(stopped.recv_timeout(Duration::from_secs(6)).unwrap());
     }
 
-    // SR-38: the location is fixed, and only an absolute home folder has one.
-    #[test]
-    fn the_personal_ignore_file_is_below_an_absolute_home() {
-        let file = |home: &str| personal_ignore_file(Some(home.into()));
-        assert_eq!(file("/h o"), Some("/h o/.config/git/ignore".into()));
-        for home in ["", ".", "home", "~"] {
-            assert_eq!(file(home), None);
+    /// A terminal whose text can be seen while a writer to it is in use.
+    #[derive(Clone, Default)]
+    struct Terminal(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl Write for Terminal {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().write(bytes)
         }
-        assert_eq!(personal_ignore_file(None), None);
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // US-071, SR-39: said before the link, and only when it is true.
+    #[tokio::test]
+    async fn the_terminal_says_before_the_link_that_git_may_ignore_more() {
+        for (more_ignored, expected) in
+            [(false, String::new()), (true, format!("{MORE_IGNORED}\n"))]
+        {
+            let (_repo, ready) = captured();
+            let ready = Captured {
+                more_ignored,
+                ..ready
+            };
+            let (mut output, notices) = (Vec::new(), Terminal::default());
+            let result = run(
+                move |_| Ok(ready),
+                std::future::pending(),
+                TimeLimits::default(),
+                true,
+                (&mut output, &mut notices.clone()),
+                |_| {
+                    let said = *notices.0.borrow() == expected.as_bytes();
+                    async move { Err(if said { "said" } else { "not said" }) }
+                },
+            )
+            .await;
+            assert_eq!(result, Err("said".to_owned()));
+            assert_eq!(*notices.0.borrow(), expected.as_bytes());
+            assert!(output.is_empty());
+        }
     }
 
     #[test]
@@ -569,7 +623,11 @@ mod tests {
             common_dir: None,
         };
         assert_eq!(
-            message(capture(&options, &AtomicBool::new(true))),
+            message(capture(
+                &options,
+                &UserEnvironment::default(),
+                &AtomicBool::new(true)
+            )),
             "repository read cancelled"
         );
     }

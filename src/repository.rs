@@ -80,6 +80,9 @@ impl RepositoryLayout {
     }
 }
 
+#[cfg(unix)]
+pub(crate) mod personal;
+
 #[cfg(all(test, unix))]
 mod tests;
 

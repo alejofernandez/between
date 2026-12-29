@@ -4,7 +4,7 @@ use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 const PERSONAL: &str = ".config/git/ignore";
-const PERSONAL_ERROR: &str = "Between: personal ignore file ~/.config/git/ignore cannot be used; it must be a readable file of at most 64 KiB with simple patterns\n";
+const PERSONAL_ERROR: &str = "Between: the personal ignore file of Git cannot be used; it is core.excludesFile of your Git configuration, or else git/ignore in ~/.config, and must be a readable file of at most 64 KiB with simple patterns\n";
 
 /// `between` with this home folder. No test may use the real one.
 fn work(folder: &Path, home: &Path, args: &[impl AsRef<OsStr>]) -> Command {
@@ -35,6 +35,29 @@ fn git_reads(folder: &Path, home: &Path, index: &Path, args: &[&str]) -> Vec<u8>
     );
     assert!(output.status.success(), "git {args:?} failed");
     output.stdout
+}
+
+/// The new files that Git hides. It finds the personal ignore file itself.
+pub(super) fn hidden_by_git(
+    folder: &Path,
+    home: &Path,
+    variables: &[(&str, String)],
+) -> Vec<String> {
+    let mut command = Command::new("git");
+    command
+        .args(["ls-files", "--others", "--ignored", "--exclude-standard"])
+        .current_dir(folder)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    for (name, value) in variables {
+        command.env(name, value);
+    }
+    let output = output(&mut command);
+    assert!(output.status.success(), "Git refused the configuration");
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.lines().map(str::to_owned).collect()
 }
 
 /// One path that differs. Lines are absent for binary files, links and types.
@@ -700,14 +723,10 @@ fn the_personal_file_is_found_as_git_finds_it() {
         matches_git(&repo.0, home, &[], "no personal file");
     }
 
-    // Without an absolute home folder there is no such file.
-    let mut command = work(&real.0, Path::new("."), &["HEAD", "WORK", "--repo"]);
-    assert!(visible(command.arg(&repo.0)));
-    assert!(visible(&mut work(&repo.0, Path::new(""), &args)));
-    assert!(visible(between(&repo.0, &args).env_remove("HOME")));
-    // No other variable moves it.
-    let mut command = work(&repo.0, &place.0.join("missing"), &args);
-    assert!(visible(
+    // Without a home folder there is no such file, unless a variable names it.
+    let mut command = between(&repo.0, &args);
+    assert!(visible(&mut command));
+    assert!(!visible(
         command.env("XDG_CONFIG_HOME", real.0.join(".config"))
     ));
 }

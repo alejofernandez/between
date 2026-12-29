@@ -100,9 +100,7 @@ impl std::fmt::Display for ReaderError {
             Self::UnmergedIndex => f.write_str("Git index contains unmerged entries"),
             Self::UnsupportedWorktree => f.write_str("unsupported working-copy state"),
             Self::UnsupportedIgnore => f.write_str("unsupported or ambiguous ignore rules"),
-            Self::PersonalIgnore => {
-                f.write_str("personal ignore file ~/.config/git/ignore cannot be used")
-            }
+            Self::PersonalIgnore => f.write_str("the personal ignore file of Git cannot be used"),
             Self::NestedRepository => {
                 f.write_str("nested repository requires separate authorization")
             }
@@ -398,6 +396,14 @@ fn parse_packed_refs(
     Ok(packed)
 }
 
+/// Gitoxide reads these bytes as spaces since 0.63, and refused many such
+/// files before. Refuse them all instead of accepting more than it did.
+pub(super) fn unusual_spacing(input: &[u8]) -> bool {
+    let lone_return = |(at, &byte)| byte == b'\r' && input.get(at + 1) != Some(&b'\n');
+    input.iter().any(|byte| matches!(byte, 0x0b | 0x0c))
+        || input.iter().enumerate().any(lone_return)
+}
+
 fn validate_config(
     input: &[u8],
     common_version: Option<u8>,
@@ -405,12 +411,7 @@ fn validate_config(
     cancelled: &AtomicBool,
 ) -> Result<u8, ReaderError> {
     budget.check(cancelled)?;
-    // Gitoxide reads these bytes as spaces since 0.63, and refused many such
-    // files before. Refuse them all instead of accepting more than it did.
-    let lone_return = |(at, &byte)| byte == b'\r' && input.get(at + 1) != Some(&b'\n');
-    if input.iter().any(|byte| matches!(byte, 0x0b | 0x0c))
-        || input.iter().enumerate().any(lone_return)
-    {
+    if unusual_spacing(input) {
         return Err(ReaderError::InvalidConfig);
     }
     let config = gix_config::File::from_bytes_no_includes(

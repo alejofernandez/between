@@ -293,6 +293,7 @@ fn demo_notice() -> Notice {
     Notice {
         title: "Synthetic title".into(),
         work: false,
+        more_ignored: false,
     }
 }
 
@@ -351,6 +352,7 @@ async fn after(milliseconds: u64) -> Result<(), &'static str> {
 const SHARING: &str = "You are sharing Synthetic title with whoever opens this link first.\n";
 const WORKING: &str =
     "This includes your working copy, also new files that were never committed.\n";
+const MORE_IGNORED: &str = "Git may ignore files that this comparison shows: Between does not follow includes in your Git configuration, or variables that replace it.\n";
 const CARRIED: &str = "Cloudflare carries the connection and can technically read and change it.\n\
      What to know before you share: https://github.com/alejofernandez/between/blob/main/docs/SAFETY.md\n\
      Press Ctrl+C to stop sharing. What was already seen cannot be taken back.\n";
@@ -375,13 +377,14 @@ async fn the_url_is_delivered_once_and_the_session_ends_the_tunnel() {
 
 #[tokio::test(start_paused = true)]
 async fn the_notice_is_exact_and_comes_before_the_link() {
-    for work in [false, true] {
+    for (work, more_ignored) in [(false, false), (true, false), (true, true)] {
         let gate = Gate::new();
         let terminal = Terminal::default();
         let (mut stdout, mut notices) = (terminal.clone(), terminal.clone());
         let delivery = Delivery {
             notice: Notice {
                 work,
+                more_ignored,
                 ..demo_notice()
             },
             open: false,
@@ -399,7 +402,8 @@ async fn the_notice_is_exact_and_comes_before_the_link() {
         );
         assert_eq!(session.await, Ok("ticket expired"));
         let working = if work { WORKING } else { "" };
-        let expected = format!("{SHARING}{working}{CARRIED}{PUBLIC_ORIGIN}/#ticket=");
+        let more = if more_ignored { MORE_IGNORED } else { "" };
+        let expected = format!("{SHARING}{working}{more}{CARRIED}{PUBLIC_ORIGIN}/#ticket=");
         let text = terminal.text();
         assert!(text.starts_with(&expected), "{text}");
         assert_eq!(text.lines().count(), expected.lines().count());
@@ -437,6 +441,7 @@ async fn untrusted_titles_cannot_change_the_terminal() {
         let notice = Notice {
             title: title.into(),
             work: false,
+            more_ignored: false,
         };
         notice.write(&mut output).unwrap();
         let text = String::from_utf8(output).unwrap();
@@ -643,7 +648,7 @@ mod repository {
     use super::*;
     use crate::repository::session_fixtures::{Repo, commit, index, write_ref};
     use crate::transport::repository::capture;
-    use crate::transport::{Mode, RepositoryOptions};
+    use crate::transport::{Mode, RepositoryOptions, UserEnvironment};
     use gix_object::Kind;
     use serde_json::{Value, json};
 
@@ -706,8 +711,10 @@ mod repository {
             ("HEAD", "HEAD", false),
         ] {
             let (repo, lines) = fixture();
-            let Ok(captured) = capture(&options(&repo, base, target), &AtomicBool::new(false))
-            else {
+            // No test may read the real configuration of Git.
+            let nobody = UserEnvironment::default();
+            let options = options(&repo, base, target);
+            let Ok(captured) = capture(&options, &nobody, &AtomicBool::new(false)) else {
                 panic!("not captured: {base} {target}")
             };
             let notice = captured.notice();

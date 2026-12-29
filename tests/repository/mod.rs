@@ -11,6 +11,7 @@ use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod names;
+mod personal;
 mod work;
 
 /// Git reads no configuration from outside the repository.
@@ -118,6 +119,16 @@ fn repository() -> Folder {
 fn between(folder: &Path, args: &[impl AsRef<OsStr>]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_between"));
     command.args(args).current_dir(folder);
+    // No test may read the real configuration of Git or the real ignore file.
+    for variable in [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    ] {
+        command.env_remove(variable);
+    }
     command
 }
 

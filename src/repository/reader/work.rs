@@ -1,6 +1,6 @@
 //! Bounded working-copy capture using only authorized repository descriptors.
 use super::*;
-use crate::repository::unix::{read_personal_ignore, same_stamp};
+use crate::repository::unix::{read_personal_file, same_stamp};
 use gix_ignore::glob::{Pattern, pattern::Case, wildmatch::Mode as MatchMode};
 use gix_object::bstr::ByteSlice;
 use rustix::fs::{FileType, Stat};
@@ -417,8 +417,8 @@ impl Walker<'_, '_> {
     /// unknown, so any failure stops the capture.
     fn load_personal_rules(&mut self, file: &Path) -> Result<(), ReaderError> {
         self.budget.check(self.cancelled)?;
-        let data = read_personal_ignore(file, IGNORE_FILE_LIMIT)
-            .map_err(|_| ReaderError::PersonalIgnore)?;
+        let data =
+            read_personal_file(file, IGNORE_FILE_LIMIT).map_err(|_| ReaderError::PersonalIgnore)?;
         self.budget.check(self.cancelled)?;
         let Some(data) = data else { return Ok(()) };
         ReadBudget::charge(&mut self.budget.files, data.len())?;

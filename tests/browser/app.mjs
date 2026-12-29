@@ -74,9 +74,11 @@ async function within(promise, milliseconds) {
 
 const startDemo = (options = []) => start(["--demo", ...options]);
 
-// Without a home folder, Between has no personal ignore file to read.
+// Without a home folder, Between has no personal ignore file to read. The other
+// variables could name the real one, or the real configuration of Git.
 async function start(args, home) {
-  const { HOME: _, ...environment } = process.env;
+  const environment = { ...process.env };
+  for (const name of ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"]) delete environment[name];
   if (home) environment.HOME = home;
   const child = spawn(executable, args, { stdio: ["ignore", "pipe", "ignore"], env: environment });
   const exit = new Promise(resolve => {

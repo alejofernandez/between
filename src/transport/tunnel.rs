@@ -53,6 +53,8 @@ pub(super) struct Notice {
     pub(super) title: String,
     /// Whether a side of the comparison is the working copy.
     pub(super) work: bool,
+    /// Whether Git may ignore files that the comparison shows.
+    pub(super) more_ignored: bool,
 }
 
 impl Notice {
@@ -64,6 +66,10 @@ impl Notice {
         )?;
         if self.work {
             writeln!(output, "{WORK_NOTICE}")?;
+        }
+        #[cfg(unix)]
+        if self.more_ignored {
+            writeln!(output, "{}", super::repository::MORE_IGNORED)?;
         }
         writeln!(output, "{CLOUDFLARE_NOTICE}")?;
         writeln!(output, "{SAFETY_NOTICE}")?;
@@ -119,6 +125,7 @@ pub(super) async fn share_demo(
     let notice = Notice {
         title: ComparisonId::DemoA.synthetic_text().to_owned(),
         work: false,
+        more_ignored: false,
     };
     let interrupt = pin!(interrupt_signal()?);
     run(notice, || create_demo(limits), interrupt, open).await
@@ -128,12 +135,13 @@ pub(super) async fn share_demo(
 #[cfg(unix)]
 pub(super) async fn share_repository(
     options: super::RepositoryOptions,
+    environment: super::UserEnvironment,
     limits: TimeLimits,
     open: bool,
 ) -> Result<&'static str, String> {
     let interrupt = pin!(interrupt_signal()?);
     super::repository::capture_then(
-        move |cancelled| super::repository::capture(&options, cancelled),
+        move |cancelled| super::repository::capture(&options, &environment, cancelled),
         interrupt,
         |captured, interrupt| {
             let notice = captured.notice();

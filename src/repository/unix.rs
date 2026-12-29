@@ -751,13 +751,14 @@ impl AuthorizedDirectory {
     }
 }
 
-/// Read the user's own ignore file, or return `None` if it does not exist.
+/// Read the user's own ignore file, or the Git configuration that names it.
+/// Return `None` if it does not exist.
 ///
 /// This is the only read that follows links and accepts several names for one
 /// file. The path comes from the launch code and never from a repository, and
 /// many people link their configuration from another folder. Nothing else may
 /// use this function: everything in a repository is read without following.
-pub(super) fn read_personal_ignore(
+pub(super) fn read_personal_file(
     path: &Path,
     max_bytes: usize,
 ) -> Result<Option<Vec<u8>>, LayoutError> {
