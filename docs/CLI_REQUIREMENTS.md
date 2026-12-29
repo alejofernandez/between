@@ -45,13 +45,22 @@ Implemented as an optional build, with the Cargo feature `tunnel`, before an ind
 ```sh
 between HEAD~1 --public
 between --demo --public --open
+between HEAD~1 --public --confirm
 ```
 
 `--public` works with the demo and with every repository comparison. It shares through a Cloudflare quick tunnel and opens no loopback listener. The default ticket lifetime is 10 minutes, within the same limits as above. The session never has `diff:refresh`.
 
-The comparison is captured first. A failed capture opens no tunnel. The link is shown when the name of the tunnel exists. Between asks the two name servers of Cloudflare for `trycloudflare.com` over UDP, never a resolver, because a resolver would remember "not found" for the visitor too. It waits at most 25 seconds after the connection. If the name was not seen, for example because UDP is blocked, the link is shown with one more line: it may need a minute before it works. A tunnel that cannot start is an error, never a local session instead. Before the link, standard error says what is shared, that the working copy is included if a side is `WORK`, that Cloudflare can read and change it, the address of [the safety page](SAFETY.md), and how to stop. There is no question to confirm. Untrusted names in that text are escaped. With `--open`, standard error then says that the link is used up. It says once when the link was opened.
+The comparison is captured first. A failed capture opens no tunnel. The link is shown when the name of the tunnel exists. Between asks the two name servers of Cloudflare for `trycloudflare.com` over UDP, never a resolver, because a resolver would remember "not found" for the visitor too. It waits at most 25 seconds after the connection. If the name was not seen, for example because UDP is blocked, the link is shown with one more line: it may need a minute before it works. A tunnel that cannot start is an error, never a local session instead. Before the link, standard error says what is shared, that the working copy is included if a side is `WORK`, that Cloudflare can read and change it, the address of [the safety page](SAFETY.md), and how to stop. There is no question to answer in the terminal. Untrusted names in that text are escaped. With `--open`, standard error then says that the link is used up. It says once when the link was opened.
 
 The visitor can reload the page and continue in the same session, within the same limits. Standard error then says `The visitor continued the session after a reload.` Between two such lines are at least 10 seconds. What happens in the meantime becomes one line with the number of times, so that many reloads cannot fill the terminal. A continuation in the last seconds before Ctrl+C may not be reported.
+
+### A code for the visitor
+
+With `--confirm`, the visitor must also type a code ([US-061](stories/US-061.md), [ADR 0041](adr/0041-confirm-with-a-code.md)). The option needs `--public` and works with `--open`. It takes no value.
+
+Standard error shows a random code of 6 digits before the link, and says to send it another way than the link. Standard output still has only the link. The link stays unused until the right code was typed, and the ticket lifetime is also the time for that. The fifth wrong code ends the session, and the reason on standard error is `too many wrong codes`.
+
+Without `--confirm`, one line before the link says that whoever opens it first gets in, and names the option.
 
 ## Standalone comparison commands (M1 and later)
 

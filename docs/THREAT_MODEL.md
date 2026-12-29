@@ -14,7 +14,7 @@ MCP hosts and OS-level sandboxing are outside this model. Remote access is outsi
 
 - source code, file names, history, and repository metadata;
 - data outside the authorized repository or worktree;
-- the single-use ticket, the active session token, and the private device key of a visitor;
+- the single-use ticket, the code of `--confirm`, the active session token, and the private device key of a visitor;
 - the integrity of authorization decisions;
 - the developer's browser, files, credentials, and network access; and
 - service availability on the developer's machine.
@@ -131,7 +131,7 @@ With `--public`, the same process opens connections to Cloudflare, and Cloudflar
 | --- | --- | --- | --- |
 | TP-01 | A stranger finds the address and sends requests | Without a session, only the static page and the redemption answer. The ticket has 256 random bits | The stranger learns that Between runs there. The address is not a secret |
 | TP-02 | A stranger sends many or slow requests | Limits on the size and time of requests. Since [US-071](stories/US-071.md), only a request with a valid ticket, key or token can make Between wait, and replies to other requests are not copied. The files of the page have one limit for everybody, 60 at once and 5 more each second | Whoever knows the address can use up the limit of the files, and so keep the page from loading, at the first load and at a reload. This was accepted: the limit bounds what a stranger can make this computer send, not how many requests arrive. A visitor whose page is loaded goes on reading. The device key stays valid, so a reload works again when the flood stops, if the session has not ended by then. The other limit is the number of requests itself. Each one costs some work, and downloads of the static page that a stranger does not finish are not counted by Between. The tunnel library uses about 8 KiB for each. So a stranger who sends enough can still slow the page down or keep it from working. No control identifies who sends a request |
-| TP-03 | The link reaches the wrong person, who opens it first | Single use, short lifetime, and the end of access when the command stops | That person sees the comparison. The second person is refused, but nobody is told who was first |
+| TP-03 | The link reaches the wrong person, who opens it first | Single use, short lifetime, and the end of access when the command stops. Since [US-061](stories/US-061.md), `--confirm` also asks for a code (TP-14) | That person sees the comparison. The second person is refused, but nobody is told who was first |
 | TP-04 | Cloudflare, or someone with access to it, reads or changes the traffic | None. The encrypted connection ends there | It can read the ticket, the token and all content, and can change the scripts of the page, and so all protections in the browser |
 | TP-05 | Input from the edge attacks the tunnel library | One pinned version, only the features needed, and synthetic data | The library runs in the process that would read a repository. A fault in it has the authority of that process |
 | TP-06 | A request gets another `Host`, `Origin` or path than the browser sent | The session accepts exactly one public authority and origin, and no loopback authority. Headers added by the edge give no authority | The values pass through Cloudflare (TP-04) |
@@ -153,7 +153,7 @@ The tunnel library `libcfd` can start the system program `scutil`, found through
 | Who | What they can see or do | What limits it |
 | --- | --- | --- |
 | The visitor | The complete comparison: names of files, the title with the folder and the names of the two sides, all changes, and hidden lines of changed files if the session permits them. They can copy or photograph it | No other file, no refresh, read-only. The end of the session stops new reads, not what they already have |
-| Someone else who opens the link first | The same as the visitor | The link works once and expires. [US-061](stories/US-061.md) would add a confirmation of the person |
+| Someone else who opens the link first | The same as the visitor | The link works once and expires. With `--confirm`, it opens nothing without a code that was sent another way |
 | Cloudflare, and whoever can act through it, such as an attacker inside it or an authority | Everything the visitor receives, the ticket and the session token. They can use the session, and change the page that the visitor sees | **Nothing in Between.** Only the end of the session, and not sharing |
 | A stranger on the Internet | That the address runs Between, and its static page. They can try to overload it | The ticket and the token. A large attack can still block the viewer |
 | Places where the link was sent, such as a chat or a mail service | The link, and with it the comparison if they open it first | Single use and expiry |
@@ -170,6 +170,7 @@ The tunnel library `libcfd` can start the system program `scutil`, found through
 | TP-11 | A repository prepared by an attacker is shared, and attacks the browser of the visitor | The same protections as for the local viewer, checked again on the public address | The visitor takes the risk of [ADR 0031](adr/0031-browser-isolation-review.md) too, without having chosen it |
 | TP-12 | The person forgets that a comparison is shared | The lifetimes of the session, and a terminal that says when the link was used | Up to 2 hours of access by default |
 | TP-13 | The visitor believes that the page is private or comes from a trusted place | The page says that it is shared through Cloudflare | Cloudflare could remove that sentence. A name under `trycloudflare.com` proves nothing about who shares |
+| TP-14 | With `--confirm`, someone who has the link guesses the code, or uses up the attempts | Five attempts for the session, counted in one step with the check. Without the ticket nobody can try, or learn that there is a code ([ADR 0041](adr/0041-confirm-with-a-code.md)) | A guess is right 5 times in 1,000,000 sessions. The link alone is enough to end the session, and a new link is needed. Whoever can read both the link and the code gets in, and Cloudflare sees both (TP-04) |
 
 **What is not claimed.** The tunnel is not end-to-end encrypted. Encrypting the content for the visitor inside the page would not change that, because the page itself comes through Cloudflare, which could change it. A person who does not accept this should not use `--public`.
 

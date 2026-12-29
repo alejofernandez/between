@@ -46,3 +46,4 @@ Individual decision records will be added as the design and technical investigat
 - [0038 — Use the current Gitoxide](0038-current-gitoxide.md)
 - [0039 — Continue a shared session with a device key](0039-device-key.md)
 - [0040 — Use the personal ignore file that Git uses](0040-ignore-file-that-git-uses.md)
+- [0041 — Confirm the visitor with a code](0041-confirm-with-a-code.md)

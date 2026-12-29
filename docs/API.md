@@ -65,7 +65,7 @@ The static files (`/`, `/viewer`, `/host.js`, `/viewer.js`, `/style.css`) need n
 
 The host page shows "Shared through Cloudflare" when its address is not `127.0.0.1`.
 
-The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait until both name servers of `trycloudflare.com` have the name and then 1 second more (at most 25 seconds; after that the link is shown with a line that it may need a minute), create the session and the ticket, write what is shared and the address of [the safety page](SAFETY.md) to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. Standard error later says once that the link was opened, and each time that the visitor continued the session after a reload. Between two of these lines are at least 10 seconds. What happens in the meantime becomes one line with a number. No reply tells any of this.
+The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait until both name servers of `trycloudflare.com` have the name and then 1 second more (at most 25 seconds; after that the link is shown with a line that it may need a minute), create the session and the ticket, write what is shared and the address of [the safety page](SAFETY.md) to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. With [`--confirm`](#a-code-before-the-token), standard error also has the code, before the link. Standard error later says once that the link was opened, and each time that the visitor continued the session after a reload. Between two of these lines are at least 10 seconds. What happens in the meantime becomes one line with a number. No reply tells any of this.
 
 ### Browser protections
 
@@ -108,6 +108,22 @@ The host treats any error as final. It ends the session in the page and asks for
 If the comparison cannot be captured, `between` prints one line on standard error and exits with a failure code, without a URL. An interruption during the capture does the same.
 
 An `unavailable` detail, unchanged lines that were not sent, a failed refresh or a rejected request does not count as activity. A running request does not extend a lifetime either: when one ends during a refresh, the refresh stops and gets no reply.
+
+### A code before the token
+
+Only with `--public --confirm` ([ADR 0041](adr/0041-confirm-with-a-code.md)). The redemption then has one more optional field, `code`, with exactly 6 ASCII digits: `{"ticket": "<64 hex digits>", "key": "<130 hex digits>", "code": "<6 digits>"}`.
+
+| Request | Answer | Attempts |
+| --- | --- | --- |
+| The right ticket and the right code | `200` with `{"token": "<64 hex digits>"}`. The ticket is used and the time of the session starts | |
+| The right ticket without a code | `200` with `{"attemptsLeft": <1 to 5>}` | Uses none |
+| The right ticket and a wrong code | `200` with `{"attemptsLeft": <0 to 4>}`. With 0 the session has ended | Uses one |
+| The right ticket and a malformed code or key | `400` | Uses none |
+| Anything without the right, unused ticket | `403`, as in every shared session | Uses none |
+
+The attempts belong to the session, not to a page or a browser. The ticket, the code and the attempt are checked in one step. The key is registered only with the right code. Until then the ticket can be presented again, within its lifetime. A session without `--confirm`, and every local session, answers `400` to a request with the field `code`.
+
+The host asks for the code when the reply has exactly the field `attemptsLeft`. It keeps the ticket in memory while it waits. It sends a typed code again only after the exact `503` of Between. While it waits, the state of the browser's history entry is the word `code`, so that the page can say after a reload that the link must be opened again.
 
 ### Continuing a shared session
 

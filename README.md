@@ -49,6 +49,14 @@ between HEAD~1 --public
 
 Between captures the comparison, opens the tunnel, asks Cloudflare's own name servers until its name exists (at most 25 seconds, then it says that the link may need a minute), says what is shared and where to read about the risks, and prints a link. Send that link to one person. It works once and expires after 10 minutes if it is not used. The terminal says when it was opened. The visitor can reload the page in the same browser until the session ends, and the terminal says that too. The visitor cannot refresh, so they do not see later changes. Press Ctrl+C to stop sharing.
 
+Whoever opens the link first gets in. To be sure that it is the right person, add `--confirm`:
+
+```sh
+between HEAD~1 --public --confirm
+```
+
+The terminal then also shows a code of 6 digits. Send it another way than the link, for example in a call. The visitor types it in the page before anything is shown. The fifth wrong code ends the session.
+
 **Cloudflare carries the connection and can technically read and change what is shared.** With `WORK`, the comparison includes new files that were never committed. Read [what you share with `--public`](docs/SAFETY.md#when-you-share-with---public) first.
 
 Name a commit by a branch, a tag, or 4 or more digits of its ID. `~2` after it goes back two commits, and `^2` takes the second parent of a merge. Some shells need quotes around names with `^`, as in `'v1.2^'`.

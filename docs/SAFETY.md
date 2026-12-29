@@ -41,13 +41,14 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 | Who | What they can see or do |
 | --- | --- |
 | The visitor | The complete comparison: names of files, the title, all changes, and hidden lines of changed files within the rate limit. They can copy or photograph it. They cannot read other files, change anything or refresh |
-| Someone else who opens the link first | The same as the visitor. The link works once and expires after 10 minutes if it is not used |
+| Someone else who opens the link first | The same as the visitor. The link works once and expires after 10 minutes if it is not used. With `--confirm` they also need the code, see below |
 | Cloudflare, and whoever can act through it | Everything the visitor receives, and the secrets of the session. They can use the session and change the page. **Nothing in Between prevents this** |
 | A stranger on the internet | That the address runs Between, and its static page. They can try to overload it. Requests without a secret of the session do not make Between wait, but a very large number of them can still slow it down or stop it from working. Anyone who knows the address can also keep the page from loading for as long as they keep asking for it, because Between limits how often it sends the page. A page that is already open goes on, and a reload works again later, if the session has not ended |
 | Where you send the link, such as a chat or a mail service | The link, and with it the comparison if they open it first |
 | The networks of you and the visitor | That a tunnel to Cloudflare is used, not the content. Your network can also see the random name of the tunnel |
 
 - **The connection is not encrypted from end to end.** If Cloudflare must not see the code, do not use `--public`.
+- **`--confirm` asks the visitor for a code.** The terminal shows 6 digits. Send them another way than the link, for example in a call. The page shows nothing of the comparison before the right code, and the link stays unused until then. The fifth wrong code ends the session, so someone who has only the link can end it, but sees nothing. The code does not help if someone can read both messages, and it does not protect against Cloudflare.
 - **The visitor can reload the page.** For this, their browser keeps a key for the address of the tunnel. Scripts can use this key but not read it. It is of use only until the session ends, but it can stay in the browser after that.
 - **A closed tab can be opened again** in the same browser, also with the used link, until the session ends. So someone else who uses that browser can see the comparison too. The terminal says when the session continued. Reloading gives no extra time.
 - **What was shared cannot be taken back.** Between does not look for secrets. Replace a password that you shared.
