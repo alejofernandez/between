@@ -1,5 +1,5 @@
-// The page of a shared session, without a tunnel. US-070; SR-06, SR-07, SR-09, SR-16,
-// SR-41, SR-42; TD-03 to TD-07.
+// The page of a shared session, without a tunnel. US-061, US-070; SR-05 to SR-07,
+// SR-09, SR-16, SR-41 to SR-43; TD-03 to TD-07.
 //
 // The browser uses a proxy of this file for everything. The proxy ends TLS for one
 // synthetic address of trycloudflare.com and forwards to a test of the Rust crate that
@@ -21,6 +21,7 @@ const only = process.argv.find(value => value.startsWith("--engine="))?.slice("-
 const host = "synthetic-demo.trycloudflare.com";
 const origin = `https://${host}`;
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+const codeLine = /^The visitor must type this code: ([0-9]{6})$/;
 const continuedLine = /^The visitor continued the session after a reload( \d+ times)?\.$/;
 
 function check(condition, name) {
@@ -77,17 +78,20 @@ async function startEdge() {
     // What Between answers above the limit for the files.
     if (edge.limited === request.url) return response.writeHead(429, { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "1" }).end('{"error":"request rejected"}');
     server.requests.push(request.url);
+    const sent = Buffer.concat(chunks);
+    if (server.code && sent.includes(server.code)) server.carried.push(request.url);
     const forwarded = http.request({ port: server.port, host: "127.0.0.1", method: request.method, path: request.url, headers: request.headers }, async reply => {
       const parts = [];
       for await (const part of reply) parts.push(part);
       const body = Buffer.concat(parts);
-      if (/\/(redeem|continue)$/.test(request.url) && reply.statusCode === 200) server.tokens.push(JSON.parse(body).token);
+      if (/\/(redeem|continue)$/.test(request.url) && reply.statusCode === 200) server.tokens.push(...[JSON.parse(body).token].filter(Boolean));
+      if (server.code && request.url.startsWith("/api/") && body.includes(server.code)) server.carried.push(`reply of ${request.url}`);
       // The backend is done. Only its answer waits.
       await edge.hold?.(request.url);
       response.writeHead(reply.statusCode, reply.headers).end(body);
     });
     forwarded.on("error", () => request.socket.destroy());
-    forwarded.end(Buffer.concat(chunks));
+    forwarded.end(sent);
   });
   const target = await listen(secure);
   const proxy = http.createServer((request, response) => { edge.strays.push(request.url); response.writeHead(502).end(); });
@@ -111,10 +115,10 @@ async function startEdge() {
   return edge;
 }
 
-/** A shared session of the demo, as `--public` serves it. */
-async function startServer(program) {
-  const child = spawn(program, ["--ignored", "--exact", "--nocapture", "transport::tunnel::tests::browser::serves_a_shared_page_to_a_browser"], { stdio: ["pipe", "pipe", "pipe"] });
-  const server = { requests: [], tokens: [], terminal: [] };
+/** A shared session of the demo, as `--public` serves it, or with `--confirm` too. */
+async function startServer(program, confirm) {
+  const child = spawn(program, ["--ignored", "--exact", "--nocapture", `transport::tunnel::tests::browser::${confirm ? "serves_a_page_that_asks_for_a_code" : "serves_a_shared_page_to_a_browser"}`], { stdio: ["pipe", "pipe", "pipe"] });
+  const server = { requests: [], tokens: [], terminal: [], carried: [] };
   const lines = [];
   createInterface({ input: child.stdout }).on("line", line => lines.push(line));
   createInterface({ input: child.stderr }).on("line", line => server.terminal.push(line));
@@ -147,6 +151,11 @@ async function startServer(program) {
   server.port = Number(value(/^port (\d+)$/));
   server.link = value(/^(https:.+)$/);
   check(server.link.startsWith(`${origin}/#ticket=`), "launch contract");
+  if (confirm) {
+    await until(() => server.terminal.some(line => codeLine.test(line)), "the terminal shows the code");
+    server.code = server.terminal.map(line => codeLine.exec(line)?.[1]).find(Boolean);
+    server.wrong = server.code === "000000" ? "111111" : "000000";
+  }
   return server;
 }
 
@@ -534,6 +543,210 @@ const scenarios = {
   },
 };
 
+// ---- US-061: the same with `--confirm` ----
+
+const note = (page, text) => page.locator("#code-note").filter({ hasText: text }).waitFor();
+const openAgain = "Open the link again to type the code. If that does not work, ask for a new link.";
+
+/** Open the link up to the question for the code. */
+async function ask(page, server, left = 5) {
+  await page.goto(server.link, { waitUntil: "domcontentloaded" });
+  await note(page, `${left} attempt`);
+  check(page.url() === `${origin}/`, "the ticket leaves the address");
+  check(await page.locator("iframe").count() === 0, "no viewer before the code");
+}
+
+async function type(page, text) {
+  await page.locator("#code").fill(text);
+  await page.locator("#code-button").click();
+}
+
+const confirmed = {
+  async "the code, a wrong one before it, and a reload after it"({ page, server }) {
+    await ask(page, server);
+    check(await page.title() === "Between" && !/synthetic comparison/i.test(await page.content()), "nothing of the comparison");
+    check(await page.locator("#code").evaluate(field => field === document.activeElement && field.form === null), "the field has the focus and no form");
+    await type(page, server.wrong);
+    await note(page, "This code is wrong. 4 attempts left.");
+    check(await page.locator("#code").inputValue() === "", "the field is empty again");
+    await type(page, "12 34");
+    await note(page, "Type the 6 digits of the code. 4 attempts left.");
+    check(server.tokens.length === 0 && !server.requests.includes("/viewer"), "nothing was opened");
+    check(!server.terminal.some(line => line.startsWith("The link was opened")), "the terminal does not say that it was opened");
+    await page.locator("#code").fill(`${server.code.slice(0, 3)} ${server.code.slice(3)}`);
+    await page.locator("#code").press("Enter");
+    await connected(page);
+    check(await page.locator("#confirm").isHidden() && await page.locator("#code").inputValue() === "", "the question is gone");
+    await until(() => server.terminal.includes("The link was opened. Nobody else can use it."), "the terminal says it");
+    const { records, other, state } = await stored(page);
+    check(records.length === 1 && other === 0 && state === "null", "only the key is stored");
+    const seen = [await page.content(), await viewerOf(page).evaluate(() => document.documentElement.outerHTML)];
+    check(!seen.some(text => text.includes(server.code)), "the code is in no document");
+    await reload(page);
+    await connected(page);
+    // The used link in the same browser.
+    await page.goto("about:blank");
+    await open(page, server);
+    check(await page.locator("#confirm").isHidden(), "not asked again");
+  },
+  async "a reload before the code"({ page, server }) {
+    await ask(page, server);
+    await type(page, server.wrong);
+    await note(page, "4 attempts left.");
+    await page.locator("#code").fill("123");
+    await reload(page);
+    await said(page, openAgain);
+    await reload(page);
+    await said(page, openAgain);
+    await ask(page, server, 4);
+    check(await page.locator("#code").inputValue() === "", "nothing is filled in");
+    await type(page, server.code);
+    await connected(page);
+    await reload(page);
+    await connected(page);
+  },
+  async "the link again in the tab that waits"({ page, server }) {
+    await ask(page, server);
+    const before = server.requests.length;
+    await page.goto(server.link);
+    await until(() => page.url() === `${origin}/`, "the ticket leaves the address");
+    check(server.requests.length === before, "the page goes on as it was");
+    await type(page, server.code);
+    await connected(page);
+  },
+  async "a page that waits and comes back as it was"({ page, server }) {
+    await ask(page, server);
+    await page.locator("#code").fill("123");
+    await page.evaluate(() => { dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })); });
+    await said(page, "Session closed");
+    check(await page.locator("#confirm").isHidden() && await page.locator("#code").inputValue() === "", "nothing is left in the field");
+    await page.evaluate(() => { dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
+    await said(page, openAgain);
+    await page.goto("about:blank");
+    await ask(page, server);
+  },
+  async "another browser while the first one waits"({ page, context, server }) {
+    await ask(page, server);
+    const other = await context.browser().newContext({ ignoreHTTPSErrors: true });
+    try {
+      const second = await other.newPage();
+      await ask(second, server);
+      await type(second, server.code);
+      await connected(second);
+      await type(page, server.code);
+      await said(page, "This session has ended. Ask for a new link.");
+      check(await page.locator("iframe").count() === 0 && await keys(page) === 0, "refused without a key");
+      await readAgain(second);
+      await connected(second);
+      check(server.tokens.length === 1, "one token");
+    } finally {
+      await other.close();
+    }
+  },
+  async "another tab while the first one waits"({ page, context, server }) {
+    await ask(page, server);
+    const second = await context.newPage();
+    await ask(second, server);
+    await type(second, server.code);
+    await connected(second);
+    await type(page, server.code);
+    await connected(page);
+    await readAgain(second);
+    await said(second, "Request denied or session expired");
+    await reload(page);
+    await connected(page);
+  },
+  async "five wrong codes of two browsers"({ page, context, server }) {
+    await ask(page, server);
+    for (const left of [4, 3]) {
+      await type(page, server.wrong);
+      await note(page, `This code is wrong. ${left} attempts left.`);
+    }
+    const other = await context.browser().newContext({ ignoreHTTPSErrors: true });
+    try {
+      const second = await other.newPage();
+      await ask(second, server, 3);
+      await type(second, server.wrong);
+      await note(second, "2 attempts left.");
+      await type(second, server.wrong);
+      await note(second, "1 attempt left.");
+      await type(second, server.wrong);
+      await said(second, "Too many wrong codes. This session has ended. Ask for a new link.");
+      check(await second.locator("#confirm").isHidden() && await keys(second) === 0, "nothing is left");
+    } finally {
+      await other.close();
+    }
+    await until(() => server.terminal.includes("Between: too many wrong codes"), "the terminal says why");
+    await type(page, server.code);
+    await said(page, "This session has ended. Ask for a new link.");
+    check(server.tokens.length === 0, "no token");
+  },
+  async "the end while the page waits"({ page, server }) {
+    await ask(page, server);
+    await server.command("end");
+    await type(page, server.code);
+    await said(page, "This session has ended. Ask for a new link.");
+  },
+  async "an answer to the code that is lost"({ page, server, edge }) {
+    await ask(page, server);
+    // The code arrives, and the connection ends before the answer.
+    let sent = 0;
+    edge.hold = path => { if (path.endsWith("/redeem")) { sent++; return new Promise(() => {}); } };
+    await type(page, server.code);
+    await until(() => sent === 1, "the code arrived");
+    await said(page, "Session initialization failed. Reload this page to try again.");
+    check(sent === 1, "it is not sent again");
+    edge.hold = undefined;
+    await reload(page);
+    await connected(page);
+  },
+  async "a code that never arrives, and no place for it"({ page, server, edge }) {
+    await ask(page, server);
+    edge.cut = path => path.endsWith("/redeem");
+    await type(page, server.wrong);
+    await said(page, "Session initialization failed. Reload this page to try again.");
+    edge.cut = () => false;
+    await reload(page);
+    await said(page, openAgain);
+    await ask(page, server);
+    await server.command("full");
+    await type(page, server.wrong);
+    await said(page, "Between is busy. Trying again");
+    await server.command("room");
+    await note(page, "This code is wrong. 4 attempts left.");
+    await type(page, server.code);
+    await connected(page);
+  },
+  async "a phone, a double click and a keyboard"({ page, server }) {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await ask(page, server);
+    const layout = await page.evaluate(() => {
+      const box = id => document.getElementById(id).getBoundingClientRect();
+      return { wide: document.documentElement.scrollWidth, boxes: ["confirm", "code", "code-button", "code-note"].map(box).map(({ left, right, top, bottom }) => ({ left, right, top, bottom })), font: parseFloat(getComputedStyle(document.getElementById("code")).fontSize) };
+    });
+    check(layout.wide <= 375 && layout.boxes.every(box => box.left >= 0 && box.right <= 375 && box.top >= 0 && box.bottom <= 667), "all of it is visible");
+    // Safari on a phone enlarges the page for a smaller font.
+    check(layout.font >= 16 && layout.boxes[1].bottom - layout.boxes[1].top >= 40 && layout.boxes[2].bottom - layout.boxes[2].top >= 40, "large enough for a finger");
+    check(await page.getByRole("textbox", { name: "Code" }).count() === 1, "the field has a name");
+    check(await page.getByRole("alert").textContent() === "5 attempts left.", "the note is announced");
+    await page.locator("#code").fill(server.wrong);
+    await page.locator("#code-button").dblclick();
+    await note(page, "This code is wrong. 4 attempts left.");
+    check(await page.locator("#code").evaluate(field => field === document.activeElement), "the focus is back");
+    await page.keyboard.type(server.code);
+    await page.keyboard.press("Enter");
+    await connected(page);
+  },
+  async "a code without storage"({ page, server }) {
+    await page.addInitScript(() => { Object.defineProperty(self, "indexedDB", { get() { throw new DOMException("no storage", "SecurityError"); } }); });
+    await ask(page, server);
+    await type(page, server.code);
+    await connected(page);
+    await reload(page);
+    await said(page, "Missing or invalid launch ticket");
+  },
+};
+
 /** A real private window. The contexts of Playwright are only similar to one. */
 const privateWindow = {
   chromium: { args: ["--incognito"] },
@@ -542,11 +755,11 @@ const privateWindow = {
 
 async function run(name, type, program, edge) {
   let failed = false;
-  const attempt = async (title, newContext, scenario) => {
+  const attempt = async (title, newContext, scenario, confirm = false) => {
     let context, server;
     const violations = [];
     try {
-      server = await startServer(program);
+      server = await startServer(program, confirm);
       Object.assign(edge, { server, cut: () => false, hold: undefined, limited: undefined });
       context = await newContext();
       const page = await context.newPage();
@@ -556,6 +769,10 @@ async function run(name, type, program, edge) {
       await scenario({ page, context, server, edge });
       check(title === "a viewer that looks for the key" || violations.length === 0, "no violation of the policy");
       check(!server.terminal.some(line => /[0-9a-f]{64}/.test(line)), "no credential in the terminal");
+      if (confirm) {
+        check(server.terminal.filter(line => line.includes(server.code)).length === 1, "the terminal shows the code once");
+        check(server.carried.every(path => path === "/api/session/redeem"), "only the redemption has the code");
+      }
       console.log(`  PASS ${title}`);
     } catch (error) {
       // Messages of a browser can contain the link. Print only lines of this file.
@@ -572,6 +789,7 @@ async function run(name, type, program, edge) {
   console.log(`${name} ${browser.version()}`);
   try {
     for (const [title, scenario] of Object.entries(scenarios)) await attempt(title, () => browser.newContext({ ignoreHTTPSErrors: true }), scenario);
+    for (const [title, scenario] of Object.entries(confirmed)) await attempt(title, () => browser.newContext({ ignoreHTTPSErrors: true }), scenario, true);
   } finally {
     await browser.close();
   }
