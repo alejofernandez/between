@@ -1,5 +1,5 @@
 import { exact, validRequest, validReply, createListAssembly, createDetailAssembly, limits } from "./contract";
-import { claimKey, createKey, deleteKey, deleteKeys, loadKey, signChallenge } from "./device-key";
+import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } from "./device-key";
 
 (() => {
   "use strict";
@@ -229,6 +229,13 @@ import { claimKey, createKey, deleteKey, deleteKeys, loadKey, signChallenge } fr
   // A page that the back button brings back as it was has already ended.
   if (shared) window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 
+  // The link was opened again in the tab of this page, which loads nothing by
+  // itself. A page that has ended starts again, and one that works needs no ticket.
+  if (shared) window.addEventListener("hashchange", () => {
+    if (state === "revoked") location.reload();
+    else history.replaceState(null, "", "/");
+  });
+
   function takeTicket() {
     const fragment = location.hash;
     history.replaceState(null, "", "/");
@@ -290,22 +297,26 @@ import { claimKey, createKey, deleteKey, deleteKeys, loadKey, signChallenge } fr
 
   async function start() {
     let ticket;
+    let stored = false;
     try {
       ticket = takeTicket();
       if (ticket) {
         if (shared) {
-          key = await createKey();
+          ({ key, stored } = await obtainKey());
           if (state === "revoked") return;
         }
         const redemption = post("/api/session/redeem", key ? { ticket, key: key.publicKey } : { ticket });
         ticket = undefined;
         const reply = await redemption;
         if (state === "revoked") return;
-        if (!exact(reply, ["token"]) || !credential(reply.token)) {
-          revoke("Launch ticket denied or expired. Start a new Between invocation.");
+        if (reply === null && stored) {
+          // The link was opened before in this browser, so the key can continue.
+          await proceed();
+          if (state === "revoked") return;
+        } else if (!exact(reply, ["token"]) || !credential(reply.token)) {
+          revoke("Launch ticket denied or expired. Start a new Between invocation.", reply === null && !key ? keep : deleteOwn);
           return;
-        }
-        token = reply.token;
+        } else token = reply.token;
       } else {
         if (shared) key = await loadKey();
         if (state === "revoked") return;

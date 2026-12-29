@@ -66,9 +66,21 @@ const store = ({ privateKey, publicKey }: Omit<DeviceKey, "id">) => change("read
   return keys.add({ privateKey, publicKey });
 });
 
-/** Delete every key, and store a new one. Without one, a reload ends the session. */
-export async function createKey(): Promise<DeviceKey | undefined> {
+async function load(): Promise<DeviceKey | undefined> {
+  const cursor = await change("readonly", keys => keys.openCursor());
+  const { privateKey, publicKey } = cursor?.value ?? {};
+  if (!cursor || !(privateKey instanceof CryptoKey) || privateKey.extractable || !/^04[0-9a-f]{128}$/.test(publicKey)) return undefined;
+  return { id: cursor.primaryKey, privateKey, publicKey };
+}
+
+/**
+ * The key for a page with a ticket: the stored one, else a new one that replaces
+ * whatever is stored. One limit counts for both. Without a key, a reload ends the
+ * session.
+ */
+export async function obtainKey(): Promise<{ key?: DeviceKey, stored: boolean }> {
   let late = false;
+  let creating = false;
   async function create(): Promise<DeviceKey> {
     const [pair] = await Promise.all([
       crypto.subtle.generateKey(algorithm, false, ["sign", "verify"]),
@@ -79,23 +91,28 @@ export async function createKey(): Promise<DeviceKey | undefined> {
     const key = { privateKey: pair.privateKey, publicKey };
     return { ...key, id: await store(key) };
   }
+  async function obtain() {
+    const key = await load().catch(() => undefined);
+    if (late) throw new Error("too late");
+    if (key) return { key, stored: true };
+    creating = true;
+    return { key: await create(), stored: false };
+  }
   try {
-    return await within(create());
+    return await within(obtain());
   } catch {
-    // This comes after everything that was started, so nothing stays stored.
+    // This comes after everything that was started, so no new key stays stored.
+    // A stored key that was only slow to load can still be used after a reload.
     late = true;
-    void deleteKeys();
-    return undefined;
+    if (creating) void deleteKeys();
+    return { stored: false };
   }
 }
 
 /** The stored key, if there is a usable one. */
 export async function loadKey(): Promise<DeviceKey | undefined> {
   try {
-    const cursor = await within(change("readonly", keys => keys.openCursor()));
-    const { privateKey, publicKey } = cursor?.value ?? {};
-    if (!cursor || !(privateKey instanceof CryptoKey) || privateKey.extractable || !/^04[0-9a-f]{128}$/.test(publicKey)) return undefined;
-    return { id: cursor.primaryKey, privateKey, publicKey };
+    return await within(load());
   } catch {
     return undefined;
   }

@@ -391,12 +391,81 @@ const scenarios = {
     check(seen.length > 4, "the messages were seen");
     check(secrets.length === 6 && secrets.every(secret => /^[0-9a-f]{64,130}$/.test(secret) && !seen.some(text => text.includes(secret))), "no credential reaches the viewer");
   },
-  async "a ticket that wins over a stored key"({ page, server }) {
+  async "the used link again in the same tab"({ page, server }) {
+    await open(page, server);
+    const [{ publicKey }] = (await stored(page)).records;
+    // The address changes only behind the "#", so the browser does not load the page.
+    await page.goto(server.link);
+    await until(() => page.url() === `${origin}/`, "the ticket leaves the address");
+    await readAgain(page);
+    await connected(page);
+    check(server.tokens.length === 1, "the page goes on as it was");
+    await page.goto("about:blank");
+    await open(page, server);
+    check(server.tokens.length === 2, "continued");
+    const { records } = await stored(page);
+    check(records.length === 1 && records[0].publicKey === publicKey, "the same key");
+    // From a page that has ended, but whose key is still there.
+    await page.evaluate(() => { dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })); });
+    await said(page, "Session closed");
+    await page.goto(server.link);
+    await until(() => server.tokens.length === 3, "continued again");
+    await connected(page);
+  },
+  async "the used link again in a second tab"({ page, context, server }) {
+    await open(page, server);
+    const second = await context.newPage();
+    await open(second, server);
+    await readAgain(page);
+    await said(page, "Request denied or session expired");
+    check(await keys(second) === 1, "the key stays");
+    await page.close();
+    await reload(second);
+    await connected(second);
+  },
+  async "the used link again after the tab was closed"({ page, context, server }) {
+    await open(page, server);
+    await page.close();
+    const next = await context.newPage();
+    await open(next, server);
+    await reload(next);
+    await connected(next);
+  },
+  async "the used link after the end"({ page, server }) {
     await open(page, server);
     await page.goto("about:blank");
+    await server.command("end");
     await page.goto(server.link, { waitUntil: "domcontentloaded" });
+    await said(page, "This session has ended. Ask for a new link.");
+    check(await keys(page) === 0 && await page.locator("iframe").count() === 0, "nothing is left");
+  },
+  async "the used link in another browser"({ page, context, server }) {
+    await open(page, server);
+    const other = await context.browser().newContext({ ignoreHTTPSErrors: true });
+    try {
+      const stranger = await other.newPage();
+      await stranger.goto(server.link, { waitUntil: "domcontentloaded" });
+      await said(stranger, "Launch ticket denied or expired");
+      check(await keys(stranger) === 0 && await stranger.locator("iframe").count() === 0, "refused without a key");
+      await reload(stranger);
+      await said(stranger, "Missing or invalid launch ticket");
+    } finally {
+      await other.close();
+    }
+    await readAgain(page);
+    await connected(page);
+    check(server.tokens.length === 1, "the visitor was not disturbed");
+  },
+  async "the used link after a viewer broke a rule"({ page, context, server }) {
+    await open(page, server);
+    await viewerOf(page).evaluate(() => { setTimeout(() => location.reload(), 0); });
+    await said(page, "Viewer changed");
+    const second = await context.newPage();
+    await second.goto(server.link, { waitUntil: "domcontentloaded" });
+    await said(second, "Launch ticket denied or expired");
+    await page.goto(server.link);
     await said(page, "Launch ticket denied or expired");
-    check(await keys(page) === 0, "the key is deleted");
+    check(server.tokens.length === 1 && await keys(page) === 0, "no way back");
   },
   async "a browser without storage"({ page, server }) {
     await page.addInitScript(() => { Object.defineProperty(self, "indexedDB", { get() { throw new DOMException("no storage", "SecurityError"); } }); });
@@ -411,7 +480,7 @@ const scenarios = {
     await page.addInitScript(() => { IDBFactory.prototype.open = () => ({}); });
     const start = Date.now();
     await open(page, server);
-    check(Date.now() - start < 6000, "the wait is bounded");
+    check(Date.now() - start < 3900, "one limit of two seconds for all of it");
     await reload(page);
     await said(page, "Missing or invalid launch ticket");
   },

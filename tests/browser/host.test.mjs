@@ -91,6 +91,7 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
     message: (data, ports = [], source = frameWindow, origin = "null") =>
       handlers.message({ data, ports, source, origin }),
     unload: () => handlers.pagehide(),
+    changeHash: () => { location.hash = "#ticket=" + ticket; handlers.hashchange?.(); },
     show: persisted => handlers.pageshow?.({ persisted }),
     expire: () => {
       for (const [id, callback] of timers) {
@@ -1295,14 +1296,77 @@ test("closing a shared page keeps the key, and a page that comes back as it was 
   assert.equal(host.location.reloads, 1);
 });
 
-test("a ticket in the address wins over a stored key", async () => {
+test("a page with a ticket uses the stored key, and continues with it when the ticket is used", async () => {
+  const usedLink = { ticket: true, replies: { redeem: () => refused(403) } };
   const { storage, host } = await visited();
   host.unload();
-  const [{ publicKey: old }] = storage.records.values();
+  const [{ publicKey }] = storage.records.values();
   const next = await visit(storage, { ticket: true });
   assert.deepEqual(paths(next), ["redeem"]);
-  assert.notEqual(next.calls[0].body.key, old);
+  assert.deepEqual(next.calls[0].body, { ticket, key: publicKey });
+  assert.ok(next.frame);
+  next.unload();
+  const again = await visit(storage, usedLink);
+  assert.deepEqual(paths(again), ["redeem", "challenge", "continue"]);
+  assert.ok(again.frame);
+  assert.deepEqual([...storage.records.values()].map(value => value.publicKey), [publicKey]);
+  again.unload();
+
+  const ended = await visit(storage, { ticket: true, replies: { redeem: () => refused(403), challenge: () => refused(403) } });
+  for (let turn = 0; turn < 4; turn++) { ended.expire(); await settle(); }
+  assert.equal(ended.status.textContent, "This session has ended. Ask for a new link.");
+  assert.equal(storage.records.size, 0);
+  // No key from before, so the one that was just made is of no use.
+  const stranger = await visit(storage, usedLink);
+  await settle();
+  assert.deepEqual(paths(stranger), ["redeem"]);
+  assert.equal(stranger.status.textContent, "Launch ticket denied or expired. Start a new Between invocation.");
+  assert.equal(storage.records.size, 0);
+  assert.equal(stranger.frame, undefined);
+});
+
+test("a stored key that is slow to load is not deleted", async () => {
+  const { storage, host } = await visited();
+  host.unload();
+  const slow = createStorage({ failing: "late" });
+  slow.records = storage.records;
+  const next = await visit(slow, { ticket: true, replies: { redeem: () => refused(403) } });
+  assert.equal(next.calls.length, 0);
+  assert.deepEqual(next.delays, [2000]);
+  next.expire();
+  await settle();
+  assert.deepEqual(next.calls.map(call => call.body), [{ ticket }]);
+  assert.match(next.status.textContent, /^Launch ticket denied/);
+  while (slow.late.length > 0) { slow.late.shift()(); await settle(); }
+  assert.deepEqual(slow.log, []);
   assert.equal(storage.records.size, 1);
+});
+
+test("an invalid answer to a ticket is no reason to continue with the stored key", async () => {
+  const { storage, host } = await visited();
+  host.unload();
+  const next = await visit(storage, { ticket: true, replies: { redeem: () => jsonResponse({ token: "x" }) } });
+  await settle();
+  assert.deepEqual(paths(next), ["redeem"]);
+  assert.equal(next.frame, undefined);
+  assert.match(next.status.textContent, /^Launch ticket denied/);
+  assert.equal(storage.records.size, 0);
+});
+
+test("a link that is opened again in the tab of its page", async () => {
+  const { host } = await visited();
+  connect(host);
+  host.changeHash();
+  assert.equal(host.location.hash, "", "the ticket leaves the address");
+  assert.equal(host.location.reloads, 0);
+  assert.equal(host.removed, false);
+  host.unload();
+  host.changeHash();
+  assert.equal(host.location.reloads, 1);
+  const local = await setup();
+  local.unload();
+  local.changeHash();
+  assert.equal(local.location.reloads, 0);
 });
 
 test("a stored value that is not such a key is not used", async () => {
@@ -1314,6 +1378,9 @@ test("a stored value that is not such a key is not used", async () => {
     const host = await visit(storage);
     assert.equal(host.calls.length, 0);
     assert.match(host.status.textContent, /^Missing or invalid launch ticket/);
+    const opened = await visit(storage, { ticket: true });
+    assert.notEqual(opened.calls[0].body.key, publicKey);
+    assert.deepEqual([...storage.records.values()].map(stored => stored.publicKey), [opened.calls[0].body.key]);
   }
 });
 
