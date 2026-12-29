@@ -138,6 +138,8 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-070](stories/US-070.md) | Keep a shared session when the browser reloads | US-060 | `landed` | Claude Opus agent, Lead review |
 | [US-071](stories/US-071.md) | Fix what the Lead's security review found | US-060, US-070 | `landed` | Claude Opus agent, Lead review |
 | [US-072](stories/US-072.md) | The jump when scrolling up fast, and two rare movements in WebKit | None | `landed` | Lead, Claude Sonnet review |
+| [US-073](stories/US-073.md) | Send feedback from a review | Decisions of the maintainer | `planned` | Not assigned |
+| [US-074](stories/US-074.md) | Review from another device | US-073, decisions of the maintainer | `planned` | Not assigned |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
