@@ -228,7 +228,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-069:** Claude Sonnet agent, reviewed by the Lead. Branch `feat/us-069-phone`, `ea5f3f3` to `f06049e`. The maintainer tried it on a phone and reported that it works.
 - **US-070:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-070-device-key`, `4ad39e8` to `f47853d`. The maintainer tried it on a phone through a real tunnel and reported that it works.
 - **US-071:** Claude Opus agent, reviewed by the Lead, who alone opened the tunnel and the system browser. Branch `fix/us-071-security-review`, `c757486` to `672f222`. The maintainer decided that a stranger is whoever sends no proof, and that one limit holds for everybody.
-- **US-061:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-061-confirm`, `6395ac3` to `ef96fd5`. The maintainer decided that it is a switch, and that the visitor types the code. A check with a real tunnel is open.
+- **US-061:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-061-confirm`, `6395ac3` to `ef96fd5`. The maintainer decided that it is a switch, and that the visitor types the code. The maintainer tried it and it worked. The fifth wrong code through a real tunnel is not checked.
 - **US-072:** written by the Lead, reviewed by a Claude Sonnet agent. Branch `us-072-steady-scrolling`. The maintainer reported the jump. One failure of a random check, seen before its last correction, is not explained.
 
 ## Later milestones
