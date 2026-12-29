@@ -224,7 +224,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-058 and US-059:** Claude Sonnet agent, Lead review. Branch `chore/us-058-rust`, two commits, `b24cdff` and `46531e3`.
 - **US-060:** Claude Sonnet agent, reviewed by the Lead, who alone opened the tunnels. Branch `feat/us-060-public`, `4d9e8e2` to `580e595`. The review with real tunnels found that a fixed wait for the name was wrong.
 - **US-069:** Claude Sonnet agent, reviewed by the Lead. Branch `feat/us-069-phone`, `ea5f3f3` to `f06049e`. The maintainer tried it on a phone and reported that it works.
-- **US-070:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-070-device-key`, `4ad39e8` to `f47853d`. A reload still needs a check on a real phone.
+- **US-070:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-070-device-key`, `4ad39e8` to `f47853d`. The maintainer tried it on a phone through a real tunnel and reported that it works.
 
 ## Later milestones
 
