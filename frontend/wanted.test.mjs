@@ -19,6 +19,12 @@ test("the chosen file comes first, then the visible ones, those below and those 
   assert.equal(wanted({ above: 0, first: 0, last: 11, below: 11 }, all), files.map(file => file.id).join(" "));
 });
 
+test("who scrolls up gets the files from the last visible one, upwards", () => {
+  const near = { above: 2, first: 5, last: 7, below: 9, up: true };
+  assert.equal(wanted(near, all), "f8 f7 f6 f5 f4 f3 f9 f10");
+  assert.equal(wanted(near, all, "f12"), "f12 f8 f7 f6 f5 f4 f3 f9 f10");
+});
+
 test("only the first 3 files load at the start, and then those around the visible part", () => {
   const start = { above: 0, first: 0, last: 2, below: 6 };
   const loaded = new Set();

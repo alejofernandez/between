@@ -41,12 +41,16 @@ type Anchor = { card: Element; offset: number; end?: number; followed?: boolean;
 const offsetOf = (panel: Element, card: Element) => card.getBoundingClientRect().top - panel.getBoundingClientRect().top;
 
 // The first line that can be seen in any card. Without one, the first card stays.
-function firstVisible(panel: Element): Anchor {
+// Who scrolls `up` comes from below: the end of the last card then stays, so that
+// a file that loads there grows upwards and is met at its end.
+function firstVisible(panel: Element, up: boolean): Anchor {
   const cards = cardsOf(panel);
   const box = panel.getBoundingClientRect();
   const top = visibleTop(panel);
   const first = firstOf(cards, card => card.bottom > box.top);
+  let last = first;
   for (let at = first; at < cards.length && cards[at].getBoundingClientRect().top < box.bottom; at++) {
+    last = at;
     const card = cards[at];
     const rows = card.querySelectorAll(lines);
     const row = rows[firstOf(rows, row => row.bottom > top + 1)];
@@ -58,9 +62,9 @@ function firstVisible(panel: Element): Anchor {
     const numbers = gap ? [undefined, row.getAttribute("data-first")] : lineNumbers(row);
     return { card, offset: offsetOf(panel, card), line: { row, offset: place.top - top, height: place.height, gap, numbers } };
   }
-  const at = Math.min(first, cards.length - 1);
+  const at = Math.min(up ? last : first, cards.length - 1);
   const offset = offsetOf(panel, cards[at]);
-  const followed = offset < 0 && at + 1 < cards.length && cards[at + 1].getBoundingClientRect().top < box.bottom;
+  const followed = up || offset < 0 && at + 1 < cards.length && cards[at + 1].getBoundingClientRect().top < box.bottom;
   return { card: cards[at], offset, end: offset + cards[at].getBoundingClientRect().height, followed };
 }
 
@@ -84,6 +88,9 @@ export function createPlace() {
   // How far the last position is from the wanted one, because of rounding. It is
   // made good by a later change, so that many of them do not add up.
   let owed = 0;
+  // Whether the reader last scrolled up. At the start nobody comes from below.
+  let up = false;
+  const rising = (panel: Element) => up && panel.scrollTop > 0;
   // What was first visible, for a change of size.
   let noted: Anchor | undefined;
 
@@ -99,20 +106,18 @@ export function createPlace() {
   }
   // Scrolls by this much. Where the panel ends before, room below the cards makes
   // up for what is missing, except for the part that is `allowed` to be.
-  // `scrollBy` lets a scrolling that is under way continue. It never asks for more
-  // than the panel can scroll: WebKit would limit the page, but not the position
-  // from which the next turn of the wheel starts.
+  // It scrolls once, to a whole pixel: WebKit rounds down, and can repeat the
+  // second of two scrolls in one frame. `scrollBy` lets a scrolling that is under
+  // way continue. It never asks for more than the panel can scroll: WebKit would
+  // limit the page, but not the position from which the next turn of the wheel starts.
   function move(panel: Element, by: number, allowed = 0) {
-    const target = panel.scrollTop + by;
-    const scroll = () => {
-      const top = Math.max(0, Math.min(target, panel.scrollHeight - panel.clientHeight)) - panel.scrollTop;
-      if (by !== 0 && top !== 0) panel.scrollBy({ top, behavior: "instant" });
-    };
-    scroll();
-    const missing = target - panel.scrollTop - allowed;
-    if (missing >= 1) {
-      setRoom(panel, room + Math.ceil(missing));
-      scroll();
+    if (by !== 0) {
+      const target = Math.round(panel.scrollTop + by);
+      const end = () => panel.scrollHeight - panel.clientHeight;
+      const missing = Math.ceil(target - end() - allowed);
+      if (missing > 0) setRoom(panel, room + missing);
+      const top = Math.max(0, Math.min(target, end())) - panel.scrollTop;
+      if (top !== 0) panel.scrollBy({ top, behavior: "instant" });
     }
     trimRoom(panel);
     left = panel.scrollTop;
@@ -144,6 +149,8 @@ export function createPlace() {
     moved() {
       const panel = find();
       if (!panel || panel.scrollTop === left) return false;
+      // Firefox can still settle by a part of a pixel, which is no direction.
+      if (Math.abs(panel.scrollTop - left) > 0.1) up = panel.scrollTop < left;
       trimRoom(panel);
       left = panel.scrollTop;
       owed = 0;
@@ -152,17 +159,17 @@ export function createPlace() {
     /** Remembers what is first visible, or with `wanted` false forgets it. */
     note(wanted: boolean) {
       const panel = wanted ? find() : undefined;
-      noted = panel && firstVisible(panel);
+      noted = panel && firstVisible(panel, rising(panel));
     },
     /** `keep` for a change of the size of the window. The code already has its new
      * width when anyone hears of it, so what was noted before stays in place. */
     resized(change: () => void) {
       const panel = find();
       if (!panel) return change();
-      hold(panel, noted?.card.isConnected ? noted : firstVisible(panel), change, true);
+      hold(panel, noted?.card.isConnected ? noted : firstVisible(panel, rising(panel)), change, true);
     },
     /** For a panel that was created again. */
-    reset() { left = find()?.scrollTop ?? 0; room = 0; owed = 0; },
+    reset() { left = find()?.scrollTop ?? 0; room = 0; owed = 0; up = false; },
     atStart: () => (find()?.scrollTop ?? 0) === 0,
     /** Whether the header of this card is at the top. */
     isAtTop(card: number) {
@@ -174,6 +181,7 @@ export function createPlace() {
       const panel = find()!;
       move(panel, offsetOf(panel, cardsOf(panel)[card]), Infinity);
       owed = 0;
+      up = false;
     },
     /** Makes a change and keeps the code where it is. With `whole`, a line that was
      * partly above the edge moves to it, because the two views have rows of
@@ -182,7 +190,7 @@ export function createPlace() {
     keep(change: () => void, whole = false) {
       const panel = find();
       if (!panel) return change();
-      hold(panel, firstVisible(panel), change, whole);
+      hold(panel, firstVisible(panel, rising(panel)), change, whole);
     },
     /** The same for what a person does with one card: its header stays, if any of
      * the card is visible. */
@@ -191,7 +199,7 @@ export function createPlace() {
       const card = cardsOf(panel)[index];
       const box = card.getBoundingClientRect(), all = panel.getBoundingClientRect();
       const visible = box.bottom > all.top && box.top < all.bottom;
-      hold(panel, visible ? { card, offset: offsetOf(panel, card) } : firstVisible(panel), change);
+      hold(panel, visible ? { card, offset: offsetOf(panel, card) } : firstVisible(panel, rising(panel)), change);
     },
     /** Makes a change and puts the header of this card at the top. Where the panel
      * cannot scroll far enough, the card at least does not move down. */
@@ -210,7 +218,7 @@ export function createPlace() {
       const { top, bottom, height } = panel.getBoundingClientRect();
       const from = (edge: number) => Math.min(firstOf(cards, card => card.bottom > edge + 1), cards.length - 1);
       const to = (edge: number) => firstOf(cards, card => card.top >= edge) - 1;
-      return { above: from(top - height), first: from(top), last: to(bottom), below: to(bottom + height) };
+      return { above: from(top - height), first: from(top), last: to(bottom), below: to(bottom + height), up: rising(panel) };
     },
   };
 }

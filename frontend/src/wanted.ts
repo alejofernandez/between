@@ -3,8 +3,9 @@
 import type { FileChange } from "./contract";
 
 /** Positions in the list, in the order of the panel: the first card that can be
- * seen and the last one, and those within one panel height around them. */
-export type Near = { above: number; first: number; last: number; below: number };
+ * seen and the last one, and those within one panel height around them. `up` is
+ * for a reader who last scrolled up. */
+export type Near = { above: number; first: number; last: number; below: number; up?: boolean };
 
 const atStart = 3;
 
@@ -15,12 +16,12 @@ export function wantedFiles(files: readonly FileChange[], near: Near, missing: (
   const from = (first: number, last: number) => files.slice(Math.max(first, 0), last + 1).map(file => file.id);
   const first = starting ? from(0, atStart - 1).filter(missing) : [];
   if (first.length > 0) return first;
+  const below = from(near.last + 1, near.below);
   const ordered = [
     ...chosen === undefined ? [] : [chosen],
-    ...from(near.first, near.last),
-    ...from(near.last + 1, near.below),
-    // The nearest one first.
-    ...from(near.above, near.first - 1).reverse(),
+    // The nearest one first. Who scrolls up meets the files from the last one.
+    ...near.up ? from(near.above, near.last).reverse() : [...from(near.first, near.last), ...below, ...from(near.above, near.first - 1).reverse()],
+    ...near.up ? below : [],
   ];
   return [...new Set(ordered)].filter(missing);
 }

@@ -2590,6 +2590,9 @@ async function phoneList({ page, frame, engine, repository: { git, write, confli
     const bar = node.querySelector("[data-alone] .detail-bar").getBoundingClientRect().bottom;
     node.scrollTop += node.querySelectorAll("[data-alone] .split-row")[40].getBoundingClientRect().top - bar;
   });
+  // The browser tells the viewer of the scroll with the next frame. Only a script
+  // could change the size before that.
+  await frame.locator("body").evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const [line] = await place();
   await size(phone, ".diff-row");
   check(await splitRows() === 0, "unified on a narrow screen");
@@ -4574,15 +4577,18 @@ async function panelTools(page) {
       watch() {
         const moves = [];
         const waiting = new Map();
-        let last, going = true, list = document.querySelector(".cards");
+        let last, going = true, up = false, list = document.querySelector(".cards");
         // The header of a chosen file stays at the top, and else the first line stays.
         const note = () => {
           // After a refresh, the same file is at the top as if it was chosen.
-          if (list !== document.querySelector(".cards")) { list = document.querySelector(".cards"); watching.chosen = tools.current(); }
+          if (list !== document.querySelector(".cards")) { list = document.querySelector(".cards"); watching.chosen = tools.current(); up = false; }
           const card = watching.chosen && tools.card(watching.chosen);
-          const node = card && Math.abs(from(card)) < 1 ? card : tools.first();
+          let node = card && Math.abs(from(card)) < 1 ? card : tools.first();
+          // US-072: without a line, who scrolls up keeps the end of the last card.
+          const byEnd = up && panel().scrollTop > 0 && node !== card && node?.matches(".card");
+          if (byEnd) node = cards().findLast(card => card.getBoundingClientRect().height > 0 && from(card) < panel().clientHeight);
           for (const asked of waiting.keys()) waiting.set(asked, { top: from(asked), visible: from(asked) + asked.offsetHeight > 0 && from(asked) < panel().clientHeight });
-          last = node && { node, top: from(node), end: from(node) + node.offsetHeight, followed: from(node) < 0 && node.nextElementSibling?.matches(".card") && from(node.nextElementSibling) < panel().clientHeight };
+          last = node && { node, byEnd, top: from(node), end: from(node) + node.offsetHeight, followed: from(node) < 0 && node.nextElementSibling?.matches(".card") && from(node.nextElementSibling) < panel().clientHeight };
           // It can still get there with its own detail.
           if (card && node !== card && card.querySelector(".loading")) last = undefined;
         };
@@ -4596,9 +4602,18 @@ async function panelTools(page) {
             waiting.delete(card);
             if (!card.isConnected || !visible) continue;
             if (Math.abs(from(card) - top) >= 1 && top + card.offsetHeight >= 46) moves.push(`the header of ${card.dataset.fileId}: ${top} to ${from(card)}`);
-            asked ||= Boolean(last && card.compareDocumentPosition(last.node) & Node.DOCUMENT_POSITION_FOLLOWING);
+            asked ||= Boolean(last && (last.node === card || card.compareDocumentPosition(last.node) & Node.DOCUMENT_POSITION_FOLLOWING));
           }
-          if (last && last.node.isConnected && last.node.getClientRects().length > 0) {
+          if (last?.byEnd && last.node.isConnected) {
+            const end = from(last.node) + last.node.offsetHeight;
+            // Above the start there is nothing that could make up for a shorter file.
+            const atStart = panel().scrollTop === 0 && end < last.end;
+            // Of two files in one frame, the first can show a line above the other one.
+            // From then on that line stays, and the other file grows from its header.
+            const line = tools.first();
+            const read = Math.abs(from(last.node) - last.top) < 1 && !line.matches(".card") && Boolean(line.compareDocumentPosition(last.node) & Node.DOCUMENT_POSITION_FOLLOWING);
+            if (Math.abs(end - last.end) >= 1 && !asked && !atStart && !read) moves.push(`the end of ${last.node.dataset.fileId}: ${last.end} to ${end}`);
+          } else if (last && last.node.isConnected && last.node.getClientRects().length > 0) {
             const now = from(last.node);
             // Without a line, a card ends where it ended if it became too short to be
             // seen, or if its header is above and other cards are visible below it.
@@ -4613,7 +4628,19 @@ async function panelTools(page) {
           chosen: undefined,
           // Runs what a person does, which can move the code. Its effect is over
           // when it returns.
-          person(act) { act(); note(); },
+          person(act) {
+            const chosen = watching.chosen;
+            act();
+            if (watching.chosen && watching.chosen !== chosen) up = false;
+            note();
+          },
+          // Not every change of the position is one of the person: the viewer also
+          // makes good for what an action moves.
+          scroll(by) {
+            const at = panel().scrollTop;
+            panel().scrollTop = at + by;
+            if (panel().scrollTop !== at) up = panel().scrollTop < at;
+          },
           asked(card) { waiting.set(card, {}); },
           end() { going = false; return moves; },
         };
@@ -4742,7 +4769,7 @@ async function panelStays({ page, frame }) {
       for (; steps < 900 && panel.scrollTop > 0 && seen.size < 16; steps++) {
         up.person(() => {
           const node = tools.first(), top = tools.from(node), at = panel.scrollTop;
-          panel.scrollBy(0, -67);
+          up.scroll(-67);
           const moved = tools.from(node) - top;
           if (Math.abs(moved - (at - panel.scrollTop)) >= 1) wrong.push([moved, at - panel.scrollTop]);
         });
@@ -4757,6 +4784,33 @@ async function panelStays({ page, frame }) {
   }
   requests.delay = undefined;
 
+  // US-072: the reader scrolls up faster than files load, until only places of
+  // files can be seen. The end of the last one stays where it is, and that file
+  // loads first, so nothing between it and the reader is skipped.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await refreshed(frame);
+  await frame.locator(".file-button").last().click();
+  await idle();
+  requests.delay = () => held;
+  const seenCards = () => inside(() => {
+    const { tools } = window, height = tools.panel().clientHeight;
+    return tools.cards().map((card, index) => ({ index, loading: Boolean(card.querySelector(".loading")), top: tools.from(card), end: tools.from(card) + card.offsetHeight })).filter(({ top, end }) => end > 0 && top < height);
+  });
+  let places = [];
+  for (let step = 0; step < 200 && !(places.length > 1 && places.every(card => card.loading)); step++) {
+    await inside(async () => { window.tools.panel().scrollBy(0, -200); await window.tools.frames(2); });
+    places = await seenCards();
+  }
+  check(places.length > 1 && places.every(card => card.loading), "only places of files that are not loaded");
+  const lowest = places.at(-1);
+  release();
+  requests.delay = undefined;
+  await idle();
+  const now = (await seenCards()).at(-1);
+  check(now.index === lowest.index && !now.loading && Math.abs(now.end - lowest.end) < 1, `the end of the last file stays for who scrolls up: ${JSON.stringify([lowest, now])}`);
+  await connected(page, "faster than the files");
+
   // The wheel, which scrolls on its own thread. A line moves only with it: down.
   await refreshed(frame);
   requests.delay = pause(10, 80);
@@ -4769,12 +4823,13 @@ async function panelStays({ page, frame }) {
     const look = () => {
       if (!going) return;
       if (last?.node.isConnected) {
-        // Without a line, a card can keep its end instead of its header.
+        // Without a line, the end of the last card moves only with the wheel.
         const by = tools.from(last.node) - last.top, ends = by + last.node.offsetHeight - last.height;
-        const far = by => by < -1 || by > 700;
-        if (far(by) && !(last.node.matches(".card") && !far(ends))) window.back.push(`${last.node.className} ${Math.round(by)}, its end ${Math.round(ends)}`);
+        const moved = last.node.matches(".card") ? ends : by;
+        if (moved < -1 || moved > 700) window.back.push(`${last.node.className} ${Math.round(by)}, its end ${Math.round(ends)}`);
       }
-      const node = tools.first();
+      let node = tools.first();
+      if (node.matches(".card")) node = tools.cards().findLast(card => tools.from(card) < tools.panel().clientHeight);
       last = { node, top: tools.from(node), height: node.offsetHeight };
       requestAnimationFrame(look);
     };
@@ -5168,10 +5223,11 @@ async function panelAnything({ page, frame, engine }) {
       const kind = ["scroll", "scroll", "scroll", "far", "choose", "gap-button", "gap-button", "whole-function", "whole-function", "expand", "load-diff", "load-diff", "fold", "view", "refresh", "list"][random(16)];
       if (["refresh", "fold"].includes(kind) && random(3)) continue;
       // The browser tells the viewer once in a frame that the panel was scrolled. Two
-      // movements in one frame that end where they began are not seen by it.
+      // movements in one frame that end where they began are not seen by it, and of
+      // others it sees only the sum. A click between them changes nothing about that.
       const scrolls = ["scroll", "far", "load-diff"].includes(kind);
-      if (scrolls && scrolled) await tools.frames(1);
-      scrolled = scrolls;
+      if (scrolls && scrolled) { await tools.frames(1); scrolled = false; }
+      scrolled ||= scrolls;
       watch.person(() => {
         const panel = tools.panel();
         const click = (name, nodes) => {
@@ -5187,21 +5243,23 @@ async function panelAnything({ page, frame, engine }) {
           if (["gap-button", "whole-function", "expand", "load-diff", "refresh"].includes(name) && !document.querySelector("#status").textContent.startsWith("Re")) lost.push(`${name}: ${before}`);
         };
         const place = panel.scrollTop;
-        if (kind === "scroll") panel.scrollBy(0, random(1200) - 600);
-        else if (kind === "far") panel.scrollTop = random(panel.scrollHeight);
+        if (kind === "scroll") watch.scroll(random(1200) - 600);
+        else if (kind === "far") watch.scroll(random(panel.scrollHeight) - panel.scrollTop);
         else if (kind === "choose") click(kind, [...document.querySelectorAll(".file-button")]);
         else if (kind === "view") click(kind, [...document.querySelectorAll(".view-switch button")]);
         else if (kind === "refresh") click(kind, [...document.querySelectorAll("#refresh")]);
         else if (kind === "list") click(kind, [...document.querySelectorAll(".list-button")]);
         else if (kind === "load-diff") {
           const [node] = [...document.querySelectorAll(".load-diff")].slice(random(3));
-          if (node) panel.scrollTop += tools.from(node.closest(".card")) - random(200);
+          if (node) watch.scroll(tools.from(node.closest(".card")) - random(200));
           click(kind, visible(".load-diff"));
         }
         else click(kind, visible(`.${kind}`));
         if (scrolls && panel.scrollTop !== place) watch.chosen = undefined;
       });
-      await tools.frames(random(4) === 0 ? 1 + random(15) : random(3));
+      const frames = random(4) === 0 ? 1 + random(15) : random(3);
+      await tools.frames(frames);
+      if (frames > 0) scrolled = false;
     }
     return { counts, moves: watch.end(), lost };
   });
