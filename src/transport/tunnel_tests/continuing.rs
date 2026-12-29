@@ -1,7 +1,6 @@
 //! US-070 through the adapter of the tunnel. SR-06 to SR-09, SR-41, SR-42.
 use super::*;
 use crate::session::device_key::fixture::Browser;
-use hyper::header::AUTHORIZATION;
 use serde_json::{Value, json};
 
 const CHALLENGE: &str = "/api/session/challenge";
@@ -33,13 +32,24 @@ impl Visitor {
         self.gate.server.get().unwrap()
     }
 
+    /// What the page of this visitor proves in the headers of `path`.
+    fn proof(&self, path: &str) -> String {
+        match path {
+            REDEEM => format!("Ticket {}", self.ticket),
+            _ => format!("Key {}", self.browser.key()),
+        }
+    }
+
+    /// With the right proof, so that `body` is read and checked.
     async fn post(&self, path: &str, body: &Value) -> (StatusCode, Value) {
-        post(&self.gate, path, None, body).await
+        post(&self.gate, path, &self.proof(path), body).await
     }
 
     async fn read(&self, token: &str) -> StatusCode {
         let body = serde_json::from_str(SUMMARY).unwrap();
-        post(&self.gate, RPC, Some(token), &body).await.0
+        post(&self.gate, RPC, &format!("Bearer {token}"), &body)
+            .await
+            .0
     }
 
     async fn open(&self) -> String {
@@ -67,12 +77,12 @@ impl Visitor {
     }
 }
 
-async fn post(gate: &Gate, path: &str, token: Option<&str>, body: &Value) -> (StatusCode, Value) {
-    let bearer = token.map(|token| format!("Bearer {token}"));
-    let mut headers = vec![(ORIGIN, PUBLIC_ORIGIN), (CONTENT_TYPE, "application/json")];
-    if let Some(bearer) = &bearer {
-        headers.push((AUTHORIZATION, bearer));
-    }
+async fn post(gate: &Gate, path: &str, proof: &str, body: &Value) -> (StatusCode, Value) {
+    let headers = [
+        (ORIGIN, PUBLIC_ORIGIN),
+        (CONTENT_TYPE, "application/json"),
+        (AUTHORIZATION, proof),
+    ];
     let uri = format!("{PUBLIC_ORIGIN}{path}");
     let sent = request(Method::POST, &uri, &headers, body.to_string().as_bytes());
     let mut reply = answer(gate, sent).await;
@@ -150,7 +160,8 @@ async fn the_routes_have_the_checks_of_the_redemption() {
     for (path, valid) in &bodies {
         let send = |authority: &str, origin: Option<&str>, kind: Option<&str>, body: &[u8]| {
             let uri = format!("https://{authority}{path}");
-            let mut headers = Vec::new();
+            let proof = visitor.proof(path);
+            let mut headers = vec![(AUTHORIZATION, proof.as_str())];
             headers.extend(origin.map(|origin| (ORIGIN, origin)));
             headers.extend(kind.map(|kind| (CONTENT_TYPE, kind)));
             request(Method::POST, &uri, &headers, body)
@@ -320,7 +331,7 @@ fn a_running_request_is_waited_for() {
         let (gate, token) = (Arc::clone(&visitor.gate), old.clone());
         let running = tokio::spawn(async move {
             let body = serde_json::from_str(SUMMARY).unwrap();
-            post(&gate, RPC, Some(&token), &body).await.0
+            post(&gate, RPC, &format!("Bearer {token}"), &body).await.0
         });
         while !visitor
             .server()

@@ -1,7 +1,7 @@
 //! Offline tests. Nothing here creates a tunnel or opens a connection.
 use super::*;
 use hyper::HeaderMap;
-use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName, ORIGIN};
+use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderName, ORIGIN};
 use std::cell::RefCell;
 use std::rc::Rc;
 use tokio::time::sleep;
@@ -48,8 +48,16 @@ fn get(path: &str) -> libcfd::Request {
 
 fn redeem(authority: &str, origin: &str, body: &[u8]) -> libcfd::Request {
     let uri = format!("https://{authority}{REDEEM}");
-    let headers = [(ORIGIN, origin), (CONTENT_TYPE, "application/json")];
+    let proof = ticket_proof(body);
+    let mut headers = vec![(ORIGIN, origin), (CONTENT_TYPE, "application/json")];
+    headers.extend(proof.as_deref().map(|proof| (AUTHORIZATION, proof)));
     request(Method::POST, &uri, &headers, body)
+}
+
+/// The header with which the page proves the ticket that is in `body`.
+fn ticket_proof(body: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    Some(format!("Ticket {}", body["ticket"].as_str()?))
 }
 
 fn open_gate() -> (Gate, String) {
@@ -119,14 +127,11 @@ async fn edge_requests_get_one_host_and_a_plain_target() {
         (uri.as_str(), vec![(HOST, HOST_NAME)]),
         ("/viewer", vec![(HOST, HOST_NAME)]),
     ] {
-        let adapted = adapt(request(Method::GET, uri, &headers, b""))
-            .await
-            .unwrap();
+        let adapted = adapt(request(Method::GET, uri, &headers, b"")).unwrap();
         assert_eq!(adapted.uri().to_string(), "/viewer");
         assert_eq!(adapted.version(), Version::HTTP_11);
         assert_eq!(adapted.headers().get_all(HOST).iter().count(), 1);
         assert_eq!(adapted.headers()[HOST], HOST_NAME);
-        assert!(adapted.body().is_end_stream());
     }
     for (uri, headers) in [
         (uri.as_str(), vec![(HOST, "other.example.org")]),
@@ -138,7 +143,7 @@ async fn edge_requests_get_one_host_and_a_plain_target() {
         ("/viewer", vec![(HOST, HOST_NAME), (HOST, HOST_NAME)]),
         ("/viewer", vec![]),
     ] {
-        let result = adapt(request(Method::GET, uri, &headers, b"")).await;
+        let result = adapt(request(Method::GET, uri, &headers, b""));
         assert_eq!(result.err(), Some(StatusCode::BAD_REQUEST), "{headers:?}");
     }
 }
@@ -150,13 +155,13 @@ async fn edge_headers_are_limited_in_number_and_size() {
     let too_large = Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
     for (count, expected) in [(64, None), (65, too_large)] {
         let headers = vec![(name.clone(), "1"); count];
-        let result = adapt(request(Method::GET, &uri, &headers, b"")).await;
+        let result = adapt(request(Method::GET, &uri, &headers, b""));
         assert_eq!(result.err(), expected);
     }
     for (length, expected) in [(MAX_BYTES - 3, None), (MAX_BYTES - 2, too_large)] {
         let value = "a".repeat(length);
         let headers = [(name.clone(), value.as_str())];
-        let result = adapt(request(Method::GET, &uri, &headers, b"")).await;
+        let result = adapt(request(Method::GET, &uri, &headers, b""));
         assert_eq!(result.err(), expected);
     }
 }
@@ -165,9 +170,7 @@ async fn edge_headers_are_limited_in_number_and_size() {
 async fn a_body_is_passed_through_whole() {
     let sent = vec![b'x'; 10_000];
     let uri = format!("{PUBLIC_ORIGIN}{REDEEM}");
-    let adapted = adapt(request(Method::POST, &uri, &[], &sent))
-        .await
-        .unwrap();
+    let adapted = adapt(request(Method::POST, &uri, &[], &sent)).unwrap();
     assert!(!adapted.body().is_end_stream());
     let received = adapted.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(received, sent);
@@ -243,23 +246,6 @@ async fn nothing_is_served_before_the_session_exists() {
     }
 }
 
-#[tokio::test]
-async fn requests_above_the_limit_are_refused_at_once() {
-    let (gate, _) = open_gate();
-    let stalled = || {
-        let mut request = redeem(HOST_NAME, PUBLIC_ORIGIN, b"");
-        request.body = libcfd::Body::from_reader(Stalled);
-        request
-    };
-    let mut waiting: Vec<_> = (0..MAX_CONNECTIONS)
-        .map(|_| answer(&gate, stalled()))
-        .collect();
-    let refused = timeout(Duration::from_secs(1), answer(&gate, stalled())).await;
-    assert_eq!(refused.unwrap().status, StatusCode::SERVICE_UNAVAILABLE);
-    waiting.pop();
-    assert_eq!(status(&gate, get("/")).await, StatusCode::OK);
-}
-
 /// Standard output and standard error in one place, to see their order.
 #[derive(Clone, Default)]
 struct Terminal(Rc<RefCell<Vec<u8>>>);
@@ -316,7 +302,7 @@ async fn drive(
     let mut revoked_first = false;
     let tunnel = async {
         let _ = stopped.await;
-        revoked_first = gate.requests.is_closed()
+        revoked_first = gate.is_closed()
             && gate
                 .server
                 .get()
@@ -688,10 +674,13 @@ mod repository {
         token: Option<&str>,
         body: &str,
     ) -> (StatusCode, Value) {
-        let bearer = token.map(|token| format!("Bearer {token}"));
+        let bearer = match token {
+            Some(token) => Some(format!("Bearer {token}")),
+            None => ticket_proof(body.as_bytes()),
+        };
         let mut headers = vec![(ORIGIN, origin), (CONTENT_TYPE, "application/json")];
         if let Some(bearer) = &bearer {
-            headers.push((hyper::header::AUTHORIZATION, bearer));
+            headers.push((AUTHORIZATION, bearer));
         }
         let uri = format!("https://{authority}{path}");
         let sent = request(Method::POST, &uri, &headers, body.as_bytes());
@@ -793,3 +782,5 @@ mod repository {
 mod browser;
 #[path = "tunnel_tests/continuing.rs"]
 mod continuing;
+#[path = "tunnel_tests/places.rs"]
+mod places;

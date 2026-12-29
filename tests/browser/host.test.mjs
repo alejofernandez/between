@@ -93,6 +93,12 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
     unload: () => handlers.pagehide(),
     changeHash: () => { location.hash = "#ticket=" + ticket; handlers.hashchange?.(); },
     show: persisted => handlers.pageshow?.({ persisted }),
+    // Only the latest timer, which is the pause while a request has a limit.
+    wake: () => {
+      const [id, callback] = [...timers].at(-1);
+      timers.delete(id);
+      callback();
+    },
     expire: () => {
       for (const [id, callback] of timers) {
         timers.delete(id);
@@ -1176,6 +1182,111 @@ test("a busy session is asked again for a limited time and keeps the key", async
   assert.equal(never.calls.length, 35);
   assert.equal(never.status.textContent, "The session could not be continued. Reload this page to try again.");
   assert.equal(storage.records.size, 1);
+});
+
+/** What Between answers when it has no place. It did nothing with the request. */
+const full = () => ({ ...jsonResponse({ error: "request rejected" }), ok: false, status: 503 });
+const summary = { v: 10, id: 1, op: "session:read", resource: null };
+
+// US-071. The proof is in the headers, so that Between reads no body without one.
+test("a shared page proves each request in its headers, and a local page only the RPC", async () => {
+  const { storage, host } = await visited();
+  const [{ publicKey }] = storage.records.values();
+  await connect(host).request(summary);
+  host.unload();
+  const next = await visit(storage);
+  const proofs = [...host.calls, ...next.calls].map(call => [call.path, call.headers.Authorization]);
+  assert.equal(JSON.stringify(proofs) === JSON.stringify([
+    ["/api/session/redeem", "Ticket " + ticket],
+    ["/api/rpc", "Bearer " + token],
+    ["/api/session/challenge", "Key " + publicKey],
+    ["/api/session/continue", "Key " + publicKey],
+  ]), true);
+  const local = await setup();
+  assert.deepEqual(Object.keys(local.calls[0].headers), ["Content-Type"]);
+});
+
+test("a shared page asks again for a redemption that was not processed, for a limited time", async () => {
+  let turns = 3;
+  const { host } = await visited({ replies: { redeem: () => turns-- > 0 ? full() : answers.redeem() } });
+  for (let turn = 0; turn < 3; turn++) {
+    assert.equal(host.frame, undefined);
+    assert.equal(host.status.textContent, "Between is busy. Trying again…");
+    assert.equal(host.delays.at(-1), 1000);
+    host.expire();
+    await settle();
+  }
+  assert.deepEqual(paths(host), Array(4).fill("redeem"));
+  assert.ok(host.calls.every(call => JSON.stringify(call) === JSON.stringify(host.calls[0])));
+  assert.ok(host.frame);
+
+  const { storage, host: never } = await visited({ replies: { redeem: full } });
+  for (let turn = 0; turn < 40; turn++) { never.expire(); await settle(); }
+  assert.equal(never.calls.length, 35);
+  assert.equal(never.status.textContent, "Session initialization failed. Reload this page to try again.");
+  assert.equal(storage.records.size, 1);
+
+  const { host: closed } = await visited({ replies: { redeem: full } });
+  closed.unload();
+  closed.expire();
+  await settle();
+  assert.equal(closed.calls.length, 1);
+  assert.equal(closed.status.textContent, "Session closed. Start a new Between invocation.");
+});
+
+test("a shared page asks again for an RPC that was not processed, within one time limit", async () => {
+  let turns = 3;
+  const { host } = await visited({ rpc: () => turns-- > 0 ? full() : jsonResponse({ v: 10, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read"] } }) });
+  const channel = connect(host);
+  const before = host.delays.length;
+  const request = channel.request(summary);
+  for (let turn = 0; turn < 3; turn++) { await settle(); host.wake(); }
+  await request;
+  assert.deepEqual(host.delays.slice(before), [5000, 250, 500, 1000], "one limit, and pauses");
+  assert.equal(host.calls.length, 5);
+  assert.equal(channel.messages.at(-1).result.comparison, "demo-a");
+  assert.equal(host.removed, false);
+
+  // The limit ends it in a pause, before the viewer stops waiting after 6 seconds.
+  const { storage, host: never } = await visited({ rpc: full });
+  const waiting = connect(never).request(summary);
+  await settle();
+  never.expire();
+  await waiting;
+  assert.equal(never.status.textContent, "Backend unavailable. Reload this page to try again.");
+  assert.equal(never.pending.aborted, true);
+  assert.equal(never.calls.length, 2);
+  assert.equal(storage.records.size, 1);
+
+  // Still one request at a time.
+  const { host: twice } = await visited({ rpc: full });
+  const eager = connect(twice);
+  const first = eager.request(summary);
+  await settle();
+  await eager.request(summary);
+  await first;
+  assert.equal(twice.status.textContent, "Viewer request denied. Start a new Between invocation.");
+  assert.equal(twice.calls.length, 2);
+});
+
+test("nothing that may have been processed is sent again", async () => {
+  const other = body => ({ ...jsonResponse(body), ok: false, status: 503 });
+  const lost = () => { throw new TypeError("network"); };
+  const answersThatEnd = [() => refused(503), () => other({ error: "other" }), () => other({ error: "request rejected", more: 1 }), () => refused(408), () => refused(502), lost];
+  for (const answer of answersThatEnd) {
+    const { host } = await visited({ rpc: answer });
+    await connect(host).request(summary);
+    assert.equal(host.calls.length, 2);
+    assert.equal(host.status.textContent, "Backend unavailable. Reload this page to try again.");
+    const { host: opening } = await visited({ replies: { redeem: answer } });
+    assert.equal(opening.calls.length, 1);
+    assert.equal(opening.status.textContent, "Session initialization failed. Reload this page to try again.");
+  }
+  // A local session has no such answer, and its page never repeats.
+  const local = await setup({ rpc: full });
+  await connect(local).request(summary);
+  assert.equal(local.calls.length, 2);
+  assert.equal(local.removed, true);
 });
 
 test("a denied challenge ends the session and deletes the key", async () => {

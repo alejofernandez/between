@@ -509,7 +509,7 @@ mod allowance;
 #[cfg(feature = "tunnel")]
 pub(crate) mod device_key;
 #[cfg(feature = "tunnel")]
-pub use device_key::{DeviceKey, Shared};
+pub use device_key::{DeviceKey, Proof, Shared};
 mod demo_fixture;
 mod demo_rpc;
 mod diff_wire;

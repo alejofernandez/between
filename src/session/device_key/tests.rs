@@ -116,6 +116,66 @@ fn a_signature_continues_the_session_and_ends_the_old_token() {
     assert_eq!(session.manager.shared().continued(), 2);
 }
 
+// US-071: the check before the body is only a filter.
+#[test]
+fn asking_for_a_proof_changes_nothing() {
+    fn proves(session: &Session, proof: Proof<'_>) -> bool {
+        session.manager.shared().proves(proof)
+    }
+    let state = |session: &Session, is: fn(&State) -> bool| {
+        let state = session.manager.lifecycle.lock().unwrap();
+        is(&state)
+    };
+    let (session, browser) = (Session::new(), Browser::new());
+    let ticket = session.ticket.clone();
+    for _ in 0..3 {
+        assert!(proves(&session, Proof::Ticket(&ticket)));
+        assert!(!proves(&session, Proof::Token(&ticket)));
+        assert!(!proves(&session, Proof::Key(&browser.key())));
+    }
+    session.advance(10);
+    assert!(!proves(&session, Proof::Ticket(&ticket)), "expired");
+    // The one who watches the session ends it, not the one who asks.
+    assert!(state(&session, |state| matches!(
+        state,
+        State::Pending { .. }
+    )));
+    assert_eq!(session.manager.poll(), Ok(Some(EndReason::TicketExpired)));
+
+    let (session, browser, token) = Session::opened();
+    let key = browser.key();
+    let challenge = session.challenge(&key).unwrap();
+    for _ in 0..3 {
+        session.advance(9);
+        assert!(proves(&session, Proof::Token(&token)));
+        assert!(proves(&session, Proof::Key(&key)));
+        assert!(!proves(&session, Proof::Key(&Browser::new().key())));
+        assert!(!proves(&session, Proof::Ticket(&session.ticket)));
+        assert!(!proves(&session, Proof::Ticket(&token)));
+        assert!(!proves(&session, Proof::Token(&challenge)));
+    }
+    let signature = browser.sign(ORIGIN, &challenge);
+    let next = session
+        .proceed(&signature)
+        .expect("the challenge is still there");
+    assert!(!proves(&session, Proof::Token(&token)), "replaced");
+    assert!(proves(&session, Proof::Token(&next)));
+    // 27 seconds have passed, and nothing of the above was activity.
+    session.advance(33);
+    assert!(!proves(&session, Proof::Token(&next)) && !proves(&session, Proof::Key(&key)));
+    assert!(state(&session, |state| matches!(
+        state,
+        State::Active { .. }
+    )));
+    assert_eq!(session.manager.poll(), Ok(Some(EndReason::IdleTimeout)));
+
+    // A session without a key has no proof by key.
+    let without = Session::new();
+    without.manager.redeem(&without.ticket).unwrap();
+    assert!(!proves(&without, Proof::Key(&key)));
+    assert_eq!(format!("{:?}", Proof::Ticket(&ticket)), "<redacted proof>");
+}
+
 #[test]
 fn a_signature_of_webcrypto_is_accepted() {
     let mut session = Session::new();

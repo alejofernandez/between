@@ -45,7 +45,8 @@ async fn serve(gate: Arc<Gate>, listener: TcpListener) {
 
 /// Standard output has the port and then the link, and standard error what the
 /// terminal of `--public` says. Lines of standard input change the state: `busy`
-/// and `free` stand for a request that runs, and `end` ends the session. The end
+/// and `free` stand for a request that runs, `full` and `room` for as many proven
+/// requests as there are places, and `end` ends the session. The end
 /// of standard input ends the test. After the end of the session the page is still
 /// served, which a real tunnel does only for a moment.
 #[tokio::test]
@@ -60,11 +61,20 @@ async fn serves_a_shared_page_to_a_browser() {
     let commands = Arc::clone(&gate);
     let (finish, finished) = oneshot::channel();
     std::thread::spawn(move || {
+        let mut held = Vec::new();
         for line in io::stdin().lines() {
             let server = commands.server.get().unwrap();
             match line.unwrap().as_str() {
                 "busy" => server.busy.store(true, Ordering::Release),
                 "free" => server.busy.store(false, Ordering::Release),
+                "full" => {
+                    for places in [&commands.visitor, &commands.entry] {
+                        while let Ok(place) = Arc::clone(places).try_acquire_owned() {
+                            held.push(place);
+                        }
+                    }
+                }
+                "room" => held.clear(),
                 "end" => drop(server.sessions.revoke()),
                 other => panic!("unknown command {other}"),
             }

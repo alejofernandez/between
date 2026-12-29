@@ -14,7 +14,8 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
   // The backend can capture the comparison for 30 seconds.
   const refreshTimeoutMs = 35000;
   // How often a reloaded page asks again, with a pause of a second in between,
-  // while a request of the page before it still runs. The longest takes 30 seconds.
+  // while a request of the page before it still runs, or while Between has no place
+  // for it. The longest request takes 30 seconds.
   const busyAttempts = 35;
   // Another page of this browser can replace a challenge, and a redemption can
   // still be on its way. So one denial is not the end.
@@ -67,25 +68,47 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
     revoke(message + (key ? " Reload this page to try again." : " Start a new Between invocation."), keep);
   }
 
-  async function post(path, body, authorization, limit = timeoutMs) {
+  const pause = (milliseconds, signal) => new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, milliseconds);
+    signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  });
+
+  // Whether Between itself answered that it has no place for a request or waits for
+  // an earlier one. It did nothing with this request, so it can be sent again. The
+  // same status from anything on the way says nothing about that.
+  async function wasRefused(response) {
+    try {
+      const reply = response.status === 503 && await readJson(response);
+      return exact(reply, ["error"]) && reply.error === "request rejected";
+    } catch {
+      return false;
+    }
+  }
+
+  // With `patient`, a request that was refused is sent again within the same limit.
+  async function post(path, body, authorization, { limit = timeoutMs, patient = false } = {}) {
     const controller = new AbortController();
     pending = controller;
     const deadline = setTimeout(() => controller.abort(), limit);
     try {
       const headers = { "Content-Type": "application/json" };
-      if (authorization) headers.Authorization = "Bearer " + authorization;
-      const response = await fetch(path, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-        credentials: "omit",
-        cache: "no-store",
-        redirect: "error",
-        signal: controller.signal,
-      });
-      if (response.status === 403) return null;
-      if (!response.ok) throw Object.assign(new Error("backend unavailable"), { status: response.status });
-      return await readJson(response);
+      if (authorization) headers.Authorization = authorization;
+      for (let wait = 250; ; wait = Math.min(2 * wait, 1000)) {
+        const response = await fetch(path, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          credentials: "omit",
+          cache: "no-store",
+          redirect: "error",
+          signal: controller.signal,
+        });
+        if (response.status === 403) return null;
+        if (response.ok) return await readJson(response);
+        const refused = shared && await wasRefused(response);
+        if (!refused || !patient) throw Object.assign(new Error("backend unavailable"), { status: response.status, refused });
+        await pause(wait, controller.signal);
+      }
     } finally {
       clearTimeout(deadline);
       if (pending === controller) pending = undefined;
@@ -179,7 +202,8 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
     if (op === "session:read" || op === "diff:manifest") positions.clear();
     else if (op === "diff:detail" && after === 0) positions.set(fileId, { open, pages: createDetailAssembly() });
     try {
-      const reply = await post("/api/rpc", request, token, request.op === "diff:refresh" ? refreshTimeoutMs : timeoutMs);
+      // The viewer waits a second longer than this limit, which covers every attempt.
+      const reply = await post("/api/rpc", request, "Bearer " + token, { limit: request.op === "diff:refresh" ? refreshTimeoutMs : timeoutMs, patient: shared });
       if (state !== "connected" || port !== channel) return;
       if (reply === null) {
         // Also when another page of this browser continued the session.
@@ -242,6 +266,23 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
     return /^#ticket=([0-9a-f]{64})$/.exec(fragment)?.[1];
   }
 
+  // The ticket was not looked at if Between had no place, so ask again. Each attempt
+  // has its own time limit, because no viewer waits yet.
+  async function redeem(ticket) {
+    const body = key ? { ticket, key: key.publicKey } : { ticket };
+    for (let attempt = 1; ; attempt++) {
+      try {
+        // A local session takes the ticket only from the body.
+        return await post("/api/session/redeem", body, shared ? "Ticket " + ticket : undefined);
+      } catch (error) {
+        if (!error?.refused || attempt === busyAttempts || state === "revoked") throw error;
+      }
+      status.textContent = "Between is busy. Trying again…";
+      await pause(1000);
+      if (state === "revoked") return null;
+    }
+  }
+
   // Prove with the device key that this browser opened the link. Returns when there
   // is a new token, or after the page was ended.
   async function proceed() {
@@ -252,7 +293,7 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
       // Not the same in two pages, which would else replace each other's challenge again.
       let wait = 200 + 800 * Math.random();
       try {
-        const granted = await post("/api/session/challenge", { key: key.publicKey });
+        const granted = await post("/api/session/challenge", { key: key.publicKey }, "Key " + key.publicKey);
         if (state === "revoked") return;
         if (granted === null) {
           if (++denied === deniedAttempts) {
@@ -265,7 +306,7 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
             return;
           }
           const signature = await signChallenge(key, granted.challenge);
-          const reply = await post("/api/session/continue", { key: key.publicKey, signature });
+          const reply = await post("/api/session/continue", { key: key.publicKey, signature }, "Key " + key.publicKey);
           if (state === "revoked") return;
           if (reply !== null) {
             if (!exact(reply, ["token"]) || !credential(reply.token)) {
@@ -290,7 +331,7 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
         status.textContent = "Waiting for an earlier request to end…";
         wait = 1000;
       }
-      await new Promise(resolve => setTimeout(resolve, wait));
+      await pause(wait);
       if (state === "revoked") return;
     }
   }
@@ -305,7 +346,7 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
           ({ key, stored } = await obtainKey());
           if (state === "revoked") return;
         }
-        const redemption = post("/api/session/redeem", key ? { ticket, key: key.publicKey } : { ticket });
+        const redemption = redeem(ticket);
         ticket = undefined;
         const reply = await redemption;
         if (state === "revoked") return;

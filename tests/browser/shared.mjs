@@ -305,6 +305,32 @@ const scenarios = {
     await server.command("free");
     await connected(page);
   },
+  async "no place for a request of the visitor"({ page, server }) {
+    await server.command("full");
+    await page.goto(server.link, { waitUntil: "domcontentloaded" });
+    await said(page, "Between is busy. Trying again");
+    check(server.tokens.length === 0, "the ticket was not used");
+    await server.command("room");
+    await connected(page);
+    await server.command("full");
+    const before = server.requests.length;
+    await readAgain(page);
+    await until(() => server.requests.length > before + 2, "asked again");
+    await server.command("room");
+    await connected(page);
+    await server.command("full");
+    await reload(page);
+    await said(page, "Waiting for an earlier request to end");
+    await server.command("room");
+    await connected(page);
+    // For too long.
+    await server.command("full");
+    await readAgain(page);
+    await said(page, "Backend unavailable. Reload this page to try again.");
+    await server.command("room");
+    await reload(page);
+    await connected(page);
+  },
   async "a reload after the end"({ page, server }) {
     await open(page, server);
     await server.command("end");

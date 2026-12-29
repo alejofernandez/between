@@ -1,8 +1,10 @@
 //! The session routes of a page that came through the tunnel (ADR 0039). A local
 //! session has only the redemption, without a key.
 use super::{Backend, REDEEM, RedeemReply, Reply, Server, error, json_reply};
-use crate::session::{Credential, DeviceKey, Error, Shared};
-use hyper::StatusCode;
+use super::{RPC, single_header};
+use crate::session::{Credential, DeviceKey, Error, Proof, Shared};
+use hyper::header::AUTHORIZATION;
+use hyper::{HeaderMap, StatusCode};
 use serde::{Deserialize, Deserializer, Serialize};
 
 const CHALLENGE: &str = "/api/session/challenge";
@@ -60,6 +62,23 @@ impl Backend {
 }
 
 impl Server {
+    /// Whether the headers prove that this request may take time: with the unused
+    /// ticket, the registered key or the current token, each for its own routes.
+    /// This only filters, so that a request without proof cannot make Between
+    /// wait. What the body presents is checked again when it is there.
+    pub(super) fn proves(&self, path: &str, headers: &HeaderMap) -> bool {
+        let Some(value) = single_header(headers, AUTHORIZATION) else {
+            return false;
+        };
+        let proof = match path {
+            RPC => value.strip_prefix("Bearer ").map(Proof::Token),
+            REDEEM => value.strip_prefix("Ticket ").map(Proof::Ticket),
+            CHALLENGE | CONTINUE => value.strip_prefix("Key ").map(Proof::Key),
+            _ => None,
+        };
+        proof.is_some_and(|proof| self.sessions.shared().proves(proof))
+    }
+
     /// Answer a request that passed the checks that all routes share.
     pub(super) fn shared_session(&self, path: &str, body: &[u8]) -> Reply {
         let shared = self.sessions.shared();

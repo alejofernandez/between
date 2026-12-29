@@ -157,6 +157,20 @@ impl Lifecycle {
     }
 }
 
+/// What a request presents in its headers, before its body is read.
+#[derive(Clone, Copy)]
+pub enum Proof<'a> {
+    Ticket(&'a str),
+    Key(&'a str),
+    Token(&'a str),
+}
+
+impl fmt::Debug for Proof<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted proof>")
+    }
+}
+
 /// What a shared session can do besides reading. A local session has no way here.
 pub struct Shared<'a> {
     lifecycle: &'a Lifecycle,
@@ -185,6 +199,37 @@ impl Shared<'_> {
     ) -> Result<Credential, Error> {
         self.lifecycle
             .proceed(key, signature, origin, || self.busy(worker))
+    }
+
+    /// Whether the session would now accept `proof`. This changes nothing: it uses
+    /// up nothing, renews nothing and does not end a session whose time is over.
+    /// It is no authorization, because the state can change before the body is there.
+    pub fn proves(&self, proof: Proof<'_>) -> bool {
+        let Ok(state) = self.lifecycle.lock() else {
+            return false;
+        };
+        let now = (self.lifecycle.clock)();
+        match (&*state, proof) {
+            (State::Pending { ticket, deadline }, Proof::Ticket(text)) => {
+                now < *deadline && ticket.matches(text)
+            }
+            (
+                State::Active {
+                    token,
+                    absolute,
+                    idle,
+                    device,
+                },
+                Proof::Key(_) | Proof::Token(_),
+            ) if now < *absolute && now < *idle => match proof {
+                Proof::Token(text) => token.matches(text),
+                Proof::Key(text) => device
+                    .as_ref()
+                    .is_some_and(|device| device.key.matches(text)),
+                Proof::Ticket(_) => false,
+            },
+            _ => false,
+        }
     }
 
     /// How often the session continued, for the terminal. No reply tells this.

@@ -533,6 +533,14 @@ struct RedeemReply {
     token: String,
 }
 
+/// What a request whose request line and headers were accepted asks for.
+enum Route {
+    /// A static file. The request may have no body.
+    Asset,
+    /// An operation. An RPC has the token that it presents.
+    Post { bearer: Option<String> },
+}
+
 impl Server {
     /// Sets `refreshing` once a refresh is authorized and has the worker.
     async fn handle<B>(&self, request: Request<B>, refreshing: &AtomicBool) -> Reply
@@ -540,39 +548,67 @@ impl Server {
         B: Body<Data = Bytes>,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        match self.check(&request) {
+            Err(status) => error(status),
+            Ok(Route::Asset) if !request.body().is_end_stream() => error(StatusCode::BAD_REQUEST),
+            Ok(Route::Asset) => self.static_asset(request.uri().path()),
+            Ok(Route::Post { bearer }) => self.post(request, bearer, refreshing).await,
+        }
+    }
+
+    /// Every check that needs nothing of the body.
+    fn check<B: Body>(&self, request: &Request<B>) -> Result<Route, StatusCode> {
         if request.version() != Version::HTTP_11
             || request.uri().scheme().is_some()
             || request.uri().authority().is_some()
             || request.uri().query().is_some()
         {
-            return error(StatusCode::BAD_REQUEST);
+            return Err(StatusCode::BAD_REQUEST);
         }
         if single_header(request.headers(), HOST) != Some(self.authority.as_str()) {
-            return error(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN);
         }
         if request.body().size_hint().lower() > MAX_BYTES as u64 {
-            return error(StatusCode::PAYLOAD_TOO_LARGE);
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
         #[cfg(feature = "tunnel")]
         if self.shared && shared::is_route(request.uri().path()) {
             return match *request.method() {
-                Method::POST => self.post(request, refreshing).await,
-                _ => error(StatusCode::METHOD_NOT_ALLOWED),
+                Method::POST => self.check_post(request),
+                _ => Err(StatusCode::METHOD_NOT_ALLOWED),
             };
         }
         match (request.method(), request.uri().path()) {
-            (&Method::GET, path @ ("/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css")) => {
-                if !request.body().is_end_stream() {
-                    return error(StatusCode::BAD_REQUEST);
-                }
-                self.static_asset(path)
+            (&Method::GET, "/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css") => {
+                Ok(Route::Asset)
             }
-            (&Method::POST, REDEEM | RPC) => self.post(request, refreshing).await,
+            (&Method::POST, REDEEM | RPC) => self.check_post(request),
             (_, "/" | "/viewer" | "/host.js" | "/viewer.js" | "/style.css" | REDEEM | RPC) => {
-                error(StatusCode::METHOD_NOT_ALLOWED)
+                Err(StatusCode::METHOD_NOT_ALLOWED)
             }
-            _ => error(StatusCode::NOT_FOUND),
+            _ => Err(StatusCode::NOT_FOUND),
         }
+    }
+
+    fn check_post<B>(&self, request: &Request<B>) -> Result<Route, StatusCode> {
+        let headers = request.headers();
+        if single_header(headers, ORIGIN) != Some(self.origin.as_str()) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if !single_header(headers, CONTENT_TYPE)
+            .is_some_and(|value| value.eq_ignore_ascii_case("application/json"))
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if request.uri().path() != RPC {
+            return Ok(Route::Post { bearer: None });
+        }
+        let token = single_header(headers, AUTHORIZATION)
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or(StatusCode::FORBIDDEN)?;
+        Ok(Route::Post {
+            bearer: Some(token.to_owned()),
+        })
     }
 
     fn static_asset(&self, path: &str) -> Reply {
@@ -620,31 +656,18 @@ impl Server {
         reply
     }
 
-    async fn post<B>(&self, request: Request<B>, refreshing: &AtomicBool) -> Reply
+    /// Read the body of a request that passed `check`, and do what it asks.
+    async fn post<B>(
+        &self,
+        request: Request<B>,
+        bearer: Option<String>,
+        refreshing: &AtomicBool,
+    ) -> Reply
     where
         B: Body<Data = Bytes>,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let headers = request.headers();
-        if single_header(headers, ORIGIN) != Some(self.origin.as_str()) {
-            return error(StatusCode::FORBIDDEN);
-        }
-        if !single_header(headers, CONTENT_TYPE)
-            .is_some_and(|value| value.eq_ignore_ascii_case("application/json"))
-        {
-            return error(StatusCode::BAD_REQUEST);
-        }
         let path = request.uri().path().to_owned();
-        let bearer = if path != RPC {
-            None
-        } else {
-            match single_header(headers, AUTHORIZATION)
-                .and_then(|value| value.strip_prefix("Bearer "))
-            {
-                Some(token) => Some(token.to_owned()),
-                None => return error(StatusCode::FORBIDDEN),
-            }
-        };
         let body = match Limited::new(request.into_body(), MAX_BYTES).collect().await {
             Ok(body) => body.to_bytes(),
             Err(error_value) if error_value.is::<http_body_util::LengthLimitError>() => {

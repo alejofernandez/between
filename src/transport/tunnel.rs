@@ -3,13 +3,13 @@
 //! loopback requests, in `Server::handle`.
 use super::name;
 use super::{
-    Backend, CONNECTION_TIMEOUT, Credential, MAX_BYTES, MAX_CONNECTIONS, Reply, Server, TimeLimits,
+    Backend, CONNECTION_TIMEOUT, Credential, MAX_BYTES, RPC, Reply, Route, Server, TimeLimits,
     create_demo, deliver_launch, error, interrupt_signal, open_browser, termination_message,
 };
 use crate::session::ComparisonId;
 use futures_io::AsyncRead;
 use http_body_util::BodyExt;
-use hyper::body::{Body, Bytes, Frame};
+use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::header::{CONTENT_LENGTH, HOST, HeaderValue};
 use hyper::{Method, Request, StatusCode, Uri, Version};
 use libcfd::{
@@ -20,15 +20,22 @@ use std::future::Future;
 use std::io::{self, Write};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, OnceLock, atomic::AtomicBool};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
-use tokio::sync::{Notify, Semaphore, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::{Instant, interval, timeout, timeout_at};
 
 /// Creating the tunnel and connecting to the edge together.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 const GRACE_PERIOD: Duration = Duration::from_secs(2);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+/// How many requests with the current token can wait for their body, run, or wait
+/// until their reply is sent. The page has one at a time. The others are left for
+/// replies to a page that is gone.
+const VISITOR_PLACES: usize = 8;
+/// The same for requests with the unused ticket or the registered key. They have
+/// their own places, because a copied link or a public key is easier to get.
+const ENTRY_PLACES: usize = 8;
 /// The edge adds headers of its own to those of the browser.
 const MAX_EDGE_HEADERS: usize = 64;
 /// Library errors can carry text from the network, so none is shown.
@@ -99,15 +106,27 @@ fn visible(text: &str) -> String {
 struct Gate {
     /// Empty until the tunnel is connected and the session exists.
     server: OnceLock<Arc<Server>>,
-    requests: Arc<Semaphore>,
+    visitor: Arc<Semaphore>,
+    entry: Arc<Semaphore>,
 }
 
 impl Gate {
     fn new() -> Self {
         Self {
             server: OnceLock::new(),
-            requests: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            visitor: Arc::new(Semaphore::new(VISITOR_PLACES)),
+            entry: Arc::new(Semaphore::new(ENTRY_PLACES)),
         }
+    }
+
+    /// Refuse every request from now on.
+    fn close(&self) {
+        self.visitor.close();
+        self.entry.close();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.visitor.is_closed() || self.entry.is_closed()
     }
 }
 
@@ -254,7 +273,7 @@ async fn lifecycle(
     if let Some(server) = gate.server.get() {
         let _ = server.sessions.revoke();
     }
-    gate.requests.close();
+    gate.close();
     let _ = stop.send(());
     if running {
         let _ = timeout(SHUTDOWN_WAIT, tunnel).await;
@@ -378,36 +397,81 @@ fn valid_host(host: &str) -> bool {
         })
 }
 
-/// Admission is decided at the call, before the reply is awaited.
+/// A request that proved something, with its place.
+struct Admitted {
+    server: Arc<Server>,
+    request: Request<TunnelBody>,
+    bearer: Option<String>,
+    place: OwnedSemaphorePermit,
+}
+
+/// Everything that needs no body is decided at the call, before the reply is
+/// awaited. Only a request with a proof waits, and only for a limited time.
 fn answer(
     gate: &Gate,
     request: libcfd::Request,
 ) -> impl Future<Output = libcfd::Response> + Send + use<> {
-    let admitted = Arc::clone(&gate.requests).try_acquire_owned();
-    let server = gate.server.get().cloned();
+    let head = request.method == Method::HEAD;
+    let admitted = admit(gate, request);
     async move {
-        let head = request.method == Method::HEAD;
-        let (Ok(_admitted), Some(server)) = (admitted, server) else {
-            return to_edge(error(StatusCode::SERVICE_UNAVAILABLE), head).await;
+        let Admitted {
+            server,
+            request,
+            bearer,
+            place,
+        } = match admitted {
+            Ok(admitted) => admitted,
+            Err(reply) => return to_edge(reply, head, None).await,
         };
         // A shared session has no refresh, so no request gets a longer limit.
         let refreshing = AtomicBool::new(false);
-        let handled = timeout(CONNECTION_TIMEOUT, async {
-            match adapt(request).await {
-                Ok(request) => server.handle(request, &refreshing).await,
-                Err(status) => error(status),
-            }
-        })
-        .await;
-        let reply = handled.unwrap_or_else(|_| error(StatusCode::REQUEST_TIMEOUT));
-        to_edge(reply, head).await
+        let handled = timeout(
+            CONNECTION_TIMEOUT,
+            server.post(request, bearer, &refreshing),
+        );
+        let reply = handled
+            .await
+            .unwrap_or_else(|_| error(StatusCode::REQUEST_TIMEOUT));
+        to_edge(reply, head, Some(place)).await
     }
+}
+
+/// Give a place to a request that has a proof. All others have their reply now.
+fn admit(gate: &Gate, request: libcfd::Request) -> Result<Admitted, Reply> {
+    let server = gate.server.get().filter(|_| !gate.is_closed());
+    let server = server.ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE))?;
+    let mut request = adapt(request).map_err(error)?;
+    let bearer = match server.check(&request).map_err(error)? {
+        Route::Asset if request.body_mut().has_begun() => {
+            return Err(error(StatusCode::BAD_REQUEST));
+        }
+        Route::Asset => return Err(server.static_asset(request.uri().path())),
+        Route::Post { bearer } => bearer,
+    };
+    let path = request.uri().path();
+    if !server.proves(path, request.headers()) {
+        return Err(error(StatusCode::FORBIDDEN));
+    }
+    let places = if path == RPC {
+        &gate.visitor
+    } else {
+        &gate.entry
+    };
+    let place = Arc::clone(places)
+        .try_acquire_owned()
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE))?;
+    Ok(Admitted {
+        server: Arc::clone(server),
+        request,
+        bearer,
+        place,
+    })
 }
 
 /// Give an edge request the form of a loopback HTTP/1.1 request. An HTTP/2
 /// request has its authority in the URI, not in a `Host` header. No header
 /// that the edge adds is read here or later.
-async fn adapt(request: libcfd::Request) -> Result<Request<TunnelBody>, StatusCode> {
+fn adapt(request: libcfd::Request) -> Result<Request<TunnelBody>, StatusCode> {
     let libcfd::Request {
         method,
         uri,
@@ -436,15 +500,13 @@ async fn adapt(request: libcfd::Request) -> Result<Request<TunnelBody>, StatusCo
     headers.insert(HOST, authority);
     let target = uri.path_and_query().ok_or(StatusCode::BAD_REQUEST)?.clone();
 
-    // The library does not say if a body is empty, and `handle` must know.
-    let mut body = TunnelBody {
-        first: None,
+    let announced = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse().ok());
+    let body = TunnelBody {
+        announced: announced.unwrap_or(0),
         rest: Some(body),
     };
-    if let Some(frame) = body.frame().await {
-        body.first = frame.map_err(|_| StatusCode::BAD_REQUEST)?.into_data().ok();
-    }
-
     let mut request = Request::new(body);
     *request.method_mut() = method;
     *request.uri_mut() = Uri::from(target);
@@ -454,23 +516,83 @@ async fn adapt(request: libcfd::Request) -> Result<Request<TunnelBody>, StatusCo
     Ok(request)
 }
 
-async fn to_edge(reply: Reply, head: bool) -> libcfd::Response {
-    let (mut parts, body) = reply.into_parts();
-    let Ok(body) = body.collect().await;
-    // This copy releases the work permit when the reply is handed over, not
-    // when it is sent. The library, not Between, bounds a stalled download.
-    let bytes = body.to_bytes().to_vec();
+async fn to_edge(
+    reply: Reply,
+    head: bool,
+    place: Option<OwnedSemaphorePermit>,
+) -> libcfd::Response {
+    let (mut parts, body) = unsent(reply, place).await;
     parts
         .headers
-        .insert(CONTENT_LENGTH, HeaderValue::from(bytes.len()));
-    let body = if head { Vec::new() } else { bytes };
-    libcfd::Response::new(parts.status, parts.headers, libcfd::Body::from_bytes(body))
+        .insert(CONTENT_LENGTH, HeaderValue::from(body.bytes.len()));
+    let body = if head {
+        libcfd::Body::empty()
+    } else {
+        libcfd::Body::from_reader(body)
+    };
+    libcfd::Response::new(parts.status, parts.headers, body)
 }
 
-/// The body of an edge request, read as `Server::handle` asks for it.
+/// A successful reply of an operation is copied once, which releases the only
+/// worker, and keeps its `place` until it was sent. All others are bytes of the
+/// program, which are not copied and need no place.
+async fn unsent(
+    reply: Reply,
+    place: Option<OwnedSemaphorePermit>,
+) -> (hyper::http::response::Parts, Unsent) {
+    let (parts, body) = reply.into_parts();
+    let Ok(body) = body.collect().await;
+    let mut bytes = body.to_bytes();
+    let place = place.filter(|_| parts.status == StatusCode::OK);
+    if place.is_some() {
+        bytes = Bytes::copy_from_slice(&bytes);
+    }
+    (
+        parts,
+        Unsent {
+            bytes,
+            _place: place,
+        },
+    )
+}
+
+/// The part of a reply that the library has not taken yet.
+struct Unsent {
+    bytes: Bytes,
+    _place: Option<OwnedSemaphorePermit>,
+}
+
+impl AsyncRead for Unsent {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buffer: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let length = buffer.len().min(self.bytes.len());
+        buffer[..length].copy_from_slice(&self.bytes.split_to(length));
+        Poll::Ready(Ok(length))
+    }
+}
+
+/// The body of an edge request, read only when `Server::post` asks for it.
 struct TunnelBody {
-    first: Option<Bytes>,
+    /// The `Content-Length`, or 0 without one. Only used to refuse early.
+    announced: u64,
     rest: Option<libcfd::Body>,
+}
+
+impl TunnelBody {
+    /// Whether a body was announced or a part of it is already here. This never
+    /// waits. The edge can say later that there is no body, so without a sign of
+    /// one there is none, and nothing of it would be read.
+    fn has_begun(&mut self) -> bool {
+        let mut context = Context::from_waker(Waker::noop());
+        self.announced > 0
+            || matches!(
+                Pin::new(self).poll_frame(&mut context),
+                Poll::Ready(Some(_))
+            )
+    }
 }
 
 impl Body for TunnelBody {
@@ -481,9 +603,6 @@ impl Body for TunnelBody {
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-        if let Some(first) = self.first.take() {
-            return Poll::Ready(Some(Ok(Frame::data(first))));
-        }
         let Some(rest) = self.rest.as_mut() else {
             return Poll::Ready(None);
         };
@@ -502,7 +621,14 @@ impl Body for TunnelBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.first.is_none() && self.rest.is_none()
+        self.rest.is_none()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        let known = self.rest.as_ref().and_then(libcfd::Body::size_hint);
+        let mut hint = SizeHint::new();
+        hint.set_lower(self.announced.max(known.unwrap_or(0)));
+        hint
     }
 }
 
