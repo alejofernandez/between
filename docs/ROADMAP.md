@@ -111,7 +111,7 @@ These are separate projects, not extensions to enable casually:
 - headless, structured access for automation;
 - MCP tools and MCP App hosting;
 - authenticated tunnel access for remote or mobile use, tried in [US-056](stories/US-056.md) and built as an option in [US-060](stories/US-060.md), with a code for the visitor in [US-061](stories/US-061.md);
-- access from the local network, planned in [US-057](stories/US-057.md);
+- access from the local network, parked in [US-057](stories/US-057.md);
 - feedback from a reviewer to a coding agent, planned in [US-073](stories/US-073.md) and, from another device, in [US-074](stories/US-074.md);
 - OS-level sandboxing;
 - merge conflict detection between branches;

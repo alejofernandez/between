@@ -122,7 +122,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-054](stories/US-054.md) | Match a line with the lines it was split into | US-037, US-047 | `landed` | Claude Opus sub-agent, Lead review |
 | [US-055](stories/US-055.md) | Name the inner function that changed | US-053, US-054 | `landed` | Claude Sonnet sub-agent, Lead review |
 | [US-056](stories/US-056.md) | Try sharing a comparison through a tunnel | Approval of the maintainer | `landed` (investigation, code not merged) | Claude Sonnet agent, Claude (Lead) |
-| [US-057](stories/US-057.md) | Share a comparison on the local network | US-056 | `planned` | Not assigned |
+| [US-057](stories/US-057.md) | Share a comparison on the local network | US-056, a decision to reactivate it | `parked` | Not assigned |
 | [US-058](stories/US-058.md) | Use a current version of Rust | Approval of the maintainer | `landed` | Claude Sonnet agent, Lead review |
 | [US-059](stories/US-059.md) | Use the current Gitoxide | US-058 | `landed` | Claude Sonnet agent, Lead review |
 | [US-060](stories/US-060.md) | Share a real comparison through a tunnel | US-056, decisions of the maintainer | `landed` | Claude Sonnet agent, Lead review |
