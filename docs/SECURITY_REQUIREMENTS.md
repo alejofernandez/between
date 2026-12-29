@@ -28,6 +28,11 @@ These requirements are the target for the standalone release. They are not secur
 - **SR-13** Selecting a comparison authorizes the standard supported read capabilities only within its resource constraints. Optional capabilities must be disabled by default and granted explicitly before session creation.
 - **SR-14** Invalid, unknown, out-of-state, or unauthorized operations must fail closed without returning protected data.
 
+- **SR-44** Sending feedback must need the scope `review:send`, granted only by an explicit option of the command. It must be checked before the body of the request is read. It must work once for a session, in one atomic step, and must not give access to anything else ([ADR 0042](adr/0042-review-feedback.md)).
+- **SR-45** The backend must limit the size of the request, the number and size of comments, the length of a range and of a quotation, and the number of refused requests, whatever the page does. A larger body limit must hold only for this route.
+- **SR-46** Paths, versions and code in a report must come from the captured comparison. No text of a repository or a reviewer may look like a part of the report that Between wrote, or reach the terminal as a control sequence. The report must say that it authorizes nothing.
+- **SR-47** Only the trusted host may show, keep and send comments. The viewer must not receive their text, and no message of the viewer may add, change or send one.
+
 ## Browser isolation
 
 - **SR-15** The trusted host must embed the viewer in an iframe with an opaque origin. The sandbox must allow only the capabilities required to run the bundled UI; `allow-same-origin` must not be used with `allow-scripts`.

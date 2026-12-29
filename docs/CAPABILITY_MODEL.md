@@ -22,6 +22,7 @@ Selecting a comparison grants the standard read capabilities supported by the vi
 | `diff:read` | Read the authorized comparison, including its changed files and hunks. | M0 synthetic, M1–M2 real |
 | `diff:refresh` | Re-capture an authorized mutable comparison within its existing resource constraints. | M1 backend, M3 viewer |
 | `context:read` | Read hidden unchanged lines of a changed text file of the authorized comparison, within a rate limit. | M2 |
+| `review:send` | Send comments on lines of the authorized comparison once, within size limits. Only with `--review`. Being built. | [US-073](stories/US-073.md) |
 
 The agreed default grant policy covers these standard viewer operations as each becomes available. Their requests must remain within the selected comparison and current session.
 
@@ -57,6 +58,8 @@ For `INDEX` and `WORK` endpoints, the authorization policy fixes the endpoint ty
 US-013 implements the internal snapshot owner and generation checks. US-014 binds one such owner to a repository session and implements the typed internal `session:read`, `diff:read` and `diff:refresh` operations. The dispatcher checks the token, scope and exact comparison ID before accessing the owner. Comparison reads use the requested generation, and entry reads require the selected changed logical path and side. Committed-only sessions omit refresh permission. US-018 adds computed manifest and selected-detail operations under `diff:read`. The file selection is a deterministic manifest position within the requested current generation. Generation values identify captured bytes within an owner and are insufficient for authorization. The [US-019 HTTP fixture](adr/0020-repository-http-fixtures.md) exposes only session summary, manifest and selected detail with the existing read scopes. Real repository transport and context presentation remain future work. See [ADR 0019](adr/0019-repository-session-diff-dispatch.md). See [ADR 0013](adr/0013-comparison-snapshot-lifecycle.md) and [ADR 0014](adr/0014-repository-session-authorization.md).
 
 `context:read` is separate from `diff:read`, and neither includes the other. Every command that opens a repository grants it, and the demo does not. A request names a file of the list and a range of new line numbers. The backend computes the diff of that captured file again, and requires the complete range to be hidden between two hunks, before the first or after the last. It denies every other request, including one for a file that did not change. See [ADR 0036](adr/0036-context-read.md).
+
+`review:send` is optional, and the only scope that accepts text from a person. It includes no reading scope, and no reading scope includes it. It is granted only by `--review`, before the ticket is issued, and never together with `diff:refresh`. The token does not contain it: the backend keeps the scopes of each session. See [ADR 0042](adr/0042-review-feedback.md).
 
 ## M0 authorization examples
 
