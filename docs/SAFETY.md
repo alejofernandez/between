@@ -49,7 +49,7 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 
 - **The connection is not encrypted from end to end.** If Cloudflare must not see the code, do not use `--public`.
 - **The visitor can reload the page.** For this, their browser keeps a key for the address of the tunnel. Scripts can use this key but not read it. It is of use only until the session ends, but it can stay in the browser after that.
-- **A closed tab can be opened again** in the same browser, until the session ends. So someone else who uses that browser can see the comparison too. The terminal says when the session continued. Reloading gives no extra time.
+- **A closed tab can be opened again** in the same browser, also with the used link, until the session ends. So someone else who uses that browser can see the comparison too. The terminal says when the session continued. Reloading gives no extra time.
 - **What was shared cannot be taken back.** Between does not look for secrets. Replace a password that you shared.
 - **`WORK` includes new files that were never committed.** The terminal says so before the link.
 - **A fault in the tunnel library or in Between** could give a stranger what your user account can read, not only the repository. There is no sandbox of the operating system.

@@ -31,7 +31,7 @@ Use `npm --prefix tests/browser test -- --visual` to capture synthetic applicati
 
 ## Shared page suite
 
-`shared` tests the page of `--public` without a tunnel: reloads, a second tab, the back button, a request that still runs, the end of the session, a lost connection, a viewer that breaks a rule or looks for the key, and a browser without storage. It takes about 30 seconds for each engine and accepts `--engine=`.
+`shared` tests the page of `--public` without a tunnel: reloads, a second tab, the used link opened again, the back button, a request that still runs, the end of the session, a lost connection, a viewer that breaks a rule or looks for the key, and a browser without storage. It takes about 30 seconds for each engine and accepts `--engine=`.
 
 The suite first builds the tests of the crate with the `tunnel` feature. One ignored test, `serves_a_shared_page_to_a_browser`, serves the real session on `127.0.0.1`. The browser sends everything to a proxy in `shared.mjs`. It ends TLS for one synthetic address under `trycloudflare.com` and forwards the requests to that test. So the page has a secure context, a public origin and real headers. The certificate is made with `openssl` for each run, and the browsers do not check it. The proxy refuses every other address, and the suite fails if there was one. Nothing goes to the internet.
 

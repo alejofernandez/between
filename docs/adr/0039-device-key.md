@@ -10,17 +10,19 @@ The session token exists only in the memory of the host page, so a reload ends t
 
 **Only with `--public`.** A local session refuses a device key, and the normal build does not contain the code that checks signatures.
 
-**A key pair of the browser.** At the redemption of the ticket the host page creates an ECDSA key pair on the curve P-256. The private key cannot be exported and is stored in IndexedDB. The public key goes to the backend with the ticket and belongs to the session. It cannot be changed later. A page that cannot create or store a key redeems the ticket without one, and a reload then ends the session as before.
+**A key pair of the browser.** Before it redeems the ticket, the host page creates an ECDSA key pair on the curve P-256. The private key cannot be exported and is stored in IndexedDB. The public key goes to the backend with the ticket and belongs to the session. It cannot be changed later. A page that cannot create or store a key redeems the ticket without one, and a reload then ends the session as before.
 
 **A challenge.** After a reload the page sends the public key and receives 32 random bytes. A challenge works once, for 30 seconds, and only the latest one is valid. It is given only for the public key of the active session. The public key is not a secret and proves nothing. It only keeps a stranger from replacing the challenge.
 
-**A signature.** The page signs a fixed label, its origin and the challenge. The backend builds the same text from its own origin, never from the request, and answers a correct signature with a new token. The old token stops working at once. If the answer is lost, the page asks for another challenge.
+**A signature.** The page signs a fixed label, its origin and the challenge, and sends the signature with its public key. Another key is refused and does not use up the challenge, so a stranger who knows only the address cannot spoil it. A wrong signature with the right key uses it up. The backend builds the same text from its own origin, never from the request, and answers a correct signature with a new token. The old token stops working at once. If the answer is lost, the page asks for another challenge.
 
 **Nothing is extended.** Continuing changes no deadline, scope, resource or allowance, and does not count as activity. An ended session cannot continue.
 
 **A running request.** While a request of the session runs, the backend answers `503` to a request that is otherwise valid, and changes nothing. The page tries again for a limited time. Every invalid request gets `403`.
 
-**A denied viewer stays denied.** When the host ends the page because the viewer broke a rule, it deletes the key. A ticket in the address replaces a stored key.
+**A denied viewer stays denied.** When the host ends the page because the viewer broke a rule, it deletes the key. The same happens when the challenge is denied to the end. A denied signature alone does not delete the key, because another page of the same browser can have replaced the challenge.
+
+**The used link opened again.** A visitor can tap the link in a chat once more. So a page with a ticket first looks for a stored key, and redeems the ticket with it instead of creating another. If the ticket is denied and the key was stored before, the page continues with a challenge as if it had no ticket. If the key was just created, the page deletes it and says that the link is denied. An unusable stored key is replaced, so there is never more than one. One time limit of two seconds covers finding and creating the key.
 
 **The terminal says it.** Each time a session continues, standard error has a line without any credential.
 

@@ -114,7 +114,7 @@ With `--public`, a page can continue its session after a reload by signing a cha
 | TD-01 | Someone copies the private key from the browser profile | It cannot be exported by scripts, and is of use only while the session lasts | A copy of the profile may work until the session ends |
 | TD-02 | Someone uses the same browser and opens the address again | The limits of the session, and a line in the terminal | The comparison is visible again within these limits |
 | TD-03 | A signature is used again, or was made for another address | A challenge works once and for 30 seconds, and the signed text contains the origin | None known |
-| TD-04 | A stranger blocks the visitor by asking for challenges | A challenge is given only for the public key of the session. Every other request gets the same answer | The load of the requests, as in TP-02. Cloudflare sees the public key |
+| TD-04 | A stranger blocks the visitor by asking for challenges or sending wrong signatures | A challenge is given, and can be used up, only with the public key of the session. Every other request gets the same answer | The load of the requests, as in TP-02. Cloudflare sees the public key, so it can use up challenges |
 | TD-05 | Reloads are used to go around a limit | Deadlines, scopes and the allowance belong to the session, not to the token | None known |
 | TD-06 | The viewer uses the key, or gets a new session after it broke a rule | The opaque origin has no access to the storage of the host, and the host deletes the key when it denies the viewer | A fault in the browser's isolation |
 | TD-07 | A stolen token is used | Continuing ends the old token, and the holder of a token cannot continue without the key | Until then it works, as before |

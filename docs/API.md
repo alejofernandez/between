@@ -98,9 +98,9 @@ An `unavailable` detail, unchanged lines that were not sent, a failed refresh or
 
 Only with `--public` ([ADR 0039](adr/0039-device-key.md)). A reload loses the token, so the page proves with a signature that it is in the browser that opened the link.
 
-1. Before it redeems the ticket, the host creates an ECDSA key pair on P-256 whose private key cannot be exported, and stores it in IndexedDB. It sends the public key with the ticket: `{"ticket": "<64 hex digits>", "key": "<130 hex digits>"}`. The key is the uncompressed point, 65 bytes that start with `04`, in lowercase. The field can be left out, and then the session cannot continue. A malformed key, or a point that is not on the curve, gets `400`, and the ticket is not used. The key cannot be changed later.
+1. Before it redeems the ticket, the host looks for a stored key. If there is no usable one, it creates an ECDSA key pair on P-256 whose private key cannot be exported, and stores it in IndexedDB. It sends the public key with the ticket: `{"ticket": "<64 hex digits>", "key": "<130 hex digits>"}`. The key is the uncompressed point, 65 bytes that start with `04`, in lowercase. The field can be left out, and then the session cannot continue. A malformed key, or a point that is not on the curve, gets `400`, and the ticket is not used. The key cannot be changed later.
 2. A page without a ticket sends `{"key": "<130 hex digits>"}` to `/api/session/challenge` and receives `{"challenge": "<64 hex digits>"}`. A challenge works once, for 30 seconds, and only the latest one is valid.
-3. The page sends `{"signature": "<128 hex digits>"}` to `/api/session/continue` and receives `{"token": "<64 hex digits>"}`. The signature is ECDSA with SHA-256, as r and s with 32 bytes each. The earlier token stops working at once. The result of work that still runs with it is refused.
+3. The page sends `{"key": "<130 hex digits>", "signature": "<128 hex digits>"}` to `/api/session/continue` and receives `{"token": "<64 hex digits>"}`. The signature is ECDSA with SHA-256, as r and s with 32 bytes each. The earlier token stops working at once. The result of work that still runs with it is refused.
 
 The signed text is UTF-8, with a line feed between the lines and none at the end:
 
@@ -115,11 +115,13 @@ The backend builds this text from its own origin, never from the request.
 | Answer | When |
 | --- | --- |
 | `503` | The request is valid, but a request of the session still runs. Nothing changes, and the challenge can still be used |
-| `403` | Everything else: another key, a wrong or malformed signature, no challenge or an old one, no key in the session, or an ended session. A wrong signature uses up the challenge |
+| `403` | Everything else: another or a malformed key, a wrong or malformed signature, no challenge or an old one, no key in the session, or an ended session. A wrong signature with the right key uses up the challenge. A wrong key does not |
 
 Both routes have the same checks as the redemption. Continuing changes no lifetime, scope or allowance, and does not count as activity.
 
-The host asks again after `503`, once each second and at most 35 times. It asks up to 4 times after `403`, with random pauses below a second, because another page of the same browser can replace the challenge. When the challenge is denied to the end, it deletes the key and says that the session has ended. It also deletes the key when the viewer breaks a rule, when a reply is invalid or a request is denied. It keeps the key when the page is closed, when the connection fails, and when the viewer does not start in time. A ticket in the address replaces a stored key.
+The host asks again after `503`, once each second and at most 35 times. It asks up to 4 times after `403`, with random pauses below a second, because another page of the same browser can replace the challenge. When the challenge is denied to the end, it deletes the key and says that the session has ended. It also deletes the key when the viewer breaks a rule, when a reply is invalid or a request is denied. It keeps the key when the page is closed, when the connection fails, and when the viewer does not start in time. A denied signature alone does not delete the key.
+
+When the used link is opened again, the host sends its ticket with the stored key. If the ticket is denied and the key was stored before, the host continues with step 2. If it had just created the key, it deletes it and says that the ticket is denied. In a tab where the page still works, the browser only changes the address. The host removes the ticket from it and goes on. A page that has ended loads again.
 
 Only one page can use the session. When a second tab continues it, the next request of the first tab is denied. The first tab then leaves the key to the second one.
 
