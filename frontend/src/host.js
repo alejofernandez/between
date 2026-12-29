@@ -6,6 +6,10 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
 
   const status = document.getElementById("status");
   const container = document.getElementById("viewer");
+  const confirmation = document.getElementById("confirm");
+  const codeInput = document.getElementById("code");
+  const codeButton = document.getElementById("code-button");
+  const codeNote = document.getElementById("code-note");
   // Between listens on 127.0.0.1. A page from anywhere else came through the
   // tunnel of `--public`, and tells its visitor that it is shared.
   const shared = location.hostname !== "127.0.0.1";
@@ -31,6 +35,11 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
   let pending;
   let session;
   let list;
+  // Gives the typed code to the page while it waits for one.
+  let giveCode;
+  // "code" from the question for the code until it was accepted. The browser keeps
+  // it with the address over a reload, which loses the ticket. It is no secret.
+  let mark = null;
   // The open value and the pages of each diff that was read, by its file ID.
   // Only files of the complete list are added.
   const positions = new Map();
@@ -60,6 +69,9 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
     positions.clear();
     iframe?.remove();
     iframe = undefined;
+    codeInput.value = "";
+    confirmation.hidden = true;
+    giveCode?.();
     status.textContent = message;
   }
 
@@ -257,19 +269,80 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
   // itself. A page that has ended starts again, and one that works needs no ticket.
   if (shared) window.addEventListener("hashchange", () => {
     if (state === "revoked") location.reload();
-    else history.replaceState(null, "", "/");
+    else setMark(mark);
   });
 
+  // Also removes whatever is behind the "#" of the address.
+  function setMark(value) {
+    mark = value;
+    history.replaceState(mark, "", "/");
+  }
+
   function takeTicket() {
-    const fragment = location.hash;
-    history.replaceState(null, "", "/");
-    return /^#ticket=([0-9a-f]{64})$/.exec(fragment)?.[1];
+    const ticket = /^#ticket=([0-9a-f]{64})$/.exec(location.hash)?.[1];
+    setMark(shared && !ticket && history.state === "code" ? "code" : null);
+    return ticket;
+  }
+
+  const attempts = left => left === 1 ? "1 attempt left." : left + " attempts left.";
+
+  // Wait until the visitor typed six digits. Without a value the page has ended.
+  function askCode(left, wrong) {
+    const note = (text, invalid) => {
+      codeNote.textContent = text;
+      codeInput.setAttribute("aria-invalid", String(invalid));
+      codeInput.focus();
+    };
+    codeInput.value = "";
+    codeInput.readOnly = codeButton.disabled = false;
+    confirmation.hidden = false;
+    status.textContent = "Waiting for the code";
+    note((wrong ? "This code is wrong. " : "") + attempts(left), wrong);
+    return new Promise(resolve => {
+      giveCode = code => { giveCode = undefined; resolve(code); };
+      const submit = () => {
+        // A second click or key comes too late, because the first one took the code.
+        if (!giveCode) return;
+        const code = codeInput.value.replace(/\s/g, "");
+        if (!/^[0-9]{6}$/.test(code)) {
+          note("Type the 6 digits of the code. " + attempts(left), true);
+          return;
+        }
+        codeInput.value = "";
+        codeInput.readOnly = codeButton.disabled = true;
+        status.textContent = "Checking the code…";
+        giveCode(code);
+      };
+      codeButton.onclick = submit;
+      codeInput.onkeydown = event => { if (event.key === "Enter" && !event.repeat) submit(); };
+    });
+  }
+
+  // Redeem the ticket, and ask for the code as long as Between says that one is
+  // needed. The ticket stays only in this call. A code is sent once, unless Between
+  // did not process it. Returns the last reply, or nothing after the page was ended.
+  async function redeemWithCode(ticket) {
+    let reply = await redeem(ticket);
+    for (let typed = false; shared && state !== "revoked" && exact(reply, ["attemptsLeft"]); typed = true) {
+      const left = reply.attemptsLeft;
+      if (left === 0 && typed) {
+        setMark(null);
+        revoke("Too many wrong codes. This session has ended. Ask for a new link.", deleteOwn);
+        return;
+      }
+      if (!Number.isInteger(left) || left < 1 || left > 5) return reply;
+      setMark("code");
+      const code = await askCode(left, typed);
+      if (code === undefined) return;
+      reply = await redeem(ticket, code);
+    }
+    return reply;
   }
 
   // The ticket was not looked at if Between had no place, so ask again. Each attempt
   // has its own time limit, because no viewer waits yet.
-  async function redeem(ticket) {
-    const body = key ? { ticket, key: key.publicKey } : { ticket };
+  async function redeem(ticket, code) {
+    const body = { ticket, ...(key && { key: key.publicKey }), ...(code && { code }) };
     for (let attempt = 1; ; attempt++) {
       try {
         // A local session takes the ticket only from the body.
@@ -282,6 +355,9 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
       if (state === "revoked") return null;
     }
   }
+
+  // After a reload before the code. Between does not say more without the ticket.
+  const openAgain = "Open the link again to type the code. If that does not work, ask for a new link.";
 
   // Prove with the device key that this browser opened the link. Returns when there
   // is a new token, or after the page was ended.
@@ -297,7 +373,7 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
         if (state === "revoked") return;
         if (granted === null) {
           if (++denied === deniedAttempts) {
-            revoke("This session has ended. Ask for a new link.", deleteOwn);
+            revoke(mark ? openAgain : "This session has ended. Ask for a new link.", deleteOwn);
             return;
           }
         } else {
@@ -346,27 +422,39 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
           ({ key, stored } = await obtainKey());
           if (state === "revoked") return;
         }
-        const redemption = redeem(ticket);
+        const redemption = redeemWithCode(ticket);
         ticket = undefined;
         const reply = await redemption;
         if (state === "revoked") return;
-        if (reply === null && stored) {
-          // The link was opened before in this browser, so the key can continue.
+        const asked = mark === "code";
+        if (asked) {
+          setMark(null);
+          confirmation.hidden = true;
+        }
+        if (reply === null && (stored || (asked && key))) {
+          // The link was opened before in this browser, so the key can continue. While
+          // this page waited for the code, another tab can have done that.
           await proceed();
           if (state === "revoked") return;
         } else if (!exact(reply, ["token"]) || !credential(reply.token)) {
           revoke("Launch ticket denied or expired. Start a new Between invocation.", reply === null && !key ? keep : deleteOwn);
           return;
-        } else token = reply.token;
+        } else {
+          token = reply.token;
+          // The key waited as long as the code, and another tab can have deleted it.
+          if (asked && key) await claimKey(key);
+          if (state === "revoked") return;
+        }
       } else {
         if (shared) key = await loadKey();
         if (state === "revoked") return;
         if (!key) {
-          revoke("Missing or invalid launch ticket. Start a new Between invocation.", keep);
+          revoke(mark ? openAgain : "Missing or invalid launch ticket. Start a new Between invocation.", keep);
           return;
         }
         await proceed();
         if (state === "revoked") return;
+        if (mark) setMark(null);
       }
       marker = crypto.randomUUID();
       iframe = document.createElement("iframe");
@@ -386,7 +474,8 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
       container.append(iframe);
     } catch {
       // The backend can have accepted the ticket and the key before that.
-      interrupt("Session initialization failed.");
+      if (mark && !key) revoke("Session initialization failed. " + openAgain, keep);
+      else interrupt("Session initialization failed.");
     } finally {
       ticket = undefined;
     }

@@ -14,6 +14,14 @@
       <p id="shared" hidden>Shared through Cloudflare</p>
       <p id="status" role="status">Establishing session… If this does not change, reload the page.</p>
     </header>
+    <section id="confirm" aria-labelledby="confirm-title" hidden>
+      <h2 id="confirm-title">Enter the code</h2>
+      <p id="code-help">The person who sent you this link has a code of 6 digits for you. Ask for it if you did not get it.</p>
+      <label for="code">Code</label>
+      <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go" spellcheck="false" aria-describedby="code-help code-note">
+      <button id="code-button" class="read-button" type="button">Open the comparison</button>
+      <p id="code-note" role="alert"></p>
+    </section>
     <div id="viewer"></div>
   </main>
 </body>

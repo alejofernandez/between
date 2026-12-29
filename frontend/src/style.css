@@ -10,6 +10,16 @@ body { margin: 0; }
 .host-bar { display: flex; align-items: center; gap: 16px; min-height: 32px; padding: 6px 16px; background: #24292f; color: #f6f8fa; }
 .host-bar h1 { font-size: 14px; line-height: 20px; margin: 0; }
 .host-bar p { margin: 0; color: #d0d7de; font-size: 12px; line-height: 16px; }
+/* The code of a shared session. `hidden` must win over `display`. */
+#confirm:not([hidden]) { display: grid; gap: 12px; width: min(360px, calc(100% - 32px)); margin: 32px auto; padding: 20px; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; line-height: 20px; }
+#confirm h2 { font-size: 16px; }
+#confirm label { margin-bottom: -8px; font-weight: 650; }
+#code { width: 100%; height: 44px; padding: 0 12px; border: 1px solid #8c959f; border-radius: 6px; font: 20px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 4px; }
+#code:focus-visible { outline: 2px solid #0969da; outline-offset: -1px; }
+#code[aria-invalid=true] { border-color: #cf222e; }
+#code-button { min-height: 44px; font-weight: 650; }
+#code-note { min-height: 20px; color: #57606a; }
+#code[aria-invalid=true] ~ #code-note { color: #cf222e; font-weight: 650; }
 #viewer { flex: 1; min-height: 0; display: flex; }
 #viewer iframe { display: block; width: 100%; height: 100%; border: 0; }
 .viewer-shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; min-width: 0; }

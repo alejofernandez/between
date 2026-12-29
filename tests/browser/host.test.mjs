@@ -25,7 +25,7 @@ function jsonResponse(result) {
   }) } };
 }
 
-async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", rpc, globals = {}, session } = {}) {
+async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", rpc, globals = {}, session, historyState = null } = {}) {
   const handlers = {};
   const frameHandlers = {};
   const sent = [];
@@ -33,6 +33,8 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
   const status = {};
   const location = { hash: fragment, hostname, origin: "https://" + hostname, reloads: 0, reload() { this.reloads++; } };
   const shared = { hidden: true };
+  const element = more => ({ ...more, setAttribute(name, value) { this[name] = value; }, focus() { this.focused = true; } });
+  const form = { confirm: element({ hidden: true }), code: element({ value: "" }), "code-button": element(), "code-note": element() };
   let frame;
   let removed = false;
   let pending;
@@ -46,7 +48,7 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
   const container = { append(value) { frame = value; } };
   const ctx = {
     document: {
-      getElementById: name => name === "status" ? status : name === "shared" ? shared : container,
+      getElementById: name => name === "status" ? status : name === "shared" ? shared : form[name] ?? container,
       createElement: () => ({
         contentWindow: frameWindow,
         setAttribute(name, value) { this[name] = value; },
@@ -56,8 +58,9 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
     },
     window: page,
     location,
-    history: { replaceState(_state, _title, url) {
+    history: { state: historyState, replaceState(state, _title, url) {
       assert.equal(url, "/");
+      this.state = state;
       location.hash = "";
     } },
     crypto: { randomUUID: () => marker },
@@ -83,7 +86,15 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
   vm.runInNewContext(source, ctx);
   await tick();
   return {
-    calls, sent, status, location, delays, shared,
+    calls, sent, status, location, delays, shared, form,
+    get mark() { return ctx.history.state; },
+    /** Type into the field and press the button, or a key. */
+    async type(text, key) {
+      form.code.value = text;
+      if (key) form.code.onkeydown({ key, repeat: false });
+      else form["code-button"].onclick();
+      await settle();
+    },
     get frame() { return frame; },
     get removed() { return removed; },
     get pending() { return pending; },
@@ -1517,4 +1528,223 @@ test("a local page uses neither storage nor keys", async () => {
     assert.equal(host.location.reloads, 0);
   }
   assert.deepEqual(touched, []);
+});
+
+// ---- US-061: the code of `--confirm`. SR-05, SR-06, SR-41, SR-43 ----
+
+const code = "012345";
+const askFor = left => jsonResponse({ attemptsLeft: left });
+const openAgain = "Open the link again to type the code. If that does not work, ask for a new link.";
+/** A backend that asks for `code`, as Between does. */
+function asking(more = {}) {
+  let left = 5;
+  return { ...more, redeem: body => {
+    if (body.code === code) return answers.redeem();
+    if (body.code !== undefined) left--;
+    return askFor(left);
+  } };
+}
+const waits = host => !host.form.confirm.hidden && host.status.textContent === "Waiting for the code";
+
+test("a page asks for the code, and only the right one opens the viewer", async () => {
+  const { storage, host } = await visited({ replies: asking() });
+  assert.ok(waits(host));
+  assert.equal(host.form["code-note"].textContent, "5 attempts left.");
+  assert.equal(host.form.code["aria-invalid"], "false");
+  assert.equal(host.form.code.focused, true);
+  assert.equal(host.location.hash, "");
+  assert.equal(host.mark, "code");
+  assert.equal(host.frame, undefined);
+  for (const [left, text] of [[4, "4 attempts left."], [3, "3 attempts left."], [2, "2 attempts left."], [1, "1 attempt left."]]) {
+    await host.type("999999");
+    assert.equal(host.calls.length, 6 - left);
+    assert.equal(host.form["code-note"].textContent, "This code is wrong. " + text);
+    assert.equal(host.form.code["aria-invalid"], "true");
+    assert.equal(host.form.code.value, "");
+    assert.equal(host.frame, undefined);
+    assert.ok(waits(host));
+  }
+  await host.type(" 012 345\t", "Enter");
+  const [{ publicKey }] = storage.records.values();
+  const last = host.calls.at(-1);
+  assert.equal(JSON.stringify(last.body) === JSON.stringify({ ticket, key: publicKey, code }), true);
+  assert.equal(last.headers.Authorization === "Ticket " + ticket, true);
+  assert.ok(host.frame);
+  assert.equal(host.form.confirm.hidden, true);
+  assert.equal(host.form.code.value, "");
+  assert.equal(host.mark, null);
+  const channel = connect(host);
+  const received = JSON.stringify([host.sent, channel.messages, host.frame.src]);
+  for (const secret of [ticket, token, code]) assert.equal(received.includes(secret), false);
+  assert.equal(storage.records.size, 1);
+});
+
+test("what is not six digits is not sent", async () => {
+  const { host } = await visited({ replies: asking() });
+  for (const text of ["", " ", "12345", "1234567", "12345a", "١٢٣٤٥٦", "-12345", "<b>"]) {
+    await host.type(text);
+    assert.equal(host.calls.length, 1, text);
+    assert.equal(host.form["code-note"].textContent, "Type the 6 digits of the code. 5 attempts left.");
+    assert.equal(host.form.code.value, text, "it can be corrected");
+  }
+  await host.type(code, "Tab");
+  assert.equal(host.calls.length, 1);
+});
+
+test("a double click sends the code once", async () => {
+  const { host } = await visited({ replies: asking() });
+  host.form.code.value = "999999";
+  const { onclick } = host.form["code-button"];
+  onclick();
+  host.form.code.value = "888888";
+  onclick();
+  host.form.code.onkeydown({ key: "Enter", repeat: false });
+  assert.equal(host.form["code-button"].disabled, true);
+  await settle();
+  assert.equal(host.calls.length, 2);
+  assert.equal(host.form["code-note"].textContent, "This code is wrong. 4 attempts left.");
+  assert.equal(host.form["code-button"].disabled, false);
+});
+
+test("the fifth wrong code ends the page and deletes the key", async () => {
+  const { storage, host } = await visited({ replies: asking() });
+  for (let turn = 0; turn < 5; turn++) await host.type("999999");
+  assert.equal(host.status.textContent, "Too many wrong codes. This session has ended. Ask for a new link.");
+  assert.equal(host.form.confirm.hidden, true);
+  assert.equal(host.frame, undefined);
+  assert.equal(host.mark, null);
+  assert.equal(storage.records.size, 0);
+  await host.type(code);
+  assert.equal(host.calls.length, 6);
+});
+
+test("a typed code is sent again only if Between had no place for it", async () => {
+  let full503 = 0;
+  const backend = asking();
+  const { host } = await visited({ replies: { redeem: body => body.code && full503-- > 0 ? full() : backend.redeem(body) } });
+  full503 = 2;
+  await host.type("999999");
+  assert.equal(host.status.textContent, "Between is busy. Trying again…");
+  for (let turn = 0; turn < 2; turn++) { host.expire(); await settle(); }
+  assert.equal(host.calls.length, 4);
+  assert.equal(host.form["code-note"].textContent, "This code is wrong. 4 attempts left.");
+
+  const lost = () => { throw new TypeError("network"); };
+  for (const answer of [() => refused(503), () => refused(502), () => refused(408), lost]) {
+    const { storage, host: other } = await visited({ replies: { redeem: body => body.code ? answer() : askFor(5) } });
+    await other.type(code);
+    other.expire();
+    await settle();
+    assert.equal(other.calls.length, 2, "it can have been processed");
+    assert.equal(other.status.textContent, "Session initialization failed. Reload this page to try again.");
+    assert.equal(other.form.confirm.hidden, true);
+    // If the lost answer was the token, the key continues.
+    const next = await visit(storage, { historyState: other.mark });
+    assert.deepEqual(paths(next), ["challenge", "continue"]);
+    assert.ok(next.frame);
+    assert.equal(next.mark, null);
+  }
+});
+
+test("a reload before the code asks to open the link again", async () => {
+  const { storage, host } = await visited({ replies: asking() });
+  host.form.code.value = "0123";
+  host.unload();
+  assert.equal(host.form.code.value, "");
+  assert.equal(host.form.confirm.hidden, true);
+  await host.type(code);
+  assert.equal(host.calls.length, 1, "a page that is closed sends nothing");
+  const next = await visit(storage, { historyState: host.mark, replies: { challenge: () => refused(403) } });
+  for (let turn = 0; turn < 4; turn++) { next.expire(); await settle(); }
+  assert.equal(next.status.textContent, openAgain);
+  assert.equal(storage.records.size, 0);
+  // And once more, now without a key.
+  const last = await visit(storage, { historyState: next.mark });
+  assert.equal(last.status.textContent, openAgain);
+  assert.equal(last.calls.length, 0);
+  const again = await visit(storage, { ticket: true, historyState: last.mark, replies: asking() });
+  assert.ok(waits(again));
+  await again.type(code);
+  assert.ok(again.frame);
+});
+
+test("a page that comes back as it was does not continue to ask", async () => {
+  const { host } = await visited({ replies: asking() });
+  host.unload();
+  host.show(true);
+  assert.equal(host.location.reloads, 1);
+  await host.type(code);
+  assert.equal(host.calls.length, 1);
+});
+
+test("the link opened again in the tab that waits changes nothing", async () => {
+  const { host } = await visited({ replies: asking() });
+  await host.type("999999");
+  host.changeHash();
+  assert.equal(host.location.hash, "");
+  assert.equal(host.location.reloads, 0);
+  assert.equal(host.mark, "code");
+  assert.ok(waits(host));
+  await host.type(code);
+  assert.ok(host.frame);
+});
+
+test("a link that was used or expired while the page waited", async () => {
+  // Nobody of this browser: the key gives nothing.
+  const denied = { redeem: body => body.code ? refused(403) : askFor(5), challenge: () => refused(403) };
+  const { storage, host } = await visited({ replies: denied });
+  await host.type(code);
+  for (let turn = 0; turn < 4; turn++) { host.expire(); await settle(); }
+  assert.equal(host.status.textContent, "This session has ended. Ask for a new link.");
+  assert.equal(storage.records.size, 0);
+  assert.equal(host.mark, null);
+  // Another tab of this browser typed the code, with the same key.
+  const { host: second } = await visited({ replies: { redeem: denied.redeem } });
+  await second.type(code);
+  assert.deepEqual(paths(second), ["redeem", "redeem", "challenge", "continue"]);
+  assert.ok(second.frame);
+});
+
+test("the key of the session is stored after the code, also if another tab deleted it", async () => {
+  const { storage, host } = await visited({ replies: asking() });
+  storage.records.clear();
+  await host.type(code);
+  assert.deepEqual([...storage.records.values()].map(value => value.publicKey), [host.calls[1].body.key]);
+  assert.ok(host.frame);
+});
+
+test("without storage the code opens the page, and a failure leads back to the link", async () => {
+  const storage = createStorage({ failing: "open" });
+  const host = await visit(storage, { ticket: true, replies: asking() });
+  await host.type(code);
+  assert.equal(JSON.stringify(host.calls[1].body) === JSON.stringify({ ticket, code }), true);
+  assert.ok(host.frame);
+  const failing = await visit(createStorage({ failing: "open" }), { ticket: true, replies: { redeem: body => body.code ? refused(502) : askFor(5) } });
+  await failing.type(code);
+  assert.equal(failing.status.textContent, "Session initialization failed. " + openAgain);
+});
+
+test("only the exact answer asks for a code, and never in a local page", async () => {
+  for (const body of [{ attemptsLeft: 0 }, { attemptsLeft: 6 }, { attemptsLeft: -1 }, { attemptsLeft: 1.5 }, { attemptsLeft: "5" }, { attemptsLeft: null }, { attemptsLeft: 5, token }, { attemptsLeft: 5, more: 1 }, { attempts: 5 }, [5]]) {
+    const storage = createStorage();
+    const host = await visit(storage, { ticket: true, replies: { redeem: () => jsonResponse(body) } });
+    assert.equal(host.form.confirm.hidden, true, JSON.stringify(body));
+    assert.equal(host.status.textContent, "Launch ticket denied or expired. Start a new Between invocation.");
+    assert.equal(host.frame, undefined);
+    assert.equal(storage.records.size, 0);
+  }
+  const local = await setup({ session: () => askFor(5), historyState: "code" });
+  assert.equal(local.form.confirm.hidden, true);
+  assert.equal(local.status.textContent, "Launch ticket denied or expired. Start a new Between invocation.");
+  const reloaded = await setup({ fragment: "", historyState: "code" });
+  assert.equal(reloaded.status.textContent, "Missing or invalid launch ticket. Start a new Between invocation.");
+});
+
+test("the field for the code is no form and is hidden at the start", async () => {
+  const html = await readFile(new URL("../../src/web/host.html", import.meta.url), "utf8");
+  assert.match(html, /<section id="confirm" [^>]*hidden>/);
+  assert.match(html, /<label for="code">Code<\/label>/);
+  assert.match(html, /<input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" /);
+  assert.match(html, /<p id="code-note" role="alert"><\/p>/);
+  assert.equal(/<form|\bname="code"/.test(html), false);
 });
