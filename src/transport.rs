@@ -44,6 +44,8 @@ const VIEWER_SCRIPT: &str = include_str!("web/viewer.js");
 const STYLESHEET: &str = include_str!("web/style.css");
 const REDEEM: &str = "/api/session/redeem";
 const RPC: &str = "/api/rpc";
+#[cfg(target_os = "macos")]
+const LAUNCH_FAILED: &str = "browser launch failed";
 const CSP_BASE: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
 #[cfg(feature = "tunnel")]
@@ -431,19 +433,64 @@ where
     }
 }
 
+/// The address goes through standard input, because another account of this
+/// computer can see the arguments of a program.
 #[cfg(target_os = "macos")]
 async fn open_browser(url: String) -> Result<(), &'static str> {
-    use std::process::Stdio;
-    let mut command = tokio::process::Command::new("/usr/bin/open");
-    command
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    match timeout(CONNECTION_TIMEOUT, command.status()).await {
+    let (command, script) = opener(&url).ok_or(LAUNCH_FAILED)?;
+    run_opener(command, script).await
+}
+
+/// The system program with its fixed argument, which makes it read a script, and
+/// that script. Nothing that could end the text in the script is accepted.
+#[cfg(target_os = "macos")]
+fn opener(url: &str) -> Option<(tokio::process::Command, String)> {
+    let (origin, ticket) = url.split_once("/#ticket=")?;
+    let local = |port: &str| {
+        (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let public = |host: &str| {
+        !host.is_empty()
+            && host.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)
+            })
+    };
+    let built_here = origin.strip_prefix("http://127.0.0.1:").is_some_and(local)
+        || origin.strip_prefix("https://").is_some_and(public);
+    let digits = ticket
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    if !built_here || ticket.len() != 64 || !digits {
+        return None;
+    }
+    let mut command = tokio::process::Command::new("/usr/bin/osascript");
+    command.arg("-");
+    Some((command, format!("open location \"{url}\"\n")))
+}
+
+#[cfg(target_os = "macos")]
+async fn run_opener(
+    mut command: tokio::process::Command,
+    script: String,
+) -> Result<(), &'static str> {
+    use std::{io::Write, process::Stdio};
+    let run = async {
+        // The script is far smaller than what a pipe holds, so this cannot wait.
+        let (input, mut writer) = io::pipe()?;
+        writer.write_all(script.as_bytes())?;
+        // The end of the input is the end of the script.
+        drop(writer);
+        command
+            .stdin(input)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await
+    };
+    match timeout(CONNECTION_TIMEOUT, run).await {
         Ok(Ok(status)) if status.success() => Ok(()),
-        _ => Err("browser launch failed"),
+        _ => Err(LAUNCH_FAILED),
     }
 }
 
@@ -750,6 +797,100 @@ mod tests {
         .unwrap();
         assert!(invoked);
         assert!(output.is_empty());
+    }
+
+    // SR-05: another account of the computer can see the arguments of a program.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_address_is_no_argument_of_the_opener() {
+        let ticket = "0123456789abcdef".repeat(4);
+        for origin in [
+            "http://127.0.0.1:1234",
+            "https://synthetic-demo.trycloudflare.com",
+        ] {
+            let url = format!("{origin}/#ticket={ticket}");
+            let (command, script) = opener(&url).unwrap();
+            let command = command.as_std();
+            let seen = format!("{command:?}");
+            assert!(
+                !seen.contains(&ticket) && !seen.contains(origin),
+                "in the arguments"
+            );
+            assert_eq!(command.get_program(), "/usr/bin/osascript");
+            assert_eq!(command.get_args().collect::<Vec<_>>(), ["-"]);
+            assert_eq!(command.get_envs().count(), 0);
+            assert_eq!(script, format!("open location \"{url}\"\n"));
+        }
+    }
+
+    // Only what Between built itself reaches the script.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_opener_refuses_every_other_address() {
+        let ticket = "0123456789abcdef".repeat(4);
+        let good = "http://127.0.0.1:1234";
+        for origin in [
+            "",
+            "http://",
+            "https://",
+            "http://127.0.0.1",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:123456",
+            "http://127.0.0.1:1a",
+            "http://localhost:1234",
+            "http://synthetic-demo.trycloudflare.com",
+            "https://127.0.0.1:1234",
+            "https://a\"b",
+            "https://a\\b",
+            "https://a b",
+            "https://a\nb",
+            "https://a/b",
+            "https://a@b",
+            "https://A",
+            "file:///",
+            " http://127.0.0.1:1234",
+        ] {
+            assert!(
+                opener(&format!("{origin}/#ticket={ticket}")).is_none(),
+                "{origin:?}"
+            );
+        }
+        for rest in [
+            "".to_owned(),
+            format!("#ticket={ticket}"),
+            format!("/?a#ticket={ticket}"),
+            "/#ticket=".to_owned(),
+            format!("/#ticket={}", &ticket[1..]),
+            format!("/#ticket={ticket}0"),
+            format!("/#ticket={ticket}\""),
+            format!("/#ticket={}\"", &ticket[1..]),
+            format!("/#ticket={}\n", &ticket[1..]),
+            format!("/#ticket={}", ticket.to_uppercase()),
+            format!("/#ticket={ticket}/#ticket={ticket}"),
+        ] {
+            assert!(opener(&format!("{good}{rest}")).is_none(), "{rest:?}");
+        }
+    }
+
+    // With stand-ins for the system program. No test opens a browser.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn the_script_goes_to_standard_input_and_failures_are_reported() {
+        let program = |script: &str| {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args(["-c", script]);
+            command
+        };
+        let script = || "synthetic script\n".to_owned();
+        let compare = r#"[ "$(cat; echo .)" = "$(printf 'synthetic script\n.')" ]"#;
+        assert_eq!(run_opener(program(compare), script()).await, Ok(()));
+        let failed = Err("browser launch failed");
+        assert_eq!(run_opener(program("cat; exit 1"), script()).await, failed);
+        assert_eq!(run_opener(program("exit 1"), script()).await, failed);
+        let missing = tokio::process::Command::new("/nonexistent/opener");
+        assert_eq!(run_opener(missing, script()).await, failed);
+        tokio::time::pause();
+        assert_eq!(run_opener(program("exec sleep 60"), script()).await, failed);
     }
 
     #[tokio::test]
