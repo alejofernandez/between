@@ -135,7 +135,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-067](stories/US-067.md) | Support more repositories, or say why not | None | `planned` | Not assigned |
 | [US-068](stories/US-068.md) | Install and update Between | Decisions of the maintainer | `planned` | Not assigned |
 | [US-069](stories/US-069.md) | Give the code the room on a phone | US-060 | `landed` | Claude Sonnet agent, Lead review |
-| [US-070](stories/US-070.md) | Keep a shared session when the browser reloads | US-060 | `assigned` | Claude Opus agent, Lead review |
+| [US-070](stories/US-070.md) | Keep a shared session when the browser reloads | US-060 | `landed` | Claude Opus agent, Lead review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -224,6 +224,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-058 and US-059:** Claude Sonnet agent, Lead review. Branch `chore/us-058-rust`, two commits, `b24cdff` and `46531e3`.
 - **US-060:** Claude Sonnet agent, reviewed by the Lead, who alone opened the tunnels. Branch `feat/us-060-public`, `4d9e8e2` to `580e595`. The review with real tunnels found that a fixed wait for the name was wrong.
 - **US-069:** Claude Sonnet agent, reviewed by the Lead. Branch `feat/us-069-phone`, `ea5f3f3` to `f06049e`. The maintainer tried it on a phone and reported that it works.
+- **US-070:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-070-device-key`, `4ad39e8` to `f47853d`. A reload still needs a check on a real phone.
 
 ## Later milestones
 
