@@ -15,6 +15,8 @@ const WEB_SIGNATURE: &str = "4bda96e4f3ea6389e009825fe41faa929b6976ef5c2453cfae6
 struct Session {
     manager: Arc<SessionManager>,
     ticket: String,
+    /// The key that the page sends with each signature.
+    key: String,
     clock: Arc<Mutex<Instant>>,
     /// The number of the random value that fails, counted from 1.
     failing: Arc<AtomicUsize>,
@@ -47,6 +49,7 @@ impl Session {
         Self {
             manager: Arc::new(manager),
             ticket: ticket.to_hex(),
+            key: String::new(),
             clock,
             failing,
             worker: AtomicBool::new(false),
@@ -54,7 +57,8 @@ impl Session {
     }
 
     fn opened() -> (Self, Browser, String) {
-        let (session, browser) = (Self::new(), Browser::new());
+        let (mut session, browser) = (Self::new(), Browser::new());
+        session.key = browser.key();
         let token = session
             .manager
             .shared()
@@ -76,7 +80,7 @@ impl Session {
         let token = self
             .manager
             .shared()
-            .proceed(signature, ORIGIN, &self.worker);
+            .proceed(&self.key, signature, ORIGIN, &self.worker);
         token.map(|token| token.to_hex())
     }
 
@@ -114,7 +118,8 @@ fn a_signature_continues_the_session_and_ends_the_old_token() {
 
 #[test]
 fn a_signature_of_webcrypto_is_accepted() {
-    let session = Session::new();
+    let mut session = Session::new();
+    session.key = WEB_KEY.into();
     let key = DeviceKey::parse(WEB_KEY).unwrap();
     let shared = session.manager.shared();
     shared.redeem(&session.ticket, Some(key)).unwrap();
@@ -171,9 +176,9 @@ fn a_signature_for_one_address_is_refused_at_another() {
         let challenge = session.challenge(&browser.key()).unwrap();
         browser.sign(signed, &challenge)
     };
-    let wrong = shared.proceed(&signature(ORIGIN), OTHER, &session.worker);
+    let wrong = shared.proceed(&session.key, &signature(ORIGIN), OTHER, &session.worker);
     assert!(matches!(wrong, Err(Error::Denied)));
-    let right = shared.proceed(&signature(OTHER), OTHER, &session.worker);
+    let right = shared.proceed(&session.key, &signature(OTHER), OTHER, &session.worker);
     assert!(right.is_ok());
 }
 
@@ -234,6 +239,33 @@ fn only_the_registered_key_gets_a_challenge_and_it_cannot_change() {
     assert!(session.proceed(&browser.sign(ORIGIN, &mine)).is_ok());
 }
 
+// TD-04: the open challenge can be used up only with the registered key.
+#[test]
+fn another_key_does_not_use_up_the_challenge() {
+    let (session, browser, _) = Session::opened();
+    let other = Browser::new();
+    let challenge = session.challenge(&browser.key()).unwrap();
+    let right = browser.sign(ORIGIN, &challenge);
+    let shared = session.manager.shared();
+    for busy in [false, true] {
+        session.worker.store(busy, Ordering::Release);
+        for key in [
+            other.key(),
+            String::new(),
+            browser.key().to_uppercase(),
+            browser.key()[..128].to_owned(),
+            "0".repeat(130),
+        ] {
+            for signature in [&other.sign(ORIGIN, &challenge), &right, "junk"] {
+                let refused = shared.proceed(&key, signature, ORIGIN, &session.worker);
+                assert!(matches!(refused, Err(Error::Denied)));
+            }
+        }
+    }
+    session.worker.store(false, Ordering::Release);
+    assert!(session.proceed(&right).is_ok());
+}
+
 #[test]
 fn malformed_keys_and_points_are_refused() {
     let key = Browser::new().key();
@@ -267,7 +299,8 @@ fn a_session_without_a_key_cannot_continue() {
     let pending = Session::new();
     assert_eq!(pending.reload(&browser), Err(Error::Denied));
     for local in [true, false] {
-        let session = Session::new();
+        let mut session = Session::new();
+        session.key = browser.key();
         let token = if local {
             session.manager.redeem(&session.ticket)
         } else {
@@ -398,7 +431,9 @@ fn work_of_the_demo_counts_as_running_and_its_old_result_is_refused() {
     let lifecycle = &session.manager.lifecycle;
     let challenge = lifecycle.challenge(&browser.key(), || false).unwrap();
     let signature = browser.sign(ORIGIN, &challenge.to_hex());
-    let new = lifecycle.proceed(&signature, ORIGIN, || false).unwrap();
+    let new = lifecycle
+        .proceed(&session.key, &signature, ORIGIN, || false)
+        .unwrap();
     assert!(matches!(work.run(), Err(Error::Denied)));
     let work = session.manager.prepare_demo_rpc(new.to_hex(), call());
     assert!(work.unwrap().run().is_ok());

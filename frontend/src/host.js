@@ -258,7 +258,7 @@ import { claimKey, createKey, deleteKey, deleteKeys, loadKey, signChallenge } fr
             return;
           }
           const signature = await signChallenge(key, granted.challenge);
-          const reply = await post("/api/session/continue", { signature });
+          const reply = await post("/api/session/continue", { key: key.publicKey, signature });
           if (state === "revoked") return;
           if (reply !== null) {
             if (!exact(reply, ["token"]) || !credential(reply.token)) {

@@ -423,7 +423,7 @@ fn continuing_keeps_the_allowance_and_the_wait() {
     let reload = || {
         let challenge = shared.challenge(&browser.key(), &worker).unwrap();
         let signature = browser.sign(ORIGIN, &challenge.to_hex());
-        let token = shared.proceed(&signature, ORIGIN, &worker);
+        let token = shared.proceed(&browser.key(), &signature, ORIGIN, &worker);
         token.unwrap().to_hex()
     };
     let (id, scopes, _) = summary(&manager, &first.to_hex());
@@ -471,7 +471,11 @@ fn work_of_the_earlier_page_is_refused_when_it_completes() {
             // The transport would answer that the worker is busy.
             let challenge = shared.challenge(&browser.key(), &idle).unwrap();
             let signature = browser.sign(ORIGIN, &challenge.to_hex());
-            new = Some(shared.proceed(&signature, ORIGIN, &idle).unwrap());
+            new = Some(
+                shared
+                    .proceed(&browser.key(), &signature, ORIGIN, &idle)
+                    .unwrap(),
+            );
             if successful {
                 result
             } else {

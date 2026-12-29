@@ -1143,7 +1143,7 @@ test("a reloaded shared page signs the challenge and continues", async () => {
   assert.deepEqual(paths(next), ["challenge", "continue"]);
   assert.deepEqual(next.calls[0].body, { key: publicKey });
   const { signature, ...rest } = next.calls[1].body;
-  assert.deepEqual(rest, {});
+  assert.deepEqual(rest, { key: publicKey });
   const bytes = text => Uint8Array.from(Buffer.from(text, "hex"));
   const verifier = await globalThis.crypto.subtle.importKey("raw", bytes(publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const text = `between continue-session v1\nhttps://${publicHost}\n${challenge}`;

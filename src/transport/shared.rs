@@ -45,6 +45,7 @@ struct ChallengeReply {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContinueRequest {
+    key: String,
     signature: String,
 }
 
@@ -86,10 +87,10 @@ impl Server {
                 })
             }
             CONTINUE => {
-                let Ok(ContinueRequest { signature }) = serde_json::from_slice(body) else {
+                let Ok(ContinueRequest { key, signature }) = serde_json::from_slice(body) else {
                     return error(StatusCode::BAD_REQUEST);
                 };
-                token(shared.proceed(&signature, &self.origin, &self.busy))
+                token(shared.proceed(&key, &signature, &self.origin, &self.busy))
             }
             _ => error(StatusCode::NOT_FOUND),
         }

@@ -102,12 +102,15 @@ impl Lifecycle {
         Ok(Credential(bytes))
     }
 
-    /// Exchange a signature for a new token, which replaces the old one at once.
+    /// Exchange a signature of the registered `key` for a new token, which replaces
+    /// the old one at once.
     /// Running work checks its own token again before its result is delivered.
     /// `origin` is the one of the server. `busy` is asked only for a correct
-    /// signature, and nothing changes when it says yes.
+    /// signature, and nothing changes when it says yes. Another key does not use
+    /// up the challenge, so a stranger who only knows the address cannot.
     fn proceed(
         &self,
+        key: &str,
         signature: &str,
         origin: &str,
         busy: impl FnOnce() -> bool,
@@ -123,6 +126,9 @@ impl Lifecycle {
         else {
             return Err(Error::Denied);
         };
+        if !device.key.matches(key) {
+            return Err(Error::Denied);
+        }
         // Taken here, so every way out but the busy one uses it up.
         let Some((challenge, deadline)) = device.challenge.take() else {
             return Err(Error::Denied);
@@ -169,15 +175,16 @@ impl Shared<'_> {
         self.lifecycle.challenge(key, || self.busy(worker))
     }
 
-    /// A new token for a signature of the latest challenge.
+    /// A new token for a signature of the latest challenge by the registered key.
     pub fn proceed(
         &self,
+        key: &str,
         signature: &str,
         origin: &str,
         worker: &AtomicBool,
     ) -> Result<Credential, Error> {
         self.lifecycle
-            .proceed(signature, origin, || self.busy(worker))
+            .proceed(key, signature, origin, || self.busy(worker))
     }
 
     /// How often the session continued, for the terminal. No reply tells this.

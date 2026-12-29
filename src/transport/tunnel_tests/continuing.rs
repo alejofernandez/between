@@ -52,9 +52,13 @@ impl Visitor {
         credential(self.post(CHALLENGE, &body).await, "challenge")
     }
 
+    fn with_key(&self, signature: &str) -> Value {
+        json!({"key": self.browser.key(), "signature": signature})
+    }
+
     async fn signature(&self) -> Value {
         let challenge = self.challenge().await;
-        json!({"signature": self.browser.sign(PUBLIC_ORIGIN, &challenge)})
+        self.with_key(&self.browser.sign(PUBLIC_ORIGIN, &challenge))
     }
 
     async fn reload(&self) -> String {
@@ -173,17 +177,27 @@ async fn the_routes_have_the_checks_of_the_redemption() {
             let sent = send(HOST_NAME, origin, kind, body);
             assert_eq!(status(&visitor.gate, sent).await, StatusCode::BAD_REQUEST);
         }
-        let field = valid.as_object().unwrap().keys().next().unwrap();
-        for body in [
+        let with = |field: &str, value: Value| {
+            let mut body = valid.clone();
+            body[field] = value;
+            body
+        };
+        let values: Vec<_> = valid.as_object().unwrap().values().collect();
+        let mut wrong = vec![
             json!({}),
-            json!([valid[field]]),
-            json!({"other": valid[field]}),
-            json!({field: valid[field], "origin": PUBLIC_ORIGIN}),
-            json!({field: valid[field], "token": token}),
-            json!({field: null}),
-            json!({field: 1}),
-            json!(valid[field]),
-        ] {
+            json!(values),
+            json!(values[0]),
+            json!({"other": values[0]}),
+            with("origin", json!(PUBLIC_ORIGIN)),
+            with("token", json!(token)),
+        ];
+        for field in valid.as_object().unwrap().keys() {
+            wrong.extend([with(field, json!(null)), with(field, json!(1))]);
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            wrong.push(missing);
+        }
+        for body in wrong {
             let reply = visitor.post(path, &body).await;
             assert_eq!(reply, refused(StatusCode::BAD_REQUEST), "{path}");
         }
@@ -212,6 +226,20 @@ async fn the_routes_have_the_checks_of_the_redemption() {
     assert_eq!(visitor.read(&token).await, StatusCode::OK);
     let reply = visitor.post(CONTINUE, &bodies[1].1).await;
     credential(reply, "token");
+}
+
+// TD-04: what a stranger can send who knows the address.
+#[tokio::test]
+async fn junk_with_another_key_does_not_hurt_the_visitor() {
+    let visitor = Visitor::new();
+    visitor.open().await;
+    let valid = visitor.signature().await;
+    let denied = refused(StatusCode::FORBIDDEN);
+    for key in [Browser::new().key(), "0".repeat(130), "junk".into()] {
+        let junk = json!({"key": key, "signature": "0".repeat(128)});
+        assert_eq!(visitor.post(CONTINUE, &junk).await, denied);
+    }
+    credential(visitor.post(CONTINUE, &valid).await, "token");
 }
 
 #[tokio::test]
@@ -325,7 +353,7 @@ fn a_running_request_is_waited_for() {
         let signature = visitor.signature().await;
         let busy = &visitor.server().busy;
         busy.store(true, std::sync::atomic::Ordering::Release);
-        let wrong = json!({"signature": "0".repeat(128)});
+        let wrong = visitor.with_key(&"0".repeat(128));
         assert_eq!(visitor.post(CONTINUE, &wrong).await, denied);
         busy.store(false, std::sync::atomic::Ordering::Release);
         assert_eq!(visitor.post(CONTINUE, &signature).await, denied);
@@ -393,7 +421,7 @@ async fn the_terminal_says_that_the_session_continued() {
         };
         let mut secrets = vec![visitor.ticket.clone(), visitor.browser.key()];
         secrets.push(visitor.open().await);
-        let wrong = json!({"signature": "0".repeat(128)});
+        let wrong = visitor.with_key(&"0".repeat(128));
         visitor.challenge().await;
         assert_eq!(visitor.post(CONTINUE, &wrong).await.0, 403);
         sleep(Duration::from_secs(1)).await;
