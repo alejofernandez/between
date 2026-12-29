@@ -126,7 +126,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-058](stories/US-058.md) | Use a current version of Rust | Approval of the maintainer | `landed` | Claude Sonnet agent, Lead review |
 | [US-059](stories/US-059.md) | Use the current Gitoxide | US-058 | `landed` | Claude Sonnet agent, Lead review |
 | [US-060](stories/US-060.md) | Share a real comparison through a tunnel | US-056, decisions of the maintainer | `landed` | Claude Sonnet agent, Lead review |
-| [US-061](stories/US-061.md) | Confirm who opened the link | US-060, US-071 | `assigned` | Claude Opus agent, Lead review |
+| [US-061](stories/US-061.md) | Confirm who opened the link | US-060, US-071 | `landed` | Claude Opus agent, Lead review |
 | [US-062](stories/US-062.md) | Show what the page can see | None | `planned` | Not assigned |
 | [US-063](stories/US-063.md) | Reduce the remaining browser risk | None | `planned` | Not assigned |
 | [US-064](stories/US-064.md) | Have the protections reviewed by someone independent | A reviewer | `planned` | Not assigned |
@@ -228,6 +228,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-069:** Claude Sonnet agent, reviewed by the Lead. Branch `feat/us-069-phone`, `ea5f3f3` to `f06049e`. The maintainer tried it on a phone and reported that it works.
 - **US-070:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-070-device-key`, `4ad39e8` to `f47853d`. The maintainer tried it on a phone through a real tunnel and reported that it works.
 - **US-071:** Claude Opus agent, reviewed by the Lead, who alone opened the tunnel and the system browser. Branch `fix/us-071-security-review`, `c757486` to `672f222`. The maintainer decided that a stranger is whoever sends no proof, and that one limit holds for everybody.
+- **US-061:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-061-confirm`, `6395ac3` to `ef96fd5`. The maintainer decided that it is a switch, and that the visitor types the code. A check with a real tunnel is open.
 
 ## Later milestones
 
