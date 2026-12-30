@@ -1,6 +1,6 @@
 import { exact, validRequest, validReply, validChoose, createListAssembly, createDetailAssembly, limits } from "./contract";
 import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } from "./device-key";
-import { createReview } from "./review";
+import { createReview, leaveEarlier } from "./review";
 
 (() => {
   "use strict";
@@ -56,11 +56,14 @@ import { createReview } from "./review";
     return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
   }
 
+  // For an end that a reload can repair, and for a page without a way back.
   const keep = () => {};
+  const noKey = () => {};
   const deleteOwn = () => key ? deleteKey(key) : deleteKeys();
 
   // By default the device key is deleted, so that a reload is no way back for a
   // viewer that broke a rule. This starts first, because the page can be closing.
+  // Comments that were stored for a reload stay only when the key does.
   function revoke(message, forget = deleteKeys) {
     if (state === "revoked") return;
     state = "revoked";
@@ -81,12 +84,13 @@ import { createReview } from "./review";
     confirmation.hidden = true;
     giveCode?.();
     status.textContent = message;
-    review?.ended();
+    if (review) review.ended(forget !== keep);
+    else if (shared) leaveEarlier(forget !== keep);
   }
 
   // For an end that a reload can repair, if this page has a key.
   function interrupt(message) {
-    revoke(message + (key ? " Reload this page to try again." : " Start a new Between invocation."), keep);
+    revoke(message + (key ? " Reload this page to try again." : " Start a new Between invocation."), key ? keep : noKey);
   }
 
   const pause = (milliseconds, signal) => new Promise((resolve, reject) => {
@@ -94,20 +98,21 @@ import { createReview } from "./review";
     signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
   });
 
-  // Whether Between itself answered that it has no place for a request or waits for
-  // an earlier one. It did nothing with this request, so it can be sent again. The
-  // same status from anything on the way says nothing about that.
-  async function wasRefused(response) {
+  // Whether an error is from Between itself. The same status from anything on the
+  // way says nothing about what happened to the request.
+  async function isFromBetween(response) {
     try {
-      const reply = response.status === 503 && await readJson(response);
+      const reply = await readJson(response);
       return exact(reply, ["error"]) && reply.error === "request rejected";
     } catch {
       return false;
     }
   }
 
-  // With `patient`, a request that was refused is sent again within the same limit.
-  async function post(path, body, authorization, { limit = timeoutMs, patient = false } = {}) {
+  // A 503 of Between says that it has no place for a request or waits for an earlier
+  // one. It did nothing with this one, so with `patient` it is sent again within the
+  // same limit. With `strict`, also a denial must be from Between.
+  async function post(path, body, authorization, { limit = timeoutMs, patient = false, strict = false } = {}) {
     const controller = new AbortController();
     pending = controller;
     const deadline = setTimeout(() => controller.abort(), limit);
@@ -124,10 +129,12 @@ import { createReview } from "./review";
           redirect: "error",
           signal: controller.signal,
         });
-        if (response.status === 403) return null;
+        if (response.status === 403 && !strict) return null;
         if (response.ok) return await readJson(response);
-        const refused = shared && await wasRefused(response);
-        if (!refused || !patient) throw Object.assign(new Error("backend unavailable"), { status: response.status, refused });
+        const own = (strict || (shared && response.status === 503)) && await isFromBetween(response);
+        if (response.status === 403 && own) return null;
+        const refused = own && response.status === 503;
+        if (!refused || !patient) throw Object.assign(new Error("backend unavailable"), { status: response.status, refused, own });
         await pause(wait, controller.signal);
       }
     } finally {
@@ -190,11 +197,13 @@ import { createReview } from "./review";
     }
     if (state !== "connected") return "denied";
     try {
-      const reply = await post("/api/review", body, "Bearer " + token);
+      const reply = await post("/api/review", body, "Bearer " + token, { strict: true });
       if (reply === null) return "denied";
       return exact(reply, ["received"]) && reply.received === true ? "received" : "unknown";
     } catch (error) {
-      return error?.status === 503 ? "busy" : [400, 413].includes(error?.status) ? "refused" : "unknown";
+      // Every other status, also a time limit of Between (408), leaves it open.
+      if (!error?.own) return "unknown";
+      return error.status === 503 ? "busy" : [400, 413].includes(error.status) ? "refused" : "unknown";
     }
   }
 
@@ -202,12 +211,13 @@ import { createReview } from "./review";
     const channel = port;
     review = createReview({
       session,
-      // A shared session cannot send feedback yet (US-074).
-      continues: false,
+      // The key is there only in a shared page, and only if it was stored.
+      continues: key !== undefined,
       post: body => sending = sendFeedback(body).finally(() => { sending = undefined; }),
       mark: places => { if (port === channel) channel.postMessage({ v: 1, kind: "comments", places }); },
       focusViewer: () => iframe?.focus(),
-      end: message => revoke(message),
+      // Another tab of this browser can have continued the session with a newer key.
+      end: message => revoke(message, deleteOwn),
     });
   }
 
@@ -215,7 +225,7 @@ import { createReview } from "./review";
   function learn(request, result) {
     if (request.op === "session:read" && !review && result.scopes.includes("review:send")) startReview();
     if (!review) return;
-    if (request.op === "diff:manifest") review.list(result.files);
+    if (request.op === "diff:manifest") review.list(result.files, list.comparison() !== undefined);
     if (request.op === "diff:detail" && result.detail.kind === "text") for (const { rows } of result.detail.hunks) review.learn(request.fileId, rows);
     if (request.op === "context:read" && result.context.kind === "lines") review.learn(request.fileId, result.context.rows);
   }
@@ -498,7 +508,7 @@ import { createReview } from "./review";
           await proceed();
           if (state === "revoked") return;
         } else if (!exact(reply, ["token"]) || !credential(reply.token)) {
-          revoke("Launch ticket denied or expired. Start a new Between invocation.", reply === null && !key ? keep : deleteOwn);
+          revoke("Launch ticket denied or expired. Start a new Between invocation.", reply === null && !key ? noKey : deleteOwn);
           return;
         } else {
           token = reply.token;
@@ -510,7 +520,7 @@ import { createReview } from "./review";
         if (shared) key = await loadKey();
         if (state === "revoked") return;
         if (!key) {
-          revoke(mark ? openAgain : "Missing or invalid launch ticket. Start a new Between invocation.", keep);
+          revoke(mark ? openAgain : "Missing or invalid launch ticket. Start a new Between invocation.", noKey);
           return;
         }
         await proceed();
@@ -535,7 +545,7 @@ import { createReview } from "./review";
       container.append(iframe);
     } catch {
       // The backend can have accepted the ticket and the key before that.
-      if (mark && !key) revoke("Session initialization failed. " + openAgain, keep);
+      if (mark && !key) revoke("Session initialization failed. " + openAgain, noKey);
       else interrupt("Session initialization failed.");
     } finally {
       ticket = undefined;

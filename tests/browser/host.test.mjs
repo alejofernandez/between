@@ -49,6 +49,8 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
   const container = { append(value) { frame = value; } };
   const ctx = {
     document: {
+      addEventListener: (name, handler) => { handlers[name] = handler; },
+      removeEventListener: page.removeEventListener,
       getElementById: name => name === "status" ? status : name === "shared" ? shared : panels && name !== "viewer" ? panels[name] ??= panelElement() : form[name] ?? container,
       createElement: name => name !== "iframe" ? panelElement() : ({
         contentWindow: frameWindow,
@@ -103,6 +105,8 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
     message: (data, ports = [], source = frameWindow, origin = "null") =>
       handlers.message({ data, ports, source, origin }),
     unload: () => handlers.pagehide(),
+    /** The page comes back into view. */
+    look: () => handlers.visibilitychange?.(),
     get asksBeforeLeaving() { return handlers.beforeunload !== undefined; },
     changeHash: () => { location.hash = "#ticket=" + ticket; handlers.hashchange?.(); },
     show: persisted => handlers.pageshow?.({ persisted }),
@@ -1757,10 +1761,10 @@ test("the field for the code is no form and is hidden at the start", async () =>
 // US-073: comments of a reviewer. SR-44, SR-47; TR-01 to TR-03. The browsers check
 // the panels themselves in review.mjs.
 const reviewScopes = [...both, "review:send"];
-async function reviewing({ remaining = 7200, answer = () => jsonResponse({ received: true }) } = {}) {
+async function reviewing({ remaining = 7200, answer = () => jsonResponse({ received: true }), globals } = {}) {
   const panels = {}, asked = [];
   const run = await connected({
-    panels, scopes: reviewScopes, review: { remaining }, detail: () => fixture[0].detail,
+    panels, globals, scopes: reviewScopes, review: { remaining }, detail: () => fixture[0].detail,
     pages: [{ id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: demoFiles.length, after: 0, files: demoFiles }],
     session: async (path, body, options) => {
       if (path === "/api/session/redeem") return jsonResponse({ token });
@@ -1857,9 +1861,13 @@ test("Send makes one request with the comments, and a request of the viewer wait
 });
 
 test("each answer to the feedback has its own words, and nothing is sent again by itself", async () => {
-  const status = code => () => ({ ok: false, status: code });
+  // Only Between answers with this body. The same status from anything on the way
+  // says nothing about the feedback, and a time limit (408) never does.
+  const status = (code, body = { error: "request rejected" }) => () => ({ ...jsonResponse(body), ok: false, status: code });
+  const foreign = [400, 403, 413, 503].flatMap(code => [{ error: "bad request" }, { error: "request rejected", more: 1 }, "request rejected", null].map(body => [status(code, body), /not known whether/]));
   for (const [answer, note, title] of [
     [status(400), /refused the feedback/], [status(413), /refused the feedback/], [status(503), /still busy/],
+    ...foreign, [status(408), /not known whether/], [status(502), /not known whether/], [() => ({ ok: false, status: 503 }), /not known whether/],
     [() => { throw new TypeError("network"); }, /not known whether/], [status(500), /not known whether/],
     [() => jsonResponse({ received: false }), /not known whether/], [() => jsonResponse({ received: true, more: 1 }), /not known whether/],
     [status(403), undefined, "The feedback was not sent"],
@@ -1914,6 +1922,19 @@ test("the warning comes ten minutes before the end", async () => {
   }
 });
 
+test("the warning also comes when the page is seen again after its timer slept", async () => {
+  let now = Date.UTC(2030, 0, 1);
+  const run = await reviewing({ globals: { Date: class extends Date { static now() { return now; } } } });
+  const time = run.panels["review-time"];
+  for (const [minutes, hidden, words] of [[0, true], [109, true], [111, false, /^This session ends at .*cannot be sent after that/], [121, false, /was to end at .*copy your text/]]) {
+    now = Date.UTC(2030, 0, 1, 0, minutes);
+    run.host.look();
+    assert.equal(time.hidden, hidden, String(minutes));
+    if (words) assert.match(time.textContent, words);
+  }
+  assert.equal(run.host.removed, false, "the clock of the device alone does not end the page");
+});
+
 test("a comment and the whole request have their limits", async () => {
   const run = await reviewing();
   await run.choose();
@@ -1937,4 +1958,338 @@ test("a comment and the whole request have their limits", async () => {
   assert.equal(run.asked.length, 0);
   run.write("general-text", long.slice(0, 2000));
   assert.equal(run.panels["send-button"]["aria-disabled"], "false");
+});
+
+// ---- US-074: the comments of a shared page. SR-45 to SR-49; TR-02, TR-05, TR-07, TR-11 ----
+
+const entryName = "between-review";
+const rejected = status => ({ ...jsonResponse({ error: "request rejected" }), ok: false, status });
+
+/** The session storage of one tab. It outlives a page, and counts what is used. */
+function createTab(entry) {
+  const tab = { entries: new Map(), used: 0, full: false, blocked: false };
+  if (entry !== undefined) tab.entries.set(entryName, typeof entry === "string" ? entry : JSON.stringify(entry));
+  const use = action => (...values) => {
+    tab.used++;
+    if (tab.blocked) throw new Error("blocked");
+    return action(...values);
+  };
+  tab.sessionStorage = {
+    getItem: use(name => tab.entries.get(name) ?? null),
+    setItem: use((name, value) => {
+      if (tab.full) throw new Error("full");
+      tab.entries.set(name, value);
+    }),
+    removeItem: use(name => tab.entries.delete(name)),
+  };
+  Object.defineProperty(tab, "stored", { get: () => tab.entries.has(entryName) ? JSON.parse(tab.entries.get(entryName)) : undefined });
+  return tab;
+}
+
+/** One page of a shared review: a first one with the ticket, or a reload. */
+async function sharedReview(storage, tab, { withTicket = false, answer = () => jsonResponse({ received: true }), replies = {}, comparison = "demo-a", scopes = reviewScopes, list = true, rpc } = {}) {
+  const panels = {}, asked = [];
+  const host = await visit(storage, {
+    ticket: withTicket, panels, replies: { ...replies, review: body => { asked.push(body); return answer(body); } },
+    globals: { crypto: { subtle: globalThis.crypto.subtle, randomUUID: () => marker }, CryptoKey, indexedDB: storage.indexedDB, sessionStorage: tab.sessionStorage },
+    rpc: options => {
+      const call = JSON.parse(options.body);
+      if (rpc) return rpc(call);
+      const result = call.op === "session:read" ? { comparison, generation: 1, scopes, ...scopes === reviewScopes && { review: { remaining: 7200 } } } :
+        call.op === "diff:manifest" ? { id: comparison, text: "Synthetic comparison A", generation: 1, listed: true, total: demoFiles.length, after: 0, files: demoFiles } :
+        { id: comparison, generation: 1, fileId: call.fileId, detail: fixture[0].detail };
+      return jsonResponse({ v: 11, id: call.id, result });
+    },
+  });
+  const page = { host, panels, asked,
+    press: id => panels[id].onclick({ currentTarget: panels[id] }),
+    write(id, text) { panels[id].value = text; panels[id].oninput(); },
+    async save(text) { this.write("comment-text", text); this.press("comment-save"); await settle(); },
+    async sendAll() { this.press("review-open"); this.press("send-button"); await settle(); },
+  };
+  if (!host.frame) return page;
+  const channel = connect(host);
+  let id = 0;
+  const send = (op, fields = {}) => channel.request({ v: 11, id: ++id, op, resource: op === "session:read" ? null : comparison, ...op !== "session:read" && { generation: 1 }, ...fields });
+  Object.assign(page, { channel, send, session: () => send("session:read"), manifest: () => send("diff:manifest", { after: 0 }),
+    detail: () => send("diff:detail", { fileId: "f1", open: false, after: 0 }),
+    choose: (line = firstLine) => channel.request({ v: 1, kind: "choose", fileId: "f1", side: "new", first: line, last: line }),
+    marks: () => JSON.parse(JSON.stringify(channel.messages.filter(message => message.kind === "comments").map(message => message.places))) });
+  if (list) { await page.session(); await page.manifest(); }
+  return page;
+}
+const firstLine = fixture[0].detail.hunks.flatMap(hunk => hunk.rows).find(row => row.new !== null).new;
+const onLine = { fileId: "f1", side: "new", first: firstLine, last: firstLine };
+const entryWith = change => ({ v: 1, comparison: "demo-a", comments: [{ ...onLine, text: "Stored" }], general: "All", draft: null, began: false, ...change });
+
+/** A page that saved one comment and then went away. */
+async function leftBehind(options) {
+  const storage = createStorage(), tab = createTab();
+  const page = await sharedReview(storage, tab, { withTicket: true, ...options });
+  await page.detail();
+  await page.choose();
+  await page.save("Saved words");
+  return { storage, tab, page };
+}
+
+test("a reload keeps the comments, marks their lines and can send them without their code", async () => {
+  const { storage, tab, page } = await leftBehind();
+  page.press("review-open");
+  page.write("general-text", "In general");
+  assert.equal(page.host.asksBeforeLeaving, false, "a reload loses nothing");
+  page.host.unload();
+  assert.deepEqual(tab.stored, entryWith({ comments: [{ ...onLine, text: "Saved words" }], general: "In general" }));
+  assert.equal(page.panels["ended-title"].textContent, "Your comments are kept in this tab");
+
+  const next = await sharedReview(storage, tab, { list: false });
+  await next.session();
+  assert.equal(next.panels["review-bar"].hidden, true, "not before they were compared with the files");
+  await next.manifest();
+  assert.equal(next.panels["review-bar"].hidden, false);
+  assert.equal(next.panels["review-note"].textContent, "1 comment, not sent");
+  assert.deepEqual(next.marks(), [[onLine]]);
+  await next.sendAll();
+  assert.equal(next.panels["send-list"].items.length, 1);
+  assert.deepEqual(next.asked, [{ v: 11, resource: "demo-a", generation: 1, comments: [{ ...onLine, text: "Saved words" }], general: "In general" }]);
+  assert.equal(next.panels["ended-title"].textContent, "Feedback sent");
+  assert.equal(tab.entries.size, 0);
+  assert.equal(storage.records.size, 0);
+});
+
+test("a comment that was being written comes back, and its lines when they are loaded", async () => {
+  const { storage, tab, page } = await leftBehind();
+  await page.choose();
+  page.write("comment-text", "Changed words");
+  page.host.unload();
+  assert.deepEqual(tab.stored.draft, { ...onLine, text: "Changed words", index: 0 });
+  const next = await sharedReview(storage, tab);
+  const code = () => next.panels["comment-code"].textContent;
+  assert.equal(next.panels["comment-panel"].hidden, false);
+  assert.equal(next.panels["comment-text"].value, "Changed words");
+  assert.match(code(), /not loaded yet/);
+  next.press("comment-cancel");
+  assert.match(next.panels["comment-note"].textContent, /not saved/, "the first Cancel only warns");
+  await next.detail();
+  assert.doesNotMatch(code(), /not loaded/);
+  assert.ok(code().startsWith(`${firstLine}  `));
+  next.press("comment-save");
+  assert.deepEqual(tab.stored.comments, [{ ...onLine, text: "Changed words" }]);
+  assert.equal(tab.stored.draft, null);
+});
+
+test("another session read in the same page makes no second review", async () => {
+  const { page } = await leftBehind();
+  await page.session(); await page.manifest(); await page.session(); await page.manifest();
+  assert.equal(page.panels["review-note"].textContent, "1 comment, not sent");
+  await page.sendAll();
+  assert.equal(page.asked.length, 1);
+  assert.deepEqual(page.asked[0].comments.map(comment => comment.text), ["Saved words"]);
+});
+
+test("stored comments are used only when everything in them is right", async () => {
+  const many = Array.from({ length: 101 }, () => ({ ...onLine, text: "x" }));
+  const one = change => ({ comments: [{ ...onLine, text: "Stored", ...change }] });
+  const storage = createStorage();
+  (await sharedReview(storage, createTab(), { withTicket: true })).host.unload();
+  // The positive control: the same entry without a mistake.
+  for (const good of [entryWith(), entryWith({ draft: { ...onLine, text: "", index: null } }), entryWith({ comments: many.slice(1) })]) {
+    const tab = createTab(good);
+    const page = await sharedReview(storage, tab);
+    assert.deepEqual(page.marks().map(places => places.length), [good.comments.length]);
+    page.host.unload();
+  }
+  for (const wrong of [
+    "", "{", "null", "[]", "x".repeat(300_000), entryWith({ v: 2 }), entryWith({ more: 1 }), entryWith({ comparison: "demo-b" }), entryWith({ comparison: 1 }),
+    entryWith({ comments: {} }), entryWith({ comments: many }), entryWith({ general: null }), entryWith({ general: "x".repeat(65537) }), entryWith({ began: 1 }),
+    entryWith(one({ text: " " })), entryWith(one({ text: "x".repeat(4001) })), entryWith(one({ text: 1 })), entryWith(one({ side: "both" })), entryWith(one({ first: 0 })),
+    entryWith(one({ last: firstLine + 200 })), entryWith(one({ fileId: "x" })), entryWith(one({ fileId: "f999" })), entryWith(one({ path: "x" })),
+    entryWith({ comments: Array.from({ length: 20 }, () => ({ ...onLine, text: "x".repeat(4000) })) }),
+    entryWith({ draft: {} }), entryWith({ draft: { ...onLine, text: "x" } }), entryWith({ draft: { ...onLine, text: "x", index: 1 } }), entryWith({ draft: { ...onLine, text: "x", index: "0" } }),
+    entryWith({ draft: { ...onLine, fileId: "f999", text: "x", index: null } }), entryWith({ comments: many.slice(1), draft: { ...onLine, text: "x", index: null } }),
+  ]) {
+    const tab = createTab(wrong);
+    const page = await sharedReview(storage, tab);
+    const name = JSON.stringify(wrong).slice(0, 200);
+    assert.equal(tab.entries.size, 0, name);
+    assert.deepEqual(page.marks(), [], name);
+    assert.equal(page.host.removed, false, name);
+    assert.equal(page.panels["comment-panel"].hidden, true, name);
+    assert.equal(page.panels["review-note"].textContent, "Press a line number to comment on it.", name);
+    page.host.unload();
+  }
+});
+
+test("without a usable storage the page keeps the comments itself and warns", async () => {
+  for (const failing of ["blocked", "full"]) {
+    const storage = createStorage(), tab = createTab();
+    tab[failing] = true;
+    const page = await sharedReview(storage, tab, { withTicket: true });
+    await page.detail();
+    await page.choose();
+    await page.save("In memory");
+    assert.equal(page.host.asksBeforeLeaving, true, failing);
+    page.host.unload();
+    assert.equal(page.panels["ended-title"].textContent, "Copy your text before you reload");
+    assert.ok(page.panels["ended-text"].value.endsWith("In memory"));
+    assert.equal(page.host.asksBeforeLeaving, true, "also after the end that a reload can repair");
+  }
+  // A browser without the key cannot continue, so nothing is stored at all.
+  const tab = createTab();
+  const page = await sharedReview(createStorage({ failing: "open" }), tab, { withTicket: true });
+  await page.detail();
+  await page.choose();
+  await page.save("In memory");
+  assert.equal(tab.entries.size, 0);
+  assert.equal(page.host.asksBeforeLeaving, true);
+  // A local page does not even look.
+  const local = createTab();
+  const run = await reviewing({ globals: { sessionStorage: local.sessionStorage } });
+  await run.choose();
+  await run.save("Local");
+  run.host.unload();
+  assert.equal(local.used, 0);
+});
+
+test("a write that fails later removes the entry, and the warning follows each write", async () => {
+  const { tab, page } = await leftBehind();
+  assert.equal(page.host.asksBeforeLeaving, false);
+  tab.full = true;
+  await page.choose();
+  page.write("comment-text", "More");
+  assert.equal(page.host.asksBeforeLeaving, true);
+  assert.equal(tab.entries.size, 0, "an old state is not left there");
+  tab.full = false;
+  page.write("comment-text", "More words");
+  assert.equal(page.host.asksBeforeLeaving, false);
+  assert.equal(tab.stored.draft.text, "More words");
+  // A text without end is not stored either.
+  page.write("comment-text", "x".repeat(65537));
+  assert.equal(page.host.asksBeforeLeaving, true);
+  page.write("comment-text", "x");
+  assert.equal(page.host.asksBeforeLeaving, false);
+});
+
+test("only an end that a reload can repair keeps the entry", async () => {
+  const ends = {
+    pagehide: [true, page => page.host.unload()],
+    "no connection": [true, page => page.detail(), () => { throw new TypeError("network"); }],
+    denied: [false, page => page.detail(), () => rejected(403)],
+    "a viewer that breaks a rule": [false, page => page.choose(99999)],
+    "a wrong answer": [false, page => page.detail(), () => jsonResponse({ v: 11 })],
+    "the time limit": [false, page => page.host.expire()],
+  };
+  for (const [name, [kept, end, fail]] of Object.entries(ends)) {
+    const { storage, tab, page: first } = await leftBehind();
+    first.host.unload();
+    let failing = false;
+    const page = await sharedReview(storage, tab, { rpc: call => {
+      if (failing) return fail();
+      const result = call.op === "session:read" ? { comparison: "demo-a", generation: 1, scopes: reviewScopes, review: { remaining: 7200 } } :
+        { id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: demoFiles.length, after: 0, files: demoFiles };
+      return jsonResponse({ v: 11, id: call.id, result });
+    } });
+    assert.equal(page.host.removed, false, name);
+    failing = fail !== undefined;
+    await end(page);
+    await settle();
+    assert.equal(page.host.removed, true, name);
+    assert.equal(tab.entries.size, kept ? 1 : 0, name);
+    assert.equal(page.panels["ended-title"].textContent, kept ? "Your comments are kept in this tab" : "The feedback was not sent", name);
+    assert.ok(page.panels["ended-text"].value.endsWith("Saved words"), name);
+  }
+});
+
+test("after a reload while the feedback was sent, a denial says that nobody knows", async () => {
+  const { storage, tab, page } = await leftBehind({ answer: () => new Promise(() => {}) });
+  page.press("review-open");
+  assert.equal(tab.stored.began, false);
+  page.press("send-button");
+  assert.equal(tab.stored.began, true, "stored before the request can leave");
+  await settle();
+  assert.equal(page.asked.length, 1);
+  page.host.unload();
+  const denied = { replies: { challenge: () => rejected(403) } };
+  const next = await sharedReview(storage, tab, denied);
+  for (let pause = 0; pause < 3; pause++) { next.host.wake(); await settle(); }
+  assert.equal(next.host.frame, undefined);
+  assert.equal(next.panels["ended-title"].textContent, "It is not known whether the feedback arrived");
+  assert.equal(next.panels["ended-text"].value, `File 1, new line ${firstLine}\nSaved words`);
+  assert.equal(tab.entries.size, 0);
+  // Without a request that began, the same denial knows that nothing was sent.
+  const other = await leftBehind();
+  other.page.host.unload();
+  const last = await sharedReview(other.storage, other.tab, denied);
+  for (let pause = 0; pause < 3; pause++) { last.host.wake(); await settle(); }
+  assert.equal(last.panels["ended-title"].textContent, "The feedback was not sent");
+  assert.equal(other.tab.entries.size, 0);
+});
+
+test("a session that continues shows that the earlier request did not arrive", async () => {
+  const { storage, tab, page } = await leftBehind({ answer: () => { throw new TypeError("network"); } });
+  await page.sendAll();
+  assert.match(page.panels["send-note"].textContent, /not known whether/);
+  assert.equal(tab.stored.began, true);
+  page.host.unload();
+  const next = await sharedReview(storage, tab);
+  assert.equal(tab.stored.began, false);
+  await next.sendAll();
+  assert.equal(next.panels["ended-title"].textContent, "Feedback sent");
+});
+
+test("a refusal after a request without an answer does not say that nothing arrived", async () => {
+  const replies = [() => { throw new TypeError("network"); }, () => rejected(503), () => rejected(403)];
+  const { tab, page } = await leftBehind({ answer: () => replies.shift()() });
+  await page.sendAll();
+  page.press("send-button");
+  await settle();
+  assert.match(page.panels["send-note"].textContent, /still not known whether it arrived before/);
+  assert.equal(tab.stored.began, true);
+  page.press("send-button");
+  await settle();
+  assert.equal(page.panels["ended-title"].textContent, "It is not known whether the feedback arrived");
+  // The positive control: with nothing before it, a refusal is clear.
+  const alone = await leftBehind({ answer: () => rejected(503) });
+  await alone.page.sendAll();
+  assert.match(alone.page.panels["send-note"].textContent, /nothing was sent/);
+  assert.equal(alone.tab.stored.began, false);
+});
+
+test("a page that another tab replaced does not take away the key of that tab", async () => {
+  const { storage, page } = await leftBehind({ answer: () => rejected(403) });
+  const other = await sharedReview(storage, createTab());
+  await page.sendAll();
+  assert.equal(page.panels["ended-title"].textContent, "The feedback was not sent");
+  assert.equal(storage.records.size, 1);
+  await other.detail();
+  await other.choose();
+  await other.save("From the other tab");
+  await other.sendAll();
+  assert.equal(other.panels["ended-title"].textContent, "Feedback sent");
+  assert.equal(storage.records.size, 0);
+});
+
+test("a page that goes away before it knows its key or session keeps the entry", async () => {
+  const { storage, tab, page } = await leftBehind();
+  page.host.unload();
+  const early = createStorage({ failing: "hangs" });
+  const loading = await sharedReview(early, tab);
+  loading.host.unload();
+  assert.equal(tab.entries.size, 1);
+  const continuing = await sharedReview(storage, tab, { replies: { challenge: () => new Promise(() => {}) } });
+  continuing.host.unload();
+  assert.equal(tab.entries.size, 1);
+  // A page without a key has no way back.
+  const lost = await sharedReview(createStorage(), tab);
+  assert.equal(lost.panels["ended-title"].textContent, "The feedback was not sent");
+  assert.equal(tab.entries.size, 0);
+});
+
+test("a shared page that only reads stores nothing", async () => {
+  const tab = createTab(), storage = createStorage();
+  const page = await sharedReview(storage, tab, { withTicket: true, scopes: both });
+  tab.sessionStorage.setItem = () => assert.fail("stored");
+  await page.detail();
+  page.host.unload();
+  assert.equal(tab.entries.size, 0);
+  assert.notEqual(page.panels["ended-panel"]?.hidden, false);
 });

@@ -96,7 +96,7 @@ export type Place = { fileId: string; side: "old" | "new"; first: number; last: 
 export type ChooseMessage = Place & { v: 1; kind: "choose" };
 export type CommentsMessage = { v: 1; kind: "comments"; places: Place[] };
 
-function validPlace(value: Record<string, unknown>): boolean {
+export function validPlace(value: Record<string, unknown>): boolean {
   return validFileId(value.fileId) && oneOf(value.side, ["old", "new"]) && integer(value.first, 1, limits.line) &&
     integer(value.last, value.first, Math.min(limits.line, value.first + limits.commentLines - 1));
 }
