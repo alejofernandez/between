@@ -243,8 +243,15 @@ async fn only_the_current_token_of_a_review_makes_between_wait() {
     let policy = policy.headers["content-security-policy"].to_str().unwrap();
     assert!(!policy.contains("review"));
     assert_eq!(at_once(&reader, &reader.bearer).await, denied);
+    // The scope is decided before a place, so all places in use change nothing.
+    let held: Vec<_> = (0..8)
+        .map(|_| answer(&reader.gate, stalled(RPC, &reader.bearer)))
+        .collect();
+    let (full, _) = reader.call(RPC, &reader.bearer, SUMMARY).await;
+    assert_eq!(full, StatusCode::SERVICE_UNAVAILABLE);
     let sent = reader.send(&reader.bearer, "x").await;
     assert_eq!(sent, refused(StatusCode::FORBIDDEN));
+    drop(held);
 
     let mut reviewer = Reviewer::new(true).await;
     let old = reviewer.reload().await;

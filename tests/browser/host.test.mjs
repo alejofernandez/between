@@ -2078,12 +2078,18 @@ test("a comment that was being written comes back, and its lines when they are l
 });
 
 test("another session read in the same page makes no second review", async () => {
-  const { page } = await leftBehind();
-  await page.session(); await page.manifest(); await page.session(); await page.manifest();
-  assert.equal(page.panels["review-note"].textContent, "1 comment, not sent");
-  await page.sendAll();
-  assert.equal(page.asked.length, 1);
-  assert.deepEqual(page.asked[0].comments.map(comment => comment.text), ["Saved words"]);
+  for (const blocked of [false, true]) {
+    const tab = createTab();
+    // Without a storage, a second review would start without the comments.
+    tab.blocked = blocked;
+    const page = await sharedReview(createStorage(), tab, { withTicket: true });
+    await page.detail(); await page.choose(); await page.save("Saved words");
+    await page.session(); await page.manifest(); await page.session(); await page.manifest();
+    assert.equal(page.panels["review-note"].textContent, "1 comment, not sent");
+    await page.sendAll();
+    assert.equal(page.asked.length, 1);
+    assert.deepEqual(page.asked[0].comments.map(comment => comment.text), ["Saved words"]);
+  }
 });
 
 test("stored comments are used only when everything in them is right", async () => {
