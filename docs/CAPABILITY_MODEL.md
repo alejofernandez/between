@@ -22,7 +22,7 @@ Selecting a comparison grants the standard read capabilities supported by the vi
 | `diff:read` | Read the authorized comparison, including its changed files and hunks. | M0 synthetic, M1–M2 real |
 | `diff:refresh` | Re-capture an authorized mutable comparison within its existing resource constraints. | M1 backend, M3 viewer |
 | `context:read` | Read hidden unchanged lines of a changed text file of the authorized comparison, within a rate limit. | M2 |
-| `review:send` | Send comments on lines of the authorized comparison once, within size limits. Only with `--review`, for a local comparison of a repository, and never together with `diff:refresh`. | [US-073](stories/US-073.md) |
+| `review:send` | Send comments on lines of the authorized comparison once, within size limits. Only with `--review`, for a comparison of a repository, also with `--public`, and never together with `diff:refresh`. | [US-073](stories/US-073.md), [US-074](stories/US-074.md) |
 
 The agreed default grant policy covers these standard viewer operations as each becomes available. Their requests must remain within the selected comparison and current session.
 
@@ -59,7 +59,7 @@ US-013 implements the internal snapshot owner and generation checks. US-014 bind
 
 `context:read` is separate from `diff:read`, and neither includes the other. Every command that opens a repository grants it, and the demo does not. A request names a file of the list and a range of new line numbers. The backend computes the diff of that captured file again, and requires the complete range to be hidden between two hunks, before the first or after the last. It denies every other request, including one for a file that did not change. See [ADR 0036](adr/0036-context-read.md).
 
-`review:send` is optional, and the only scope that accepts text from a person. It includes no reading scope, and no reading scope includes it. It is granted only by `--review`, before the ticket is issued, and never together with `diff:refresh`. The token does not contain it: the backend keeps the scopes of each session. See [ADR 0042](adr/0042-review-feedback.md).
+`review:send` is optional, and the only scope that accepts text from a person. It includes no reading scope, and no reading scope includes it. It is granted only by `--review`, before the ticket is issued, and never together with `diff:refresh`. `--public` alone never grants it. The token does not contain it: the backend keeps the scopes of each session. See [ADR 0042](adr/0042-review-feedback.md).
 
 ## M0 authorization examples
 

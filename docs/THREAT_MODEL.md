@@ -107,7 +107,7 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 
 ## Feedback from a review
 
-`--review` lets the page send comments once ([US-073](stories/US-073.md), [ADR 0042](adr/0042-review-feedback.md)). It exists only for local comparisons of a repository. The adversary can now try to write, not only to read: the report often goes to a coding agent.
+`--review` lets the page send comments once ([US-073](stories/US-073.md), [ADR 0042](adr/0042-review-feedback.md)). It exists only for comparisons of a repository. With `--public`, see [below](#through-a-tunnel). The adversary can now try to write, not only to read: the report often goes to a coding agent.
 
 | ID | New threat | Control | What remains |
 | --- | --- | --- | --- |
@@ -120,9 +120,9 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 
 ### Through a tunnel
 
-This part is for [US-074](stories/US-074.md) and [ADR 0043](adr/0043-remote-review.md). It was written before the code. All threats of [sharing](#sharing-a-real-comparison-through-a-tunnel) apply too.
+This part is for [US-074](stories/US-074.md) and [ADR 0043](adr/0043-remote-review.md). It was written before the code. The controls are built. The automated tests run without a tunnel. All threats of [sharing](#sharing-a-real-comparison-through-a-tunnel) apply too.
 
-| ID | New threat | Expected control | What remains |
+| ID | New threat | Control | What remains |
 | --- | --- | --- | --- |
 | TR-07 | Someone else opens the link first and sends text to the agent | Single use, at most 10 minutes, `--confirm`, and a line in the terminal when the link is opened. The report authorizes nothing | The agent cannot tell who wrote. The person whose link does not open has to say so |
 | TR-08 | Cloudflare, or someone who acts through it, reads, changes or invents feedback | **None in Between.** Limits and the form of the report hold | As TP-04. The report can be from somebody else, also with `--confirm` |

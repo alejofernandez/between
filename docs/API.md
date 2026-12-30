@@ -44,7 +44,7 @@ Every request must have the exact `Host` of the server and no query string. All 
 `--public` exists only in a build with the `tunnel` feature. It is optional until an independent review. Between then listens on no port. Requests arrive through a tunnel from Cloudflare over HTTP/2, and pass through the same checks as above, with these differences:
 
 - The only authority is the name of the tunnel, `<label>.trycloudflare.com`, and the only origin is `https://` with that name. Loopback names are refused. Headers that the edge adds give no authority.
-- The session never has `diff:refresh`, for any endpoints. It never has `review:send` either, so `/api/review` always answers `403`.
+- The session never has `diff:refresh`, for any endpoints. It has `review:send` only with `--review`. Without it, `/api/review` always answers `403`.
 - A page can [continue its session](#continuing-a-shared-session) after a reload. Two more routes, `POST /api/session/challenge` and `POST /api/session/continue`, exist only here. A local session answers `404` to them, and its policy does not list them.
 - Every `POST` proves itself in its headers before its body is read, see below.
 - The answer to a request for a static file never waits for a body. If a body is announced with `Content-Length`, or a part of it is already there, the answer is `400`. Otherwise the file is sent, and a body that comes later is not read. A loopback connection knows whether there is a body, and always refuses it.
@@ -57,16 +57,17 @@ Every request must have the exact `Host` of the server and no query string. All 
 | `/api/session/redeem` | `Ticket <64 hex digits>` | The unused ticket |
 | `/api/session/challenge`, `/api/session/continue` | `Key <130 hex digits>` | The public key that was registered with the ticket |
 | `/api/rpc` | `Bearer <64 hex digits>` | The current token |
+| `/api/review` | `Bearer <64 hex digits>` | The current token of a session with `review:send` |
 
 There is one space, the digits are lowercase, and the header occurs once. Anything else gets `403` at once, without reading the body. This check changes nothing and renews nothing. The body has the same fields as without it, and is checked again when it is there, because the session can change in the meantime. A new device key is only in the body of the redemption. A local session needs no header for the redemption and ignores it.
 
-At most 8 requests with the token can be open at once, and 8 others with the ticket or the key. A successful reply keeps its place until it was sent. A request without a proof, a refusal and a static file need no place. So a stranger cannot take one, but can still send a very large number of requests.
+At most 8 requests with the token can be open at once, to `/api/rpc` and `/api/review` together, and 8 others with the ticket or the key. A successful reply keeps its place until it was sent. A request without a proof, a refusal and a static file need no place. So a stranger cannot take one, but can still send a very large number of requests.
 
 The static files (`/`, `/viewer`, `/host.js`, `/viewer.js`, `/style.css`) need no proof. One limit holds for all requests for them together: at most 60 files at once, and 5 more each second. A page has 5 files, so 12 visits can start at once and then one each second. Above it the answer is `429`, with `Retry-After` in seconds. Only a file that is sent counts. Between does not look at addresses. No other request uses this limit or is refused by it, and a local session has none.
 
 The host page shows "Shared through Cloudflare" when its address is not `127.0.0.1`.
 
-The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait until both name servers of `trycloudflare.com` have the name and then 1 second more (at most 25 seconds; after that the link is shown with a line that it may need a minute), create the session and the ticket, write what is shared and the address of [the safety page](SAFETY.md) to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. With [`--confirm`](#a-code-before-the-token), standard error also has the code, before the link. Standard error later says once that the link was opened, and each time that the visitor continued the session after a reload. Between two of these lines are at least 10 seconds. What happens in the meantime becomes one line with a number. No reply tells any of this.
+The order at the start is: capture the comparison, create the tunnel and connect (30 seconds for both), wait until both name servers of `trycloudflare.com` have the name and then 1 second more (at most 25 seconds; after that the link is shown with a line that it may need a minute), create the session and the ticket, write what is shared and the address of [the safety page](SAFETY.md) to standard error, then print or open `https://<name>/#ticket=<64 hex digits>`. With `--review`, standard error also says that whoever opens the link can send text to this command, and the link goes there too. With [`--confirm`](#a-code-before-the-token), standard error also has the code, before the link. Standard error later says once that the link was opened, and each time that the visitor continued the session after a reload. Between two of these lines are at least 10 seconds. What happens in the meantime becomes one line with a number. No reply tells any of this.
 
 ### Browser protections
 
@@ -90,7 +91,7 @@ Errors carry no detail, so that they reveal nothing about the session or the rep
 | `500` | Internal error while building a response |
 | `503` | For `/api/review`: another request still runs. With `--public` only: no place for the request, no session yet, a session that stopped, or a valid request to [continue](#continuing-a-shared-session) while another request still runs |
 
-The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. Feedback is different: after an error other than `403`, the text stays, and only the person can send it again. For other requests there are two exceptions, both only in a shared session. While the host continues a session, it asks again a few times, as described there. And after a `503` with exactly the body above, which means that nothing was done with the request, it sends the request again: a redemption after 1 second, at most 35 times in all, and an RPC after 250 ms, 500 ms and then each second, all within the 5 seconds that one RPC may take. A `503` with another body can come from Cloudflare and is final. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
+The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. [Feedback](#feedback-of-a-review) is different: after an error other than a `403` of Between, the text stays, and only the person can send it again. For other requests there are two exceptions, both only in a shared session. While the host continues a session, it asks again a few times, as described there. And after a `503` with exactly the body above, which means that nothing was done with the request, it sends the request again: a redemption after 1 second, at most 35 times in all, and an RPC after 250 ms, 500 ms and then each second, all within the 5 seconds that one RPC may take. A `503` with another body can come from Cloudflare and is final. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
 
 ### Feedback of a review
 
@@ -123,7 +124,11 @@ The checks run in this order:
 
 Refusals in steps 3 and 5 count. The fifth one ends the session, and its answer can be lost with the connection. The limits are listed [below](#limits): `reviewBytes`, `comments`, `commentBytes` and `commentLines`.
 
-Between prints the report after the answer was delivered or the connection is gone, at most 5 seconds later. See the [command](CLI_REQUIREMENTS.md#feedback-with---review).
+The host says that nothing was sent only after a `400`, `413` or `503` with exactly the body that Between sends, and that it was denied only after a `403` with it. Every other answer, and no answer, means that it is not known whether the feedback arrived. That includes `408`: the time of the request can end while Between still accepts the feedback. The host never sends it again by itself.
+
+In a shared session, the host keeps comments that were not sent in the session storage of the tab ([ADR 0043](adr/0043-remote-review.md)). The entry has the comparison ID, the places, the texts, and whether a request to send them began. Reading it back has the same limits as this route. An entry of another comparison, or with anything wrong in it, is deleted.
+
+Between prints the report after the answer was delivered or the connection is gone, at most 5 seconds later. With `--public`, access has ended by then, and the tunnel closes after that. See the [command](CLI_REQUIREMENTS.md#feedback-with---review).
 
 ## Session
 

@@ -64,26 +64,29 @@ Without `--confirm`, one line before the link says that whoever opens it first g
 
 ## Feedback with `--review`
 
-Implemented for local comparisons of a repository ([US-073](stories/US-073.md), [ADR 0042](adr/0042-review-feedback.md)).
+Implemented for comparisons of a repository ([US-073](stories/US-073.md), [ADR 0042](adr/0042-review-feedback.md)), and with `--public` in a build with the feature `tunnel` ([US-074](stories/US-074.md), [ADR 0043](adr/0043-remote-review.md)).
 
 ```sh
 between HEAD WORK --review --open > feedback.md
+between HEAD WORK --review --public --confirm > feedback.md
 ```
 
-The reviewer writes comments on lines in the page and sends them once. Between then prints one report in Markdown and ends. `--review` is refused with `--demo`, and with `--public` until [US-074](stories/US-074.md). The session has no `diff:refresh`.
+The reviewer writes comments on lines in the page and sends them once. Between then prints one report in Markdown and ends. `--review` is refused with `--demo`. The session has no `diff:refresh`.
 
 | Output | Content |
 | --- | --- |
 | Standard output | Only the report, after the feedback arrived. Otherwise nothing |
-| Standard error | The launch URL if `--open` is not used, notes, and why Between ended. Never the text of a comment |
+| Standard error | The launch URL if `--open` is not used, notes, and why Between ended. With `--public` also everything that it says about sharing, and the code. Never the text of a comment |
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Feedback arrived, and the report was written |
-| `1` | An error, for example the comparison cannot be captured or standard output cannot be written |
+| `1` | An error, for example the comparison cannot be captured, standard output cannot be written, or the tunnel failed before feedback arrived |
 | `3` | No feedback: the link was not used, a time limit ended, the user interrupted, or five requests were refused |
 
 A caller that reads standard error gets the launch URL there. It is a credential, as described above.
+
+With `--public`, one more line before the link says that whoever opens it can also send text to this command, once. Feedback that was accepted is printed with exit code `0`, also if the tunnel fails or the user interrupts after that.
 
 The time limit for inactivity is off, because writing a comment sends nothing. An explicit `--idle-timeout` still counts, and then the page cannot warn of it.
 

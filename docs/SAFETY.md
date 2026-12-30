@@ -39,7 +39,7 @@ Automated tests cover these protections with invented repositories, in the engin
 - **Feedback is not permission.** The report says so, but Between does not control the program that reads it. If a coding agent reads it, the permissions of the agent are your protection.
 - **Text can still persuade.** Between marks what is a quotation, and writes hidden characters visibly. A comment or a line of code can still contain instructions, and an agent may follow them.
 - **The code can have changed since.** The report has the version of each file and quotes its lines, so that the reader can compare.
-- **Comments are only in the open page.** Reloading or closing it loses them, and the browser asks first. When the session ends, the page keeps the text so that you can copy it.
+- **Comments are only in the open page.** Reloading or closing it loses them, and the browser asks first. When the session ends, the page keeps the text so that you can copy it. With `--public` this is different, see below.
 
 ## When you share with `--public`
 
@@ -49,7 +49,7 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 
 | Who | What they can see or do |
 | --- | --- |
-| The visitor | The complete comparison: names of files, the title, all changes, and hidden lines of changed files within the rate limit. They can copy or photograph it. They cannot read other files, change anything or refresh |
+| The visitor | The complete comparison: names of files, the title, all changes, and hidden lines of changed files within the rate limit. They can copy or photograph it. They cannot read other files, change your files or refresh. With `--review` they can also send comments once, see below |
 | Someone else who opens the link first | The same as the visitor. The link works once and expires after 10 minutes if it is not used. With `--confirm` they also need the code, see below |
 | Cloudflare, and whoever can act through it | Everything the visitor receives, and the secrets of the session. They can use the session and change the page. **Nothing in Between prevents this** |
 | A stranger on the internet | That the address runs Between, and its static page. They can try to overload it. Requests without a secret of the session do not make Between wait, but a very large number of them can still slow it down or stop it from working. Anyone who knows the address can also keep the page from loading for as long as they keep asking for it, because Between limits how often it sends the page. A page that is already open goes on, and a reload works again later, if the session has not ended |
@@ -58,6 +58,9 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 
 - **The connection is not encrypted from end to end.** If Cloudflare must not see the code, do not use `--public`.
 - **`--confirm` asks the visitor for a code.** The terminal shows 6 digits. Send them another way than the link, for example in a call. The page shows nothing of the comparison before the right code, and the link stays unused until then. The fifth wrong code ends the session, so someone who has only the link can end it, but sees nothing. The code does not help if someone can read both messages, and it does not protect against Cloudflare.
+- **With `--review`, whoever has the link can write to the program that started Between.** Often that is a coding agent. Someone else who opens the link first can do it, and so can Cloudflare, also with `--confirm`. The report cannot say who wrote it.
+- **Comments that were not sent stay in the browser of the visitor**, in the storage of the tab, so that a reload keeps them. They are stored without code or names of files. The page deletes them when they were sent and when it sees the end of the session. A page that was closed cannot do that, and the browser may write them to disk.
+- **An agent should ask before it opens a tunnel.** Between cannot know who started it. Do not let an agent run `--public` without your permission.
 - **The visitor can reload the page.** For this, their browser keeps a key for the address of the tunnel. Scripts can use this key but not read it. It is of use only until the session ends, but it can stay in the browser after that.
 - **A closed tab can be opened again** in the same browser, also with the used link, until the session ends. So someone else who uses that browser can see the comparison too. The terminal says when the session continued. Reloading gives no extra time.
 - **What was shared cannot be taken back.** Between does not look for secrets. Replace a password that you shared.
@@ -68,7 +71,7 @@ Between then opens no port on your computer. It connects out to Cloudflare, and 
 - **About your computer.** The tunnel library also sends Cloudflare the address of this computer on its local network, the operating system and the processor type.
 - **Name lookups.** Before the link is shown, Between asks Cloudflare's name servers if the name of the tunnel exists. These queries are not encrypted, so your network sees the random name. The tunnel library can start the system program `scutil` and ask the public name server `1.1.1.1`.
 
-Stop sharing with Ctrl+C. After that, a reload shows nothing. The session also ends after 15 minutes without use, or after 2 hours. You may need the permission of others, such as an employer, before you share. Between cannot check that. The [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) has the details.
+Stop sharing with Ctrl+C. After that, a reload shows nothing. The session also ends after 2 hours, or after 15 minutes without use, which does not count with `--review`. You may need the permission of others, such as an employer, before you share. Between cannot check that. The [threat model](THREAT_MODEL.md#sharing-a-real-comparison-through-a-tunnel) has the details.
 
 ## What is not protected
 
