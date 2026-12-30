@@ -420,7 +420,7 @@ async fn the_terminal_says_that_the_session_continued() {
         notice: demo_notice(),
         open: false,
         confirm: false,
-        stdout: &mut stdout,
+        link: &mut stdout,
         notices: &mut notices,
     };
     let (ready, name) = (async { Ok(()) }, async { true });

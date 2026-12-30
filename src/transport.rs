@@ -91,7 +91,8 @@ mod tunnel {
         _: TimeLimits,
         _: bool,
         _: bool,
-    ) -> Result<&'static str, String> {
+        _: bool,
+    ) -> Result<super::Ended, String> {
         Err(NO_TUNNEL.into())
     }
 }
@@ -279,12 +280,8 @@ pub fn run_repository(
     let environment = UserEnvironment::of_this_process();
     block_on(async {
         if public {
-            if review {
-                return Err("--review is not available together with --public".into());
-            }
-            return tunnel::share_repository(options, environment, limits, open, confirm)
-                .await
-                .map(Ended::Reading);
+            return tunnel::share_repository(options, environment, limits, open, confirm, review)
+                .await;
         }
         let output = (&mut io::stdout().lock(), &mut io::stderr());
         let interrupt = interrupt_signal()?;

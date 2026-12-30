@@ -1,7 +1,7 @@
 //! The session routes of a page that came through the tunnel (ADR 0039). A local
 //! session has only the redemption, without a key.
 use super::{Backend, REDEEM, RedeemReply, Reply, Server, error, json_reply};
-use super::{RPC, single_header};
+use super::{REVIEW, RPC, single_header};
 use crate::session::{Code, Credential, DeviceKey, Error, Proof, Shared};
 use hyper::header::AUTHORIZATION;
 use hyper::{HeaderMap, StatusCode};
@@ -83,6 +83,8 @@ impl Server {
         };
         let proof = match path {
             RPC => value.strip_prefix("Bearer ").map(Proof::Token),
+            // The scope too, so that a session for reading never waits here.
+            REVIEW if self.sessions.is_review() => value.strip_prefix("Bearer ").map(Proof::Token),
             REDEEM => value.strip_prefix("Ticket ").map(Proof::Ticket),
             CHALLENGE | CONTINUE => value.strip_prefix("Key ").map(Proof::Key),
             _ => None,

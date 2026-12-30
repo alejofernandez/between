@@ -2,7 +2,9 @@
 //! prints it (SR-44 to SR-46, ADR 0042).
 use super::repository::{Captured, INTERRUPTED, MORE_IGNORED, capture_then};
 use super::{Backend, Ended, Permit, Reply, Server, error, json_reply, launch};
-use crate::session::{Error, RepositorySessionManager, ReviewError, TimeLimits, review::MAX_BODY};
+use crate::session::{
+    Credential, Error, RepositorySessionManager, ReviewError, TimeLimits, review::MAX_BODY,
+};
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Bytes};
 use hyper::{Request, StatusCode};
@@ -65,6 +67,23 @@ impl Server {
     }
 }
 
+/// The session of a review, for `finish` after the end of everything else.
+pub(super) type Kept = OnceLock<Arc<RepositorySessionManager>>;
+
+impl Captured {
+    /// The session for a reviewer, which stays in `kept`.
+    pub(super) fn review_session(
+        self,
+        limits: TimeLimits,
+        kept: &Kept,
+    ) -> Result<(Backend, Credential), Error> {
+        let (manager, ticket) =
+            RepositorySessionManager::create_review(self.owner, self.text, self.names, limits)?;
+        let manager = kept.get_or_init(|| Arc::new(manager));
+        Ok((Backend::Repository(Arc::clone(manager)), ticket))
+    }
+}
+
 /// Capture, serve one review, and write its report to `stdout`. Everything else,
 /// also the launch URL, goes to `notices`.
 pub(super) async fn run<F, Fut>(
@@ -80,29 +99,26 @@ where
     Fut: Future<Output = Result<(), &'static str>>,
 {
     tokio::pin!(interrupt);
-    let session = OnceLock::new();
+    let session = Kept::new();
     let kept = &session;
     let served = capture_then(capture, interrupt, |captured, interrupt| async move {
-        let Captured {
-            owner,
-            text,
-            names,
-            more_ignored,
-        } = captured;
-        if more_ignored {
+        if captured.more_ignored {
             writeln!(notices, "{MORE_IGNORED}").map_err(|_| "launch output failed")?;
         }
-        let create = || {
-            let (manager, ticket) =
-                RepositorySessionManager::create_review(owner, text, names, limits)?;
-            let manager = kept.get_or_init(|| Arc::new(manager));
-            Ok((Backend::Repository(Arc::clone(manager)), ticket))
-        };
+        let create = || captured.review_session(limits, kept);
         launch(create, interrupt, open, notices, opener).await
     })
     .await;
-    // Only the session decides whether there is feedback, not the reason why
-    // the listener stopped.
+    finish(&session, served, stdout)
+}
+
+/// Write the report, if there is one. Only the session decides that, not the
+/// reason why the listener or the tunnel stopped.
+pub(super) fn finish(
+    session: &Kept,
+    served: Result<&'static str, String>,
+    stdout: &mut impl Write,
+) -> Result<Ended, String> {
     if let Some(report) = session.get().and_then(|session| session.take_report()) {
         return stdout
             .write_all(report.as_bytes())

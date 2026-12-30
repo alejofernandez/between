@@ -42,12 +42,13 @@ pub(super) struct Captured {
 #[cfg(feature = "tunnel")]
 impl Captured {
     /// What the person who shares is told before the link.
-    pub(super) fn notice(&self) -> super::tunnel::Notice {
+    pub(super) fn notice(&self, review: bool) -> super::tunnel::Notice {
         let comparison = self.owner.current().comparison();
         super::tunnel::Notice {
             title: self.text.clone(),
             work: [comparison.effective_base, comparison.target].contains(&SnapshotEndpoint::Work),
             more_ignored: self.more_ignored,
+            review,
         }
     }
 

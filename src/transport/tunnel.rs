@@ -4,10 +4,11 @@
 use super::file_limit::FileLimit;
 use super::name;
 use super::{
-    Backend, CONNECTION_TIMEOUT, Credential, MAX_BYTES, RPC, Reply, Route, Server, TimeLimits,
-    create_demo, deliver_launch, error, interrupt_signal, open_browser, termination_message,
+    Backend, CONNECTION_TIMEOUT, Credential, MAX_BYTES, REVIEW, RPC, Reply, Route, Server,
+    TimeLimits, create_demo, deliver_launch, error, interrupt_signal, open_browser,
+    termination_message,
 };
-use crate::session::{Code, ComparisonId};
+use crate::session::{Code, ComparisonId, EndReason};
 use futures_io::AsyncRead;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
@@ -33,7 +34,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 /// How many requests with the current token can wait for their body, run, or wait
 /// until their reply is sent. The page has one at a time. The others are left for
 /// replies to a page that is gone.
-const VISITOR_PLACES: usize = 8;
+const VISITOR_PLACES: u32 = 8;
 /// The same for requests with the unused ticket or the registered key. They have
 /// their own places, because a copied link or a public key is easier to get.
 const ENTRY_PLACES: usize = 8;
@@ -43,6 +44,8 @@ const MAX_EDGE_HEADERS: usize = 64;
 const FAILED: &str = "public tunnel failed";
 const WORK_NOTICE: &str =
     "This includes your working copy, also new files that were never committed.";
+/// With `--review`.
+const REVIEW_NOTICE: &str = "Whoever opens the link can also send text to this command, once.";
 const CLOUDFLARE_NOTICE: &str =
     "Cloudflare carries the connection and can technically read and change it.";
 /// Without `--confirm`.
@@ -71,6 +74,8 @@ pub(super) struct Notice {
     pub(super) work: bool,
     /// Whether Git may ignore files that the comparison shows.
     pub(super) more_ignored: bool,
+    /// Whether the visitor can send feedback.
+    pub(super) review: bool,
 }
 
 impl Notice {
@@ -88,6 +93,9 @@ impl Notice {
         #[cfg(unix)]
         if self.more_ignored {
             writeln!(output, "{}", super::repository::MORE_IGNORED)?;
+        }
+        if self.review {
+            writeln!(output, "{REVIEW_NOTICE}")?;
         }
         writeln!(output, "{CLOUDFLARE_NOTICE}")?;
         writeln!(output, "{SAFETY_NOTICE}")?;
@@ -134,7 +142,7 @@ impl Gate {
     fn new() -> Self {
         Self {
             server: OnceLock::new(),
-            visitor: Arc::new(Semaphore::new(VISITOR_PLACES)),
+            visitor: Arc::new(Semaphore::new(VISITOR_PLACES as usize)),
             entry: Arc::new(Semaphore::new(ENTRY_PLACES)),
             files: Mutex::default(),
         }
@@ -155,7 +163,8 @@ struct Delivery<'a, W, N> {
     notice: Notice,
     open: bool,
     confirm: bool,
-    stdout: &'a mut W,
+    /// Where the link goes: standard output, or standard error in a review.
+    link: &'a mut W,
     notices: &'a mut N,
 }
 
@@ -168,12 +177,14 @@ pub(super) async fn share_demo(
         title: ComparisonId::DemoA.synthetic_text().to_owned(),
         work: false,
         more_ignored: false,
+        review: false,
     };
     let interrupt = pin!(interrupt_signal()?);
     run(notice, || create_demo(limits), interrupt, open, confirm).await
 }
 
-/// Capture the comparison, and only then open a tunnel for it.
+/// Capture the comparison, and only then open a tunnel for it. With `review`,
+/// standard output gets only the report, after the tunnel closed.
 #[cfg(unix)]
 pub(super) async fn share_repository(
     options: super::RepositoryOptions,
@@ -181,23 +192,29 @@ pub(super) async fn share_repository(
     limits: TimeLimits,
     open: bool,
     confirm: bool,
-) -> Result<&'static str, String> {
+    review: bool,
+) -> Result<super::Ended, String> {
     let interrupt = pin!(interrupt_signal()?);
-    super::repository::capture_then(
+    let session = super::review::Kept::new();
+    let kept = &session;
+    let served = super::repository::capture_then(
         move |cancelled| super::repository::capture(&options, &environment, cancelled),
         interrupt,
         |captured, interrupt| {
-            let notice = captured.notice();
-            run(
-                notice,
-                move || captured.shared_session(limits),
-                interrupt,
-                open,
-                confirm,
-            )
+            let notice = captured.notice(review);
+            let create = move || match review {
+                true => captured.review_session(limits, kept),
+                false => captured.shared_session(limits),
+            };
+            run(notice, create, interrupt, open, confirm)
         },
     )
-    .await
+    .await;
+    if review {
+        super::review::finish(&session, served, &mut io::stdout().lock())
+    } else {
+        served.map(super::Ended::Reading)
+    }
 }
 
 /// Open the tunnel, then create the session with `create` and serve it.
@@ -246,11 +263,15 @@ async fn run(
             .await
             .map_err(|_| FAILED)
     };
+    let mut link: Box<dyn Write> = match notice.review {
+        true => Box::new(io::stderr()),
+        false => Box::new(io::stdout()),
+    };
     let delivery = Delivery {
         notice,
         open,
         confirm,
-        stdout: &mut io::stdout().lock(),
+        link: &mut link,
         notices: &mut io::stderr(),
     };
     // Asked only after the connection, because this future starts after `ready`.
@@ -297,8 +318,18 @@ async fn lifecycle(
         result = session => result,
     };
     // Access ends first. The edge can send requests until the tunnel closes.
-    if let Some(server) = gate.server.get() {
-        let _ = server.sessions.revoke();
+    let ended = gate.server.get().map(|server| server.sessions.revoke());
+    if running && ended == Some(Ok(EndReason::FeedbackSent)) {
+        // The answer to the feedback leaves first, whatever ended the session. It
+        // has its place until then, and nobody gets a new one.
+        let left = timeout(
+            CONNECTION_TIMEOUT,
+            gate.visitor.acquire_many(VISITOR_PLACES),
+        );
+        tokio::select! {
+            _ = &mut tunnel => running = false,
+            _ = left => {}
+        }
     }
     gate.close();
     let _ = stop.send(());
@@ -352,7 +383,7 @@ where
     if !found {
         writeln!(delivery.notices, "{SLOW_NAME}").map_err(|_| OUTPUT)?;
     }
-    deliver_launch(url, delivery.open, delivery.stdout, opener).await?;
+    deliver_launch(url, delivery.open, delivery.link, opener).await?;
     if delivery.open {
         let opened = if delivery.confirm {
             OPENED_CONFIRM
@@ -507,7 +538,7 @@ fn admit(gate: &Gate, request: libcfd::Request) -> Result<Admitted, Reply> {
     if !server.proves(path, request.headers()) {
         return Err(error(StatusCode::FORBIDDEN));
     }
-    let places = if path == RPC {
+    let places = if [RPC, REVIEW].contains(&path) {
         &gate.visitor
     } else {
         &gate.entry

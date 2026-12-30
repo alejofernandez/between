@@ -12,7 +12,13 @@ const SUMMARY: &str = r#"{"v":11,"id":1,"op":"session:read","resource":null}"#;
 const MANY: usize = 100;
 
 /// A body whose bytes arrive when the test sends them.
-struct Later(oneshot::Receiver<Vec<u8>>, io::Cursor<Vec<u8>>);
+pub(super) struct Later(oneshot::Receiver<Vec<u8>>, io::Cursor<Vec<u8>>);
+
+impl Later {
+    pub(super) fn new(bytes: oneshot::Receiver<Vec<u8>>) -> Self {
+        Self(bytes, io::Cursor::default())
+    }
+}
 
 impl AsyncRead for Later {
     fn poll_read(
@@ -357,7 +363,7 @@ async fn proven_requests_have_a_bound_a_time_limit_and_separate_places() {
 async fn a_proof_that_ends_while_the_body_arrives_is_refused() {
     let later = |path: &str, proof: &str| {
         let (send, receive) = oneshot::channel();
-        let body = libcfd::Body::from_reader(Later(receive, io::Cursor::default()));
+        let body = libcfd::Body::from_reader(Later::new(receive));
         (post(path, Some(proof), body), send)
     };
     let visitor = Visitor::new();

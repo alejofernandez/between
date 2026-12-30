@@ -280,6 +280,7 @@ fn demo_notice() -> Notice {
         title: "Synthetic title".into(),
         work: false,
         more_ignored: false,
+        review: false,
     }
 }
 
@@ -324,7 +325,7 @@ async fn drive_with(
         notice: demo_notice(),
         open,
         confirm,
-        stdout: &mut stdout,
+        link: &mut stdout,
         notices: &mut notices,
     };
     let opener = |_| async { Ok(()) };
@@ -388,7 +389,7 @@ async fn the_notice_is_exact_and_comes_before_the_link() {
             },
             open: false,
             confirm: false,
-            stdout: &mut stdout,
+            link: &mut stdout,
             notices: &mut notices,
         };
         let session = session(
@@ -442,6 +443,7 @@ async fn untrusted_titles_cannot_change_the_terminal() {
             title: title.into(),
             work: false,
             more_ignored: false,
+            review: false,
         };
         notice.write(None, &mut output).unwrap();
         let text = String::from_utf8(output).unwrap();
@@ -509,7 +511,7 @@ async fn an_interrupt_or_the_end_of_the_tunnel_stops_the_name_check() {
         notice: demo_notice(),
         open: false,
         confirm: false,
-        stdout: &mut stdout,
+        link: &mut stdout,
         notices: &mut notices,
     };
     let session = session(
@@ -607,7 +609,7 @@ async fn the_terminal_says_once_that_the_link_was_used() {
         notice: demo_notice(),
         open: false,
         confirm: false,
-        stdout: &mut stdout,
+        link: &mut stdout,
         notices: &mut notices,
     };
     let session = session(
@@ -722,7 +724,7 @@ mod repository {
             let Ok(captured) = capture(&options, &nobody, &AtomicBool::new(false)) else {
                 panic!("not captured: {base} {target}")
             };
-            let notice = captured.notice();
+            let notice = captured.notice(false);
             assert_eq!(notice.work, work, "{base} {target}");
             assert!(notice.title.contains('→'));
             let (sessions, ticket) = captured.shared_session(TimeLimits::default()).unwrap();
@@ -769,7 +771,7 @@ mod repository {
                 assert_eq!(context["result"]["context"]["rows"][0]["text"], "line 10");
             }
 
-            // SR-44: there is no way to send feedback through the tunnel yet.
+            // SR-44: without `--review` there is no way to send feedback.
             let feedback =
                 json!({"v":11,"resource":id,"generation":1,"comments":[],"general":null});
             let (status, _) = public("/api/review", Some(token), feedback.to_string()).await;
@@ -808,3 +810,6 @@ mod confirming;
 mod continuing;
 #[path = "tunnel_tests/places.rs"]
 mod places;
+#[cfg(unix)]
+#[path = "tunnel_tests/reviewing.rs"]
+mod reviewing;

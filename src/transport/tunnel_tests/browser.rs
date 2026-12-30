@@ -62,7 +62,46 @@ async fn serves_a_page_that_asks_for_a_code() {
     serve_to_a_browser(true).await;
 }
 
+/// The same with `--review`, for a synthetic repository. The link is on standard
+/// error, and the report on standard output when the session took the feedback.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "a server for tests/browser/shared.mjs"]
+async fn serves_a_review_to_a_browser() {
+    let repo = reviewing::review_repository();
+    let kept = crate::transport::review::Kept::new();
+    let notice = Notice {
+        review: true,
+        ..demo_notice()
+    };
+    let create = || reviewing::create(&repo, true, &kept);
+    let ended = async |reason: &'static str| {
+        let ended = crate::transport::review::finish(&kept, Ok(reason), &mut io::stdout());
+        writeln!(io::stderr(), "Between: {:?}", ended.unwrap()).unwrap();
+    };
+    serve_until(false, notice, create, ended).await;
+}
+
+type Created = Result<(Backend, Credential), crate::session::Error>;
+
+fn demo() -> Created {
+    create_demo(TimeLimits::default())
+}
+
 async fn serve_to_a_browser(confirm: bool) {
+    // As the program says it at its end.
+    let ended = async |reason: &'static str| {
+        writeln!(io::stderr(), "Between: {reason}").unwrap();
+    };
+    serve_until(confirm, demo_notice(), demo, ended).await;
+}
+
+async fn serve_until(
+    confirm: bool,
+    notice: Notice,
+    create: impl FnOnce() -> Created,
+    ended: impl AsyncFnOnce(&'static str),
+) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     // The first line can follow text of the test runner.
     let port = listener.local_addr().unwrap().port();
@@ -93,12 +132,16 @@ async fn serve_to_a_browser(confirm: bool) {
         }
         let _ = finish.send(());
     });
-    let (mut stdout, mut notices) = (io::stdout(), io::stderr());
+    let mut link: Box<dyn Write> = match notice.review {
+        true => Box::new(io::stderr()),
+        false => Box::new(io::stdout()),
+    };
+    let mut notices = io::stderr();
     let delivery = Delivery {
-        notice: demo_notice(),
+        notice,
         open: false,
         confirm,
-        stdout: &mut stdout,
+        link: &mut link,
         notices: &mut notices,
     };
     let session = session(
@@ -106,13 +149,12 @@ async fn serve_to_a_browser(confirm: bool) {
         HOST_NAME,
         async { Ok(()) },
         async { true },
-        || create_demo(TimeLimits::default()),
+        create,
         delivery,
         |_| async { panic!("no browser without --open") },
     );
     let ended = async {
-        // As the program says it at its end.
-        writeln!(io::stderr(), "Between: {}", session.await.unwrap()).unwrap();
+        ended(session.await.unwrap()).await;
         std::future::pending::<()>().await;
     };
     tokio::select! {

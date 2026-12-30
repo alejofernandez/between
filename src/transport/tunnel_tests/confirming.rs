@@ -318,7 +318,7 @@ async fn the_order_on_the_terminal_and_the_reason_after_wrong_codes() {
         notice: demo_notice(),
         open: false,
         confirm: true,
-        stdout: &mut stdout,
+        link: &mut stdout,
         notices: &mut notices,
     };
     let session = session(

@@ -46,7 +46,7 @@ Options:
   --review             Let the reviewer comment on lines and send feedback once.
                        Standard output then has only the feedback, and standard
                        error the launch URL. Exit code 3 means no feedback. Not
-                       with --demo or --public
+                       with --demo
   --ticket-ttl TIME    Ticket lifetime (default 60s, with --public or --review 10m,
                        maximum 10m)
   --session-ttl TIME   Absolute session lifetime (default 2h, maximum 24h)
@@ -74,7 +74,6 @@ pub struct SessionOptions {
 
 const INVALID: &str = "unsupported arguments or invalid option value";
 const CONFIRM_ALONE: &str = "--confirm needs --public";
-const REVIEW_LOCAL: &str = "--review is not available together with --public yet";
 const REVIEW_DEMO: &str = "--review needs a repository and is not available with --demo";
 const NO_REPOSITORY: &str = "opening a repository is available only on macOS";
 
@@ -140,9 +139,6 @@ fn parse_on(
     }
     let given = |option: &str| seen.iter().any(|arg| arg == option);
     if session.review {
-        if session.public {
-            return Err(REVIEW_LOCAL);
-        }
         if given("--demo") {
             return Err(REVIEW_DEMO);
         }
@@ -471,9 +467,9 @@ mod tests {
         }
     }
 
-    // US-073, SR-44: only this option makes a review, with its own defaults.
+    // US-073, US-074, SR-44: only this option makes a review, with its own defaults.
     #[test]
-    fn a_review_is_explicit_and_only_for_a_local_repository() {
+    fn a_review_is_explicit_and_only_for_a_repository() {
         for (args, ticket, absolute, idle) in [
             (vec!["--review"], 600, 7200, 7200),
             (vec!["HEAD", "WORK", "--review", "--open"], 600, 7200, 7200),
@@ -483,17 +479,28 @@ mod tests {
         ] {
             let (_, session) = repository(&words(&args)).unwrap();
             assert!(session.review && !session.public, "{args:?}");
-            let limits = session.limits;
-            let seconds = [limits.ticket, limits.absolute, limits.idle].map(|d| d.as_secs());
-            assert_eq!(seconds, [ticket, absolute, idle], "{args:?}");
+            let local = session.limits;
+            // The same with `--public`, which needs a build with the tunnel.
+            let shared = [&args[..], &["--public"]].concat();
+            let (_, session) = repository(&words(&shared)).unwrap();
+            assert!(session.review && session.public && !session.confirm);
+            for limits in [local, session.limits] {
+                let seconds = [limits.ticket, limits.absolute, limits.idle].map(|d| d.as_secs());
+                assert_eq!(seconds, [ticket, absolute, idle], "{args:?}");
+            }
+            let refused = parse_on(words(&shared).into_iter(), true, false);
+            assert_eq!(refused.err(), Some(NO_TUNNEL), "{args:?}");
         }
-        let (_, session) = repository(&words(&["HEAD", "WORK"])).unwrap();
-        assert!(!session.review);
+        let (_, session) = repository(&words(&["--public", "--confirm", "--review"])).unwrap();
+        assert!(session.review && session.public && session.confirm);
+        for args in [vec!["HEAD", "WORK"], vec!["--public"]] {
+            let (_, session) = repository(&words(&args)).unwrap();
+            assert!(!session.review);
+        }
         for (args, message) in [
-            (vec!["--review", "--public"], REVIEW_LOCAL),
-            (vec!["--public", "--confirm", "--review"], REVIEW_LOCAL),
             (vec!["--demo", "--review"], REVIEW_DEMO),
-            (vec!["--demo", "--public", "--review"], REVIEW_LOCAL),
+            (vec!["--demo", "--public", "--review"], REVIEW_DEMO),
+            (vec!["--review", "--confirm"], CONFIRM_ALONE),
             (vec!["--review", "--review"], INVALID),
             (vec!["--review=yes"], INVALID),
         ] {
