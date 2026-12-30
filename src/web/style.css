@@ -38,7 +38,7 @@ body { margin: 0; }
 .review-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .review-buttons .read-button { min-height: 36px; }
 .read-button.main-button { border-color: #0550ae; background: #0969da; color: #fff; font-weight: 650; }
-.read-button.main-button:hover { background: #0550ae; }
+.read-button.main-button:not(:disabled):hover { background: #0550ae; }
 .review-room { color: #57606a; font-size: 12px; }
 .review-note { color: #805100; font-weight: 650; }
 .review-note:empty { display: none; }

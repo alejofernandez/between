@@ -1043,6 +1043,9 @@ const reviewed = {
     await page.setViewportSize({ width: 390, height: 400 });
     await reachable("comment-panel", ["comment-save", "comment-cancel", "comment-text"]);
     await shot(page, engine, "comment-390x400");
+    // A tap leaves the state of a pointer above the button, which stays readable.
+    await page.locator("#comment-save").hover();
+    check(await page.locator("#comment-save").evaluate(button => getComputedStyle(button).backgroundColor) === "rgb(5, 80, 174)", "white words on a dark button");
     await press(page, "Save comment");
     await press(page, "Send feedback…");
     await reachable("send-panel", ["general-text", "send-back", "send-button"]);
