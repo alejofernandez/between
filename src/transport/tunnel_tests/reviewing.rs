@@ -15,7 +15,7 @@ const CONTINUE: &str = "/api/session/continue";
 const SUMMARY: &str = r#"{"v":11,"id":1,"op":"session:read","resource":null}"#;
 const SENDS: &str = "Whoever opens the link can also send text to this command, once.\n";
 
-/// A changed file, a long new one after it, and one that is far below.
+/// A changed file, long new ones after it, and one that is far below.
 pub(super) fn review_repository() -> Repo {
     let repo = Repo::new();
     let lines = |word: &str| -> String {
@@ -36,8 +36,10 @@ pub(super) fn review_repository() -> Repo {
     std::fs::write(repo.git.join("index"), index(2, &entries, b"")).unwrap();
     let folder = repo.git.parent().unwrap();
     std::fs::write(folder.join("cart.ts"), lines("after")).unwrap();
-    let long: String = (1..=1500).map(|n| format!("line {n}\n")).collect();
-    std::fs::write(folder.join("long.txt"), long).unwrap();
+    let long: String = (1..=200).map(|n| format!("line {n}\n")).collect();
+    for name in ["m1.txt", "m2.txt", "m3.txt", "m4.txt", "m5.txt"] {
+        std::fs::write(folder.join(name), &long).unwrap();
+    }
     std::fs::write(folder.join("zone.ts"), "one\ntwo\nthree\n").unwrap();
     repo
 }

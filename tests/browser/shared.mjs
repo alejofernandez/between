@@ -1,12 +1,12 @@
-// The page of a shared session, without a tunnel. US-061, US-070; SR-05 to SR-07,
-// SR-09, SR-16, SR-41 to SR-43; TD-03 to TD-07.
+// The page of a shared session, without a tunnel. US-061, US-070, US-074; SR-05 to
+// SR-07, SR-09, SR-16, SR-41 to SR-49; TD-03 to TD-07, TR-02, TR-05, TR-07, TR-11.
 //
 // The browser uses a proxy of this file for everything. The proxy ends TLS for one
 // synthetic address of trycloudflare.com and forwards to a test of the Rust crate that
 // serves the real public session on 127.0.0.1. Any other address is refused, counted,
 // and fails the suite, so nothing leaves this computer.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -18,6 +18,8 @@ import { chromium, firefox, webkit } from "playwright";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const only = process.argv.find(value => value.startsWith("--engine="))?.slice("--engine=".length);
+const onlyScenario = process.argv.find(value => value.startsWith("--only="))?.slice("--only=".length);
+const visual = process.argv.includes("--visual");
 const host = "synthetic-demo.trycloudflare.com";
 const origin = `https://${host}`;
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -64,7 +66,7 @@ const listen = server => new Promise(resolve => server.listen(0, "127.0.0.1", ()
 
 /** One address at a time. `edge.server` is what it leads to now. */
 async function startEdge() {
-  const edge = { server: undefined, strays: [], cut: () => false, hold: undefined, limited: undefined };
+  const edge = { server: undefined, strays: [], cut: () => false, hold: undefined, limited: undefined, foreign: undefined };
   const secure = https.createServer(certificate(), async (request, response) => {
     response.on("error", () => {});
     const chunks = [];
@@ -77,6 +79,8 @@ async function startEdge() {
     if (!server || edge.cut(request.url)) return request.socket.destroy();
     // What Between answers above the limit for the files.
     if (edge.limited === request.url) return response.writeHead(429, { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "1" }).end('{"error":"request rejected"}');
+    // An answer that is not from Between, which sees nothing of the request.
+    if (edge.foreign && request.url === "/api/review") return response.writeHead(edge.foreign.status, { "Content-Type": "text/html" }).end(edge.foreign.body);
     server.requests.push(request.url);
     const sent = Buffer.concat(chunks);
     if (server.code && sent.includes(server.code)) server.carried.push(request.url);
@@ -115,15 +119,18 @@ async function startEdge() {
   return edge;
 }
 
-/** A shared session of the demo, as `--public` serves it, or with `--confirm` too. */
-async function startServer(program, confirm) {
-  const child = spawn(program, ["--ignored", "--exact", "--nocapture", `transport::tunnel::tests::browser::${confirm ? "serves_a_page_that_asks_for_a_code" : "serves_a_shared_page_to_a_browser"}`], { stdio: ["pipe", "pipe", "pipe"] });
+const programs = { read: "serves_a_shared_page_to_a_browser", confirm: "serves_a_page_that_asks_for_a_code", review: "serves_a_review_to_a_browser" };
+
+/** A shared session of the demo, as `--public` serves it, or with `--confirm` too, or
+ * one of a synthetic repository with `--review`. */
+async function startServer(program, kind) {
+  const child = spawn(program, ["--ignored", "--exact", "--nocapture", `transport::tunnel::tests::browser::${programs[kind]}`], { stdio: ["pipe", "pipe", "pipe"] });
   const server = { requests: [], tokens: [], terminal: [], carried: [] };
   const lines = [];
   createInterface({ input: child.stdout }).on("line", line => lines.push(line));
   createInterface({ input: child.stderr }).on("line", line => server.terminal.push(line));
   const exit = new Promise(resolve => child.once("exit", resolve));
-  const value = pattern => lines.map(line => pattern.exec(line)?.[1]).find(Boolean);
+  const value = (pattern, from = lines) => from.map(line => pattern.exec(line)?.[1]).find(Boolean);
   server.stop = async () => {
     child.stdin.end();
     const late = setTimeout(() => child.kill("SIGKILL"), 3000);
@@ -137,21 +144,29 @@ async function startServer(program, confirm) {
     await until(() => done() > before, `command ${name}`);
   };
   /** What a request with this token gets, sent past the browser. */
-  server.read = token => new Promise((resolve, reject) => {
-    const request = http.request({ port: server.port, host: "127.0.0.1", method: "POST", path: "/api/rpc", headers: { Host: host, Origin: origin, "Content-Type": "application/json", Authorization: `Bearer ${token}` } }, reply => { reply.resume(); resolve(reply.statusCode); });
+  server.ask = (token, path, body) => new Promise((resolve, reject) => {
+    const request = http.request({ port: server.port, host: "127.0.0.1", method: "POST", path, headers: { Host: host, Origin: origin, "Content-Type": "application/json", Authorization: `Bearer ${token}` } }, reply => { reply.resume(); resolve(reply.statusCode); });
     request.on("error", reject);
-    request.end(JSON.stringify({ v: 11, id: 1, op: "session:read", resource: null }));
+    request.end(JSON.stringify(body));
   });
+  server.read = token => server.ask(token, "/api/rpc", { v: 11, id: 1, op: "session:read", resource: null });
+  server.report = () => lines.slice(lines.indexOf("# Review feedback")).join("\n");
+  server.reports = () => lines.filter(line => line === "# Review feedback").length;
+  const from = kind === "review" ? server.terminal : lines;
   try {
-    await until(() => value(/^(https:.+)$/), "the server starts");
+    await until(() => value(/^(https:.+)$/, from), "the server starts");
   } catch (error) {
     await server.stop();
     throw error;
   }
   server.port = Number(value(/^port (\d+)$/));
-  server.link = value(/^(https:.+)$/);
+  server.link = value(/^(https:.+)$/, from);
+  if (kind === "review") {
+    check(value(/^(https:.+)$/) === undefined, "the link of a review is not on standard output");
+    server.terminal.splice(server.terminal.indexOf(server.link), 1);
+  }
   check(server.link.startsWith(`${origin}/#ticket=`), "launch contract");
-  if (confirm) {
+  if (kind === "confirm") {
     await until(() => server.terminal.some(line => codeLine.test(line)), "the terminal shows the code");
     server.code = server.terminal.map(line => codeLine.exec(line)?.[1]).find(Boolean);
     server.wrong = server.code === "000000" ? "111111" : "000000";
@@ -753,23 +768,312 @@ const privateWindow = {
   firefox: { firefoxUserPrefs: { "browser.privatebrowsing.autostart": true } },
 };
 
+// ---- US-074: a review through the shared page ----
+
+const inside = page => page.frameLocator("iframe");
+const cardOf = (page, path) => inside(page).locator(`.card[aria-label="${path}"]`);
+const lineOf = (page, path, line) => cardOf(page, path).locator(".new-number > .line-button").getByText(String(line), { exact: true }).first();
+const press = (page, name) => page.getByRole("button", { name, exact: true }).click();
+const field = page => page.locator("#comment-text");
+const noteIs = (page, text) => page.locator("#review-note").getByText(text, { exact: true }).waitFor();
+const ended = (page, title) => page.locator("#ended-title").getByText(title, { exact: true }).waitFor();
+const entry = page => page.evaluate(() => sessionStorage.getItem("between-review"));
+const asksBeforeReload = page => page.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true })));
+
+async function write(page, line, text, path = "cart.ts") {
+  await lineOf(page, path, line).click();
+  await field(page).fill(text);
+}
+async function comment(page, line, text, path) {
+  await write(page, line, text, path);
+  await press(page, "Save comment");
+  await page.locator("#comment-panel").waitFor({ state: "hidden" });
+}
+async function sendAll(page) {
+  await press(page, "Send feedback…");
+  await press(page, "Send");
+}
+async function nothingLeft(page) {
+  const { records, other } = await stored(page);
+  check(records.length === 0 && other === 0, "nothing is left in the browser");
+}
+async function printedOnce(server, texts) {
+  await until(() => server.terminal.includes("Between: Feedback"), "the command has feedback");
+  await until(() => texts.every(text => server.report().includes(`> ${text}`)), "every text is in the report");
+  check(server.reports() === 1, "one report");
+}
+async function shot(page, engine, name) {
+  if (!visual || engine !== "chromium") return;
+  const directory = join(root, "test-results/us-074");
+  mkdirSync(directory, { recursive: true });
+  await page.screenshot({ path: join(directory, `${name}.png`), animations: "disabled", caret: "hide" });
+}
+
+const reviewed = {
+  async "reloads with comments, and one that is being written"({ page, server, engine }) {
+    await open(page, server);
+    check(server.terminal.includes("Whoever opens the link can also send text to this command, once."), "the terminal says what the visitor can do");
+    check(await inside(page).locator("#refresh").count() === 0, "no refresh");
+    await comment(page, 41, "First words");
+    await inside(page).locator(".file-list").getByText("zone.ts").first().click();
+    await write(page, 2, "Half a sent", "zone.ts");
+    check(!await asksBeforeReload(page), "a reload loses nothing");
+    check((await page.locator("#comment-code").textContent()).trim() === "2  two", "the code of the line");
+    await reload(page);
+    await connected(page);
+    await field(page).waitFor();
+    check(await field(page).inputValue() === "Half a sent", "the text that was being written");
+    check(await page.locator("#comment-place").textContent() === "zone.ts, new line 2", "its place, with the name of the file");
+    check((await page.locator("#comment-code").textContent()).startsWith("These lines are not loaded yet."), "without its code");
+    await cardOf(page, "cart.ts").locator(".new-number.commented").getByText("41", { exact: true }).waitFor();
+    await shot(page, engine, "restored-1280");
+    await page.setViewportSize({ width: 390, height: 740 });
+    await shot(page, engine, "restored-390");
+    await page.setViewportSize({ width: 1280, height: 720 });
+    // The list is closed now, because the panel leaves little room.
+    await cardOf(page, "zone.ts").scrollIntoViewIfNeeded();
+    await page.locator("#comment-code").filter({ hasText: /^2 {2}two$/ }).waitFor();
+    check(await field(page).inputValue() === "Half a sent", "the text stays");
+    await field(page).fill("Half a sentence");
+    await press(page, "Save comment");
+    await noteIs(page, "2 comments, not sent");
+    // Again, and now a comment is edited and all are sent without the code of one.
+    await reload(page);
+    await connected(page);
+    await noteIs(page, "2 comments, not sent");
+    await press(page, "Send feedback…");
+    const places = await page.locator("#send-list .comment-place").allTextContents();
+    check(places.join() === "cart.ts, new line 41,zone.ts, new line 2", "both are listed");
+    await press(page, "Edit the comment on zone.ts, new line 2");
+    await field(page).fill("A sentence");
+    await press(page, "Save comment");
+    await page.locator("#general-text").fill("In general");
+    await reload(page);
+    await connected(page);
+    await press(page, "Send feedback…");
+    check(await page.locator("#general-text").inputValue() === "In general", "the general text");
+    await press(page, "Send");
+    await ended(page, "Feedback sent");
+    await shot(page, engine, "sent-1280");
+    await printedOnce(server, ["First words", "A sentence", "In general"]);
+    check(server.report().includes("## `zone.ts`, new line 2") && !server.report().includes("Half"), "the right places and the last text");
+    check(server.requests.filter(path => path === "/api/review").length === 1, "one request");
+    await nothingLeft(page);
+    await reload(page);
+    await said(page, "Missing or invalid launch ticket");
+    check(await page.locator("#ended-panel").isHidden(), "nothing comes back");
+  },
+  async "reading the session again in the same page"({ page, server }) {
+    await open(page, server);
+    await comment(page, 41, "Only one");
+    for (let time = 0; time < 2; time++) {
+      await readAgain(page);
+      await connected(page);
+    }
+    await noteIs(page, "1 comment, not sent");
+    await cardOf(page, "cart.ts").locator(".new-number.commented").first().waitFor();
+    await sendAll(page);
+    await ended(page, "Feedback sent");
+    await printedOnce(server, ["Only one"]);
+  },
+  async "a wrong entry in the storage"({ page, server }) {
+    await open(page, server);
+    await comment(page, 41, "Real");
+    const good = JSON.parse(await entry(page));
+    const place = { fileId: "f1", side: "new", first: 41, last: 41 };
+    // The first is the positive control.
+    for (const [right, change] of [[true, { general: "Changed" }], [false, { more: 1 }], [false, { comparison: "another" }], [false, { comments: [{ ...place, fileId: "f99", text: "x" }] }], [false, { draft: { ...place, text: "x", index: 7 } }]]) {
+      // After the page stored its own, so that this is what the next one finds.
+      await page.evaluate(text => { addEventListener("pagehide", () => sessionStorage.setItem("between-review", text)); }, JSON.stringify({ ...good, ...change }));
+      await reload(page);
+      await connected(page);
+      await noteIs(page, right ? "1 comment, not sent" : "Press a line number to comment on it.");
+      check((await entry(page) !== null) === right, "a wrong entry is deleted");
+    }
+    await comment(page, 42, "After it");
+    await sendAll(page);
+    await ended(page, "Feedback sent");
+    await printedOnce(server, ["After it"]);
+    check(!server.report().includes("Real"), "nothing of the wrong entries");
+  },
+  async "a storage that is blocked"({ page, server }) {
+    await page.addInitScript(() => { Object.defineProperty(self, "sessionStorage", { get() { throw new DOMException("no storage", "SecurityError"); } }); });
+    await open(page, server);
+    check(!await asksBeforeReload(page), "nothing to lose yet");
+    await comment(page, 41, "In memory");
+    check(await asksBeforeReload(page), "the page warns");
+    await sendAll(page);
+    await ended(page, "Feedback sent");
+    await printedOnce(server, ["In memory"]);
+  },
+  async "a storage that becomes full"({ page, server }) {
+    await open(page, server);
+    await comment(page, 41, "Fits");
+    check(await entry(page) !== null && !await asksBeforeReload(page), "stored");
+    await page.evaluate(() => {
+      // Browsers count this limit in different ways, so fill it in smaller steps.
+      for (let size = 1 << 20, part = 0; size >= 1; size >>= 1) {
+        try { while (part < 200) { sessionStorage.setItem(`other${part}`, "x".repeat(size)); part++; } } catch { /* A smaller part can fit. */ }
+      }
+    });
+    await write(page, 42, "x".repeat(3000));
+    check(await entry(page) === null, "no old state is left");
+    check(await asksBeforeReload(page), "the page warns");
+    await press(page, "Save comment");
+    await noteIs(page, "2 comments, not sent");
+    await page.evaluate(() => { for (const name of Object.keys(sessionStorage)) if (name.startsWith("other")) sessionStorage.removeItem(name); });
+    await comment(page, 43, "Fits again");
+    check(await entry(page) !== null && !await asksBeforeReload(page), "stored again");
+    await sendAll(page);
+    await ended(page, "Feedback sent");
+    await printedOnce(server, ["Fits", "Fits again"]);
+    await nothingLeft(page);
+  },
+  async "a reload while the feedback is sent"({ page, server, edge, engine }) {
+    await open(page, server);
+    await comment(page, 41, "On its way");
+    edge.hold = path => path === "/api/review" ? new Promise(() => {}) : undefined;
+    await sendAll(page);
+    await printedOnce(server, ["On its way"]);
+    check(JSON.parse(await entry(page)).began === true, "it is stored that sending began");
+    await reload(page);
+    await said(page, "This session has ended. Ask for a new link.");
+    await ended(page, "It is not known whether the feedback arrived");
+    check(await page.locator("#ended-text").inputValue() === "File 1, new line 41\nOn its way", "the text to copy");
+    await shot(page, engine, "unknown-1280");
+    await page.setViewportSize({ width: 390, height: 740 });
+    await shot(page, engine, "unknown-390");
+    await nothingLeft(page);
+    check(server.reports() === 1, "still one report");
+  },
+  async "a denial after a reload without a request"({ page, server }) {
+    await open(page, server);
+    await comment(page, 41, "Never sent");
+    await server.command("end");
+    await reload(page);
+    await ended(page, "The feedback was not sent");
+    check((await page.locator("#ended-text").inputValue()).endsWith("Never sent"), "the text to copy");
+    await nothingLeft(page);
+    check(server.reports() === 0, "no report");
+  },
+  async "answers that are not from Between"({ page, server, edge }) {
+    await open(page, server);
+    await comment(page, 41, "Once");
+    await press(page, "Send feedback…");
+    const says = text => page.locator("#send-note").filter({ hasText: text }).waitFor();
+    // The positive control: the same status from Between itself.
+    await server.command("full");
+    await press(page, "Send");
+    await says("nothing was sent");
+    await server.command("room");
+    for (const [status, body] of [[503, "<html>busy</html>"], [400, "bad request"], [413, "{}"], [403, "<html>denied</html>"], [408, '{"error":"request rejected"}'], [502, ""], [200, "<html></html>"]]) {
+      edge.foreign = { status, body };
+      await press(page, "Send");
+      await says("There was no clear answer, so it is not known whether the feedback arrived.");
+      check(await page.locator("iframe").count() === 1, "the page goes on");
+    }
+    edge.foreign = undefined;
+    check(server.reports() === 0, "Between saw none of them");
+    await press(page, "Send");
+    await ended(page, "Feedback sent");
+    await printedOnce(server, ["Once"]);
+  },
+  async "a second tab and an earlier token"({ page, context, server }) {
+    await open(page, server);
+    await comment(page, 41, "From the first tab");
+    const second = await context.newPage();
+    second.setDefaultTimeout(10000);
+    await visit(second);
+    await connected(second);
+    await noteIs(second, "Press a line number to comment on it.");
+    const body = { v: 11, resource: JSON.parse(await entry(page)).comparison, generation: 1, comments: [], general: "Past the browser" };
+    check(await server.ask(server.tokens[0], "/api/review", body) === 403, "the earlier token is refused");
+    // The positive control: with the current one, only the body is wrong.
+    check(await server.ask(server.tokens[1], "/api/review", {}) === 400, "the current token is not");
+    await sendAll(page);
+    await ended(page, "The feedback was not sent");
+    check((await page.locator("#ended-text").inputValue()) === "cart.ts, new line 41\nFrom the first tab", "the text to copy");
+    check(await entry(page) === null && await keys(second) === 1, "the comments are gone, and the key of the other tab stays");
+    await comment(second, 42, "From the second tab");
+    await reload(second);
+    await connected(second);
+    await sendAll(second);
+    await ended(second, "Feedback sent");
+    await printedOnce(server, ["From the second tab"]);
+    check(!/first tab|Past the browser/.test(server.report()), "nothing of the first");
+    await nothingLeft(second);
+  },
+  async "a connection that fails while a person writes"({ page, server, edge }) {
+    await open(page, server);
+    await write(page, 41, "Written in a tunnel of a train");
+    edge.cut = path => path.startsWith("/api/");
+    await readAgain(page);
+    await said(page, "Reload this page to try again.");
+    await ended(page, "Your comments are kept in this tab");
+    await reload(page);
+    await said(page, "The session could not be continued. Reload this page to try again.");
+    await ended(page, "Your comments are kept in this tab");
+    edge.cut = () => false;
+    await reload(page);
+    await connected(page);
+    check(await field(page).inputValue() === "Written in a tunnel of a train", "it is back");
+    await press(page, "Save comment");
+    await sendAll(page);
+    await ended(page, "Feedback sent");
+    await printedOnce(server, ["Written in a tunnel of a train"]);
+  },
+  async "a phone, also with a keyboard on the screen"({ page, server, engine }) {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await open(page, server);
+    const list = inside(page).locator(".list-button");
+    if (await list.getAttribute("aria-expanded") === "true") await list.click();
+    await cardOf(page, "cart.ts").scrollIntoViewIfNeeded();
+    await write(page, 41, "From a phone");
+    await shot(page, engine, "comment-390");
+    const reachable = async (panel, ids) => {
+      for (const id of ids) {
+        await page.locator(`#${id}`).scrollIntoViewIfNeeded();
+        const seen = await page.evaluate(([panel, id]) => {
+          const box = document.getElementById(id).getBoundingClientRect(), around = document.getElementById(panel).getBoundingClientRect();
+          return box.top >= Math.max(0, around.top) - 1 && box.bottom <= Math.min(innerHeight, around.bottom) + 1 && document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.id === id && document.documentElement.scrollWidth <= innerWidth;
+        }, [panel, id]);
+        check(seen, `${id} can be reached`);
+      }
+    };
+    await page.setViewportSize({ width: 390, height: 400 });
+    await reachable("comment-panel", ["comment-save", "comment-cancel", "comment-text"]);
+    await shot(page, engine, "comment-390x400");
+    await press(page, "Save comment");
+    await press(page, "Send feedback…");
+    await reachable("send-panel", ["general-text", "send-back", "send-button"]);
+    await shot(page, engine, "send-390x400");
+    await page.setViewportSize({ width: 390, height: 740 });
+    await shot(page, engine, "send-390");
+    await press(page, "Send");
+    await ended(page, "Feedback sent");
+    await shot(page, engine, "sent-390");
+    await printedOnce(server, ["From a phone"]);
+  },
+};
+
 async function run(name, type, program, edge) {
   let failed = false;
-  const attempt = async (title, newContext, scenario, confirm = false) => {
+  const attempt = async (title, newContext, scenario, kind = "read") => {
+    if (onlyScenario && !title.includes(onlyScenario)) return;
     let context, server;
     const violations = [];
     try {
-      server = await startServer(program, confirm);
-      Object.assign(edge, { server, cut: () => false, hold: undefined, limited: undefined });
+      server = await startServer(program, kind);
+      Object.assign(edge, { server, cut: () => false, hold: undefined, limited: undefined, foreign: undefined });
       context = await newContext();
       const page = await context.newPage();
       page.setDefaultTimeout(10000);
       // Firefox also reports the icon that it looks for by itself.
       page.on("console", message => { if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) violations.push(title); });
-      await scenario({ page, context, server, edge });
+      await scenario({ page, context, server, edge, engine: name });
       check(title === "a viewer that looks for the key" || violations.length === 0, "no violation of the policy");
       check(!server.terminal.some(line => /[0-9a-f]{64}/.test(line)), "no credential in the terminal");
-      if (confirm) {
+      if (kind === "confirm") {
         check(server.terminal.filter(line => line.includes(server.code)).length === 1, "the terminal shows the code once");
         check(server.carried.every(path => path === "/api/session/redeem"), "only the redemption has the code");
       }
@@ -789,7 +1093,8 @@ async function run(name, type, program, edge) {
   console.log(`${name} ${browser.version()}`);
   try {
     for (const [title, scenario] of Object.entries(scenarios)) await attempt(title, () => browser.newContext({ ignoreHTTPSErrors: true }), scenario);
-    for (const [title, scenario] of Object.entries(confirmed)) await attempt(title, () => browser.newContext({ ignoreHTTPSErrors: true }), scenario, true);
+    for (const [title, scenario] of Object.entries(confirmed)) await attempt(title, () => browser.newContext({ ignoreHTTPSErrors: true }), scenario, "confirm");
+    for (const [title, scenario] of Object.entries(reviewed)) await attempt(title, () => browser.newContext({ ignoreHTTPSErrors: true }), scenario, "review");
   } finally {
     await browser.close();
   }

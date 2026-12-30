@@ -34,6 +34,7 @@ body { margin: 0; }
 .review-panel textarea:focus-visible, #comment-code:focus-visible { outline: 2px solid #0969da; outline-offset: -1px; }
 .comment-place { font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #comment-code { min-height: 38px; max-height: 148px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; }
+#comment-code.words { white-space: pre-wrap; }
 .review-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .review-buttons .read-button { min-height: 36px; }
 .read-button.main-button { border-color: #0550ae; background: #0969da; color: #fff; font-weight: 650; }

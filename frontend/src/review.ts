@@ -157,6 +157,7 @@ export function createReview({ session, continues, post, mark, focusViewer, end 
     const numbers = Array.from({ length: draft.last - draft.first + 1 }, (_, at) => draft.first + at);
     // After a reload, the viewer reads a file again only when it comes into view.
     unread = !numbers.every(number => known.has(number));
+    lines.className = unread ? "words" : "";
     lines.textContent = unread ? "These lines are not loaded yet. They appear here when their file is loaded above. You can write, save and send without them." :
       numbers.map(number => `${String(number).padStart(width)}  ${known.get(number)}`).join("\n");
     setDisabled(less, draft.first === draft.last);
