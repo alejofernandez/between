@@ -1790,7 +1790,9 @@ test("a choice of lines opens the panel, and the viewer gets only places", async
   assert.ok(run.panels["comment-place"].textContent.endsWith(`new line ${run.place.first}`));
   assert.equal(run.channel.messages.length, before, "a choice has no reply");
   // A valid choice while a panel is open is ignored, however many come.
+  run.write("comment-text", "Being typed");
   for (let at = 0; at < 1000; at++) await run.choose();
+  assert.equal(run.panels["comment-text"].value, "Being typed", "the text of the person stays");
   await run.save("Secret words");
   assert.deepEqual(JSON.parse(JSON.stringify(run.channel.messages.slice(before))), [{ v: 1, kind: "comments", places: [run.place] }]);
   assert.equal(run.channel.closed, false);
