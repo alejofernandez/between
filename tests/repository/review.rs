@@ -62,9 +62,17 @@ impl Review {
 
     /// The exit code, the report and the rest of standard error.
     fn end(mut self) -> (Option<i32>, String, String) {
+        // A review that does not end must fail the test, not stop it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(std::time::Instant::now() < deadline, "still running");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
         let mut errors = String::new();
         self.errors.read_to_string(&mut errors).unwrap();
-        let status = self.child.wait().unwrap();
         assert!(!errors.contains(&self.ticket));
         let report = fs::read_to_string(&self.report).unwrap();
         (status.code(), report, errors)
