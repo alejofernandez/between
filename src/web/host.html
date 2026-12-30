@@ -23,6 +23,51 @@
       <p id="code-note" role="alert"></p>
     </section>
     <div id="viewer"></div>
+    <p id="review-time" role="status" hidden></p>
+    <section id="review-bar" aria-label="Review" hidden>
+      <p id="review-note" role="status"></p>
+      <button id="review-open" class="read-button" type="button">Send feedback…</button>
+    </section>
+    <section id="comment-panel" class="review-panel" role="dialog" aria-labelledby="comment-title" aria-describedby="comment-place" hidden>
+      <h2 id="comment-title">Comment</h2>
+      <p id="comment-place" class="comment-place"></p>
+      <pre id="comment-code" role="region" tabindex="0" aria-label="Chosen lines"></pre>
+      <div class="review-buttons">
+        <button id="comment-more" class="read-button" type="button">Add next line</button>
+        <button id="comment-less" class="read-button" type="button">Remove last line</button>
+      </div>
+      <label for="comment-text">Your comment</label>
+      <textarea id="comment-text" rows="4" aria-describedby="comment-room"></textarea>
+      <p id="comment-room" class="review-room"></p>
+      <p id="comment-note" class="review-note" role="alert"></p>
+      <div class="review-buttons">
+        <button id="comment-save" class="read-button main-button" type="button">Save comment</button>
+        <button id="comment-cancel" class="read-button" type="button">Cancel</button>
+        <button id="comment-remove" class="read-button" type="button" hidden>Remove comment</button>
+      </div>
+    </section>
+    <section id="send-panel" class="review-panel" role="dialog" aria-labelledby="send-title" aria-describedby="send-words" hidden>
+      <h2 id="send-title" tabindex="-1">Send feedback</h2>
+      <p id="send-words">This is feedback, not an approval. It works once, and then this session ends.</p>
+      <p id="send-none">There are no comments on lines. You can also send that you are done without any.</p>
+      <ul id="send-list" aria-label="Comments"></ul>
+      <label for="general-text">General comment, if you want</label>
+      <textarea id="general-text" rows="3" aria-describedby="general-room"></textarea>
+      <p id="general-room" class="review-room"></p>
+      <p id="send-note" class="review-note" role="alert"></p>
+      <div class="review-buttons">
+        <button id="send-button" class="read-button main-button" type="button">Send</button>
+        <button id="send-back" class="read-button" type="button">Back</button>
+      </div>
+    </section>
+    <section id="ended-panel" class="review-panel" aria-labelledby="ended-title" hidden>
+      <h2 id="ended-title" tabindex="-1"></h2>
+      <p id="ended-words"></p>
+      <div id="ended-copy">
+        <label for="ended-text">Your text</label>
+        <textarea id="ended-text" rows="10" readonly></textarea>
+      </div>
+    </section>
   </main>
 </body>
 </html>

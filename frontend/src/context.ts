@@ -70,6 +70,14 @@ export function missingLines(detail: JoinedText, context: ShownContext | undefin
   };
 }
 
+/** Whether every line from `first` to `last` of one side is shown. */
+export function showsLines(detail: JoinedText, context: ShownContext | undefined, side: "old" | "new", first: number, last: number) {
+  const pages = [...detail.hunks.flatMap(hunk => hunk.pieces), ...[...context?.values() ?? []].flatMap(({ above, below }) => [...above, ...below])];
+  let found = 0;
+  for (const rows of pages) for (const { [side]: line } of rows) if (line !== null && first <= line && line <= last) found++;
+  return found === last - first + 1;
+}
+
 function change(context: ShownContext | undefined, id: number, next: (shown: ShownGap) => ShownGap): ShownContext {
   return new Map(context).set(id, next(context?.get(id) ?? { above: [], below: [] }));
 }

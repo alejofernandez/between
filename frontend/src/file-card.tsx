@@ -5,7 +5,7 @@ import { displayBytes, limits, type FileChange, type Content, type ShownDetail }
 import { facts, metadataNote } from "./facts";
 import { changeLabels } from "./file-list";
 import { PathText } from "./path-text";
-import { Arrows, count, TextDiff, type Showing } from "./text-diff";
+import { Arrows, count, TextDiff, type Reviewing, type Showing } from "./text-diff";
 
 type Detail = ShownDetail["detail"];
 
@@ -80,7 +80,7 @@ export type CardActions = {
 };
 
 /** `loading` is while the buttons of this card must wait for a reply. */
-type Props = { file: FileChange; shown?: ShownDetail; collapsed: boolean; loading: boolean; split: boolean } & CardActions & Pick<Showing, "allowed" | "wait">;
+type Props = { file: FileChange; shown?: ShownDetail; collapsed: boolean; loading: boolean; split: boolean } & CardActions & Pick<Showing, "allowed" | "wait"> & Reviewing;
 
 // Whether the detail of this file is known to be a few lines of text, so that its
 // place is about as high before it is loaded.

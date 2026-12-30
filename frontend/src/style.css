@@ -21,6 +21,33 @@ body { margin: 0; }
 #code-note { min-height: 20px; color: #57606a; }
 #code[aria-invalid=true] ~ #code-note { color: #cf222e; font-weight: 650; }
 #viewer { flex: 1; min-height: 0; display: flex; }
+/* US-073: the panels of a review, below the viewer. They cover no code. */
+#review-time:not([hidden]) { padding: 8px 16px; background: #fff8c5; border-top: 1px solid #d4a72c66; color: #633c01; line-height: 20px; }
+#review-bar:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 16px; background: #fff; border-top: 1px solid #d0d7de; }
+#review-note { min-width: 0; color: #57606a; line-height: 20px; overflow-wrap: anywhere; }
+.review-panel:not([hidden]) { display: flex; flex: 0 1 auto; flex-direction: column; gap: 8px; max-height: 65%; padding: 12px 16px; overflow: auto; background: #fff; border-top: 1px solid #8c959f; box-shadow: 0 -8px 24px #1f23281f; line-height: 20px; overscroll-behavior: contain; }
+.review-panel > * { flex: none; width: 100%; max-width: 900px; }
+.review-panel h2 { font-size: 16px; }
+.review-panel h2:focus { outline: none; }
+.review-panel label { display: block; font-weight: 650; }
+.review-panel textarea { display: block; width: 100%; min-height: 64px; padding: 8px 10px; resize: vertical; border: 1px solid #8c959f; border-radius: 6px; background: #fff; color: inherit; font: inherit; line-height: 20px; }
+.review-panel textarea:focus-visible, #comment-code:focus-visible { outline: 2px solid #0969da; outline-offset: -1px; }
+.comment-place { font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#comment-code { min-height: 38px; max-height: 148px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; }
+.review-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.review-buttons .read-button { min-height: 36px; }
+.read-button.main-button { border-color: #0550ae; background: #0969da; color: #fff; font-weight: 650; }
+.read-button.main-button:hover { background: #0550ae; }
+.review-room { color: #57606a; font-size: 12px; }
+.review-note { color: #805100; font-weight: 650; }
+.review-note:empty { display: none; }
+#send-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+#send-list:empty { display: none; }
+#send-list li { min-width: 0; padding: 10px 12px; border: 1px solid #d0d7de; border-radius: 6px; }
+.comment-said { margin: 4px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The viewer is gone, so the text has the room. */
+#ended-panel:not([hidden]) { flex: 1; max-height: none; border-top: 0; box-shadow: none; }
+#viewer:empty:has(~ #ended-panel:not([hidden])) { display: none; }
 #viewer iframe { display: block; width: 100%; height: 100%; border: 0; }
 .viewer-shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; min-width: 0; }
 /* One row. The title gives way to the status, which is never cut. */
@@ -138,6 +165,14 @@ button:focus-visible { outline: 2px solid #0969da; outline-offset: -2px; }
 .diff-row.addition { background: #dafbe1; }
 .diff-row.deletion { background: #ffebe9; }
 .line-number { text-align: right; padding: 3px 7px; border-right: 1px solid #d0d7de66; color: #57606a; }
+/* US-073: in a review a line number is a button that fills its cell. */
+[data-review] .line-number { position: relative; padding: 0; }
+.line-button { display: block; width: 100%; height: 100%; padding: 3px 7px; border: 0; background: transparent; color: inherit; text-align: right; font: inherit; }
+.line-button:hover { background: #54aeff66; color: #0550ae; }
+[data-review] .line-number.chosen { background: #b6e3ff; }
+/* A dot beside the number, so that the mark is not only a color. */
+[data-review] .line-number.commented { background: #fff1a8; color: #24292f; }
+.line-number.commented::before { content: ""; position: absolute; top: 10px; left: 4px; width: 6px; height: 6px; background: #9a6700; border-radius: 50%; pointer-events: none; }
 .line-mark { text-align: center; padding-top: 3px; color: #57606a; }
 /* Copied code has the text of its lines and nothing else. */
 .line-number, .line-mark, .line-ending, .line-cut { -webkit-user-select: none; user-select: none; }
@@ -259,4 +294,10 @@ div.function-entry:focus { outline: 2px solid #0969da; outline-offset: -2px; }
   .file-panel h2 { flex: none; gap: 8px; padding: 0 8px 0 12px; white-space: nowrap; }
   /* Safari on a phone enlarges the page for a smaller font. */
   .file-filter { flex: 1; width: auto; min-width: 0; height: 32px; margin: 0 8px 0 0; font-size: 16px; }
+  /* The panels of a review: more of the window, and buttons for a finger. */
+  #review-bar:not([hidden]), .review-panel:not([hidden]) { padding: 8px 12px; }
+  .review-panel:not([hidden]) { max-height: 80%; }
+  .review-panel textarea { font-size: 16px; }
+  #comment-code { max-height: 88px; }
+  #review-bar .read-button, .review-buttons .read-button { min-height: 40px; min-width: 40px; }
 }

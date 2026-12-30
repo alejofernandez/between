@@ -26,6 +26,8 @@ class Node {
   remove() { this.parentNode?.removeChild(this); }
   addEventListener() {}
   removeEventListener() {}
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
   contains(node) { return node === this || this.childNodes.some(child => child.contains(node)); }
   // Elements with this class, at any depth.
   all(name) { return this.childNodes.flatMap(child => [...((child.class ?? child.getAttribute?.("class") ?? child.className ?? "").split(" ").includes(name) ? [child] : []), ...child.all(name)]); }
@@ -49,7 +51,7 @@ options.vnode = vnode => {
 let number = 0;
 const row = (kind, text, cut = null) => { number++; return { kind, old: kind === "addition" ? null : number, new: kind === "deletion" ? null : number, text, ending: "lf", cut }; };
 const page = (after, total, rows, continues = false) => ({ kind: "text", total, after, outline: null, rest: 0, hunks: [{ continues, rows, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }] });
-const show = (detail, root) => render(h(TextDiff, { id: "f1", detail, loading: false, more() {}, split: false, choose() {} }), root);
+const show = (detail, root, more = {}) => render(h(TextDiff, { id: "f1", detail, loading: false, more() {}, split: false, choose() {}, ...more }), root);
 // US-042: line text as it is shown. A tab and a backslash stay, and each other
 // hidden character is written as `\u{…}`.
 const shownText = text => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char === "\t" ? char : `\\u{${char.codePointAt(0).toString(16)}}`);
@@ -548,4 +550,23 @@ test("a change in one file renders only its own card", () => {
     assert.equal(changed({ wait: 5 }), "f1 f2 f7", "a wait");
     assert.equal(changed({ split: true }), "f1 f2 f7", "the other view");
   } finally { options.vnode = count; }
+});
+
+// US-073. The marks, the stop of the Tab key and the listener need real selectors,
+// so tests/browser/review.mjs checks them.
+test("line numbers are buttons only in a review, in both views", () => {
+  const rows = [row("context", "same"), row("deletion", "a b c"), row("addition", "a b d")];
+  const detail = joinPage(undefined, page(0, 3, rows));
+  for (const split of [false, true]) {
+    const plain = new Node(1, "main"), review = new Node(1, "main");
+    show(detail, plain, { split });
+    show(detail, review, { split, places: [] });
+    const numbers = root => root.all("line-number").map(cell => cell.textContent);
+    assert.deepEqual(numbers(review), numbers(plain));
+    assert.equal(plain.all("line-button").length, 0);
+    assert.ok(plain.all("line-number").every(cell => cell.childNodes.every(child => child.nodeType === 3)));
+    const { old } = rows[1], { new: added } = rows[2];
+    assert.deepEqual(review.all("line-button").map(button => button.getAttribute("aria-label")).sort(),
+      [`Comment on old line ${rows[0].old}`, `Comment on new line ${rows[0].new}`, `Comment on old line ${old}`, `Comment on new line ${added}`].sort());
+  }
 });

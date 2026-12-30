@@ -31,7 +31,8 @@ export type FileChange = { id: string; change: Change; oldPath: string | null; n
 export type Comparison = { id: ComparisonId; text: string; generation: number; listed: boolean; total: number; files: FileChange[] };
 export type ListPage = Comparison & { after: number };
 export type Progress = { received: number; total: number };
-export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read" | "context:read" | "diff:refresh")[] };
+// Only a session with `review:send` has `review`: the seconds until it ends.
+export type Session = { comparison: ComparisonId; generation: number; scopes: ("session:read" | "diff:read" | "context:read" | "diff:refresh" | "review:send")[]; review?: { remaining: number } };
 export type RefreshFailure = "changed" | "limit" | "unsupported" | "unreadable";
 export type RefreshOutcome = "refreshed" | RefreshFailure;
 export type RefreshReply = { id: ComparisonId; generation: number; outcome: RefreshOutcome };
@@ -46,12 +47,12 @@ export type Request = { v: 11; id: number; op: "session:read"; resource: null } 
   { v: 11; id: number; op: "diff:detail"; resource: ComparisonId; generation: number; fileId: string; open: boolean; after: number } |
   { v: 11; id: number; op: "diff:refresh"; resource: ComparisonId; generation: number } | ContextRequest;
 
-export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, functions: 200, functionName: 256, outlineBytes: 64 * 1024, textBytes: 256 * 1024, responseBytes: 256 * 1024, contextLines: 500, contextWait: 300, line: 131072, field: 4096, cutText: 512, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
+export const limits = { files: 2000, total: 65536, pathBytes: 2 * 1024 * 1024, hunks: 128, rows: 2048, detailRows: 262144, functions: 200, functionName: 256, outlineBytes: 64 * 1024, textBytes: 256 * 1024, responseBytes: 256 * 1024, contextLines: 500, contextWait: 300, reviewBytes: 64 * 1024, comments: 100, commentBytes: 4000, commentLines: 200, sessionSeconds: 86400, line: 131072, field: 4096, cutText: 512, largeBytes: 512 * 1024, openBytes: 4 * 1024 * 1024, path: 8192, generation: 2147483647 } as const;
 const encoder = new TextEncoder();
 const modes = ["100644", "100755", "120000", "160000"];
 const changes = ["added", "deleted", "modified", "renamed", "mode-changed", "type-changed"];
 const closedReasons = ["lockfile", "large", "deferred"];
-const scopes = ["session:read", "diff:read", "context:read", "diff:refresh"];
+const scopes = ["session:read", "diff:read", "context:read", "diff:refresh", "review:send"];
 const reasons = ["limit", "changed", "unreadable"];
 const refreshFailures = ["changed", "limit", "unsupported", "unreadable"];
 
@@ -78,11 +79,34 @@ function boundedArray(value: unknown, maximum: number): value is unknown[] {
   return true;
 }
 export function validSession(value: unknown): value is Session {
-  return exact(value, ["comparison", "scopes", "generation"]) && validComparisonId(value.comparison) &&
+  const review = value !== null && typeof value === "object" && Object.hasOwn(value, "review");
+  return exact(value, ["comparison", "scopes", "generation", ...review ? ["review"] : []]) && validComparisonId(value.comparison) &&
     integer(value.generation, 1, limits.generation) &&
     boundedArray(value.scopes, scopes.length) &&
     new Set(value.scopes).size === value.scopes.length &&
-    value.scopes.every(scope => oneOf(scope, scopes));
+    value.scopes.every(scope => oneOf(scope, scopes)) &&
+    value.scopes.includes("review:send") === review &&
+    (!review || (exact(value.review, ["remaining"]) && integer(value.review.remaining, 0, limits.sessionSeconds) && !value.scopes.includes("diff:refresh")));
+}
+
+// US-073: the lines of one comment, on one side of one file.
+export type Place = { fileId: string; side: "old" | "new"; first: number; last: number };
+// The two messages of the channel that are no part of an RPC. The viewer names
+// the lines that a person chose, and the host answers which lines have a comment.
+export type ChooseMessage = Place & { v: 1; kind: "choose" };
+export type CommentsMessage = { v: 1; kind: "comments"; places: Place[] };
+
+function validPlace(value: Record<string, unknown>): boolean {
+  return validFileId(value.fileId) && oneOf(value.side, ["old", "new"]) && integer(value.first, 1, limits.line) &&
+    integer(value.last, value.first, Math.min(limits.line, value.first + limits.commentLines - 1));
+}
+const placeKeys = ["fileId", "side", "first", "last"];
+export function validChoose(value: unknown): value is ChooseMessage {
+  return exact(value, ["v", "kind", ...placeKeys]) && value.v === 1 && value.kind === "choose" && validPlace(value);
+}
+export function validComments(value: unknown): value is CommentsMessage {
+  return exact(value, ["v", "kind", "places"]) && value.v === 1 && value.kind === "comments" &&
+    boundedArray(value.places, limits.comments) && value.places.every(place => exact(place, placeKeys) && validPlace(place));
 }
 
 class Budget {
@@ -618,6 +642,11 @@ export function linePieces(text: string): string[] {
   return text.split(/([\p{Cc}\p{Cf}\p{Zl}\p{Zp}])/u);
 }
 
+// The same as one string, for a place that shows only text. A tab stays a tab.
+export function displayLine(text: string): string {
+  return linePieces(text).map((piece, index) => index % 2 === 0 || piece === "\t" ? piece : writtenCharacter(piece)).join("");
+}
+
 // For the names of functions and the title, which are single values without
 // elements. It writes out the same characters as a path, one by one.
 export function displayText(text: string): string {
@@ -631,7 +660,7 @@ function validFileId(value: unknown): value is string {
 export function validRequest(value: unknown): value is Request {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as Record<string, unknown>;
-  if (request.v !== 10 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
+  if (request.v !== 11 || !integer(request.id, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (request.op === "session:read") return exact(request, ["v", "id", "op", "resource"]) && request.resource === null;
   const keys = ["v", "id", "op", "resource", "generation"];
   if (request.op === "diff:detail") keys.push("fileId", "open", "after");
@@ -682,7 +711,7 @@ function validContext(value: unknown, request: ContextRequest, gap: HiddenLines)
 
 /** `file` is for a detail, and `gap` for unchanged lines. */
 export function validReply(value: unknown, request: Request, file?: FileChange, gap?: HiddenLines): value is {v: 11, id: number, result: unknown} {
-  if (!exact(value, ["v", "id", "result"]) || value.v !== 10 || value.id !== request.id) return false;
+  if (!exact(value, ["v", "id", "result"]) || value.v !== 11 || value.id !== request.id) return false;
   const valid = request.op === "session:read" ? validSession(value.result) :
     request.op === "diff:manifest" ? validPage(value.result, request.resource, request.generation, request.after) :
     request.op === "diff:refresh" ? validRefresh(value.result, request.resource, request.generation) :

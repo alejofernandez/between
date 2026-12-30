@@ -1,13 +1,14 @@
 // Keep this import first. The build checks its position.
 import "./webrtc";
 import { render } from "preact";
-import { displayText, limits, type Comparison, type Session, type ContextReply, type RefreshFailure, type Edge } from "./contract";
+import { displayText, limits, type Comparison, type Session, type ContextReply, type RefreshFailure, type Edge, type Place } from "./contract";
 import { Cards } from "./cards";
-import { missingLines } from "./context";
+import { missingLines, showsLines } from "./context";
 import { createViewerChannel, type Action, type ChannelState, type Ended } from "./channel";
 import type { CardActions } from "./file-card";
 import { FileList, ListButton, type ListState } from "./file-list";
 import { InfoIcon, RefreshIcon } from "./icons";
+import { keepInView, returnFocus, type Line } from "./line-choice";
 import { createPlace } from "./panel";
 import { count, unchangedLines, ViewSwitch } from "./text-diff";
 import { samePath, wantedFiles } from "./wanted";
@@ -25,6 +26,7 @@ const scopeWords: Record<Session["scopes"][number], string> = {
   "diff:read": "Read the changed files and their differences",
   "context:read": "Show unchanged lines",
   "diff:refresh": "Capture the comparison again",
+  "review:send": "Send your comments once, with the bar below this comparison",
 };
 
 // A quiet message is one that a small screen does not show: the action of the
@@ -71,7 +73,9 @@ const loadingMessages: Record<Action["op"], string> = {
 function loadingMessage({ op }: Action, { progress }: ChannelState) {
   return op === "read" && progress && progress.total > 0 ? `Reading changed files… ${count(progress.received)} of ${count(progress.total)}` : loadingMessages[op];
 }
-type Actions = { choose: (fileId: string) => void; look: () => void; touch: () => void } & CardActions;
+type Actions = { choose: (fileId: string) => void; look: () => void; touch: () => void; pick: (line: Line, extend: boolean) => void } & CardActions;
+// In a review: the lines with a comment by file, and where a range can begin.
+type Review = { places?: ReadonlyMap<string, readonly Place[]>; start?: Line };
 // The view of text diffs. It lasts as long as the page, for every file.
 type Layout = { split: boolean; chooseView: (split: boolean) => void };
 // What belongs to one list of files: the current file and the collapsed ones.
@@ -81,7 +85,7 @@ type Reading = { current?: string; collapsed: ReadonlySet<string> };
 // it is beside the code, unless it is hidden. Neither changes the other.
 type Panel = { compact: boolean; listOpen: boolean };
 
-function Workspace({ view, reading: { current, collapsed }, choose, list, compact, listOpen, wait, ...shared }: { view: View & { comparison: Comparison }; reading: Reading; list: ListState; split: boolean; wait?: number } & Panel & Actions) {
+function Workspace({ view, reading: { current, collapsed }, choose, list, compact, listOpen, wait, ...shared }: { view: View & { comparison: Comparison }; reading: Reading; list: ListState; split: boolean; wait?: number } & Panel & Actions & Review) {
   const { files } = view.comparison;
   // An empty list has no button to show it again, so it is not hidden. On a
   // compact screen it would only cover the notice that there are no changes.
@@ -122,7 +126,7 @@ function Details({ view: { session, comparison } }: { view: View }) {
   </details>;
 }
 
-function Viewer({ view, reading, read, refresh, list, toggleList, compact, listOpen, narrow, split, chooseView, wait, ...actions }: { view: View; reading: Reading; read: () => void; refresh: () => void; list: ListState; toggleList: () => void; narrow: boolean; wait?: number } & Panel & Actions & Layout) {
+function Viewer({ view, reading, read, refresh, list, toggleList, compact, listOpen, narrow, split, chooseView, wait, ...actions }: { view: View; reading: Reading; read: () => void; refresh: () => void; list: ListState; toggleList: () => void; narrow: boolean; wait?: number } & Panel & Actions & Layout & Review) {
   const title = view.comparison ? displayText(view.comparison.text) : "Comparison";
   return <main class="viewer-shell">
     <header class="viewer-toolbar">
@@ -283,6 +287,27 @@ narrow.addEventListener("change", resized);
 compact.addEventListener("change", resized);
 // The seconds of the last wait, while it lasts. It holds for every file.
 let wait: number | undefined;
+window.addEventListener("focus", returnFocus);
+window.addEventListener("resize", keepInView);
+// The lines with a comment, which the host tells after each change, and the line
+// that was pressed last. A press with Shift chooses the lines between.
+let places: ReadonlyMap<string, readonly Place[]> = new Map();
+let start: Line | undefined;
+function pick(line: Line, extend: boolean) {
+  const say = (message: string) => change(() => { view = { ...view, message, problem: false, quiet: false }; update(); });
+  const { fileId, side } = line;
+  if (!extend || start?.fileId !== fileId || start.side !== side) {
+    start = line;
+    if (extend) return say("This line begins a range. Press its last line with Shift");
+    change(update);
+    return channel.choose({ fileId, side, first: line.line, last: line.line });
+  }
+  const [first, last] = [start.line, line.line].sort((a, b) => a - b);
+  const shown = view.details?.get(fileId);
+  if (last - first >= limits.commentLines) return say(`A comment can have up to ${limits.commentLines} lines`);
+  if (shown?.detail.kind !== "text" || !showsLines(shown.detail, shown.context, side, first, last)) return say("Some lines of this range are hidden. Show them first");
+  channel.choose({ fileId, side, first, last });
+}
 // What the status said when it began.
 let waitText: string | undefined;
 const channel = createViewerChannel({
@@ -301,6 +326,13 @@ const channel = createViewerChannel({
     const ended = seconds === undefined && view.status === "ready" && view.message === waitText;
     wait = seconds;
     change(() => { if (ended) view = { ...view, message: "More unchanged lines can be shown again", quiet: true }; update(); });
+  },
+  commented(all) {
+    const next = new Map<string, Place[]>();
+    for (const place of all) next.set(place.fileId, [...next.get(place.fileId) ?? [], place]);
+    places = next;
+    start = undefined;
+    change(update);
   },
   closed(message) { wait = undefined; view = { status: "closed", message }; update(); },
 });
@@ -328,7 +360,7 @@ function showComparison(next: View) {
 // They are always the same functions, so that no card renders again for them.
 const act = (action: Action) => { touch(); channel.act(action); };
 const actions = {
-  choose, look, touch, fold,
+  choose, look, touch, fold, pick,
   load: (fileId: string) => act({ op: "load", fileId }),
   more: (fileId: string) => act({ op: "more", fileId }),
   show: (fileId: string, gap: number, edge: Edge, most: number) => act({ op: "lines", fileId, gap, edge, most }),
@@ -336,5 +368,5 @@ const actions = {
 };
 const refresh = () => channel.act({ op: "refresh" });
 const read = () => channel.act({ op: "read" });
-function update() { render(<Viewer view={view} reading={reading} list={{ closed: closedFolders, filter: fileFilter, hidden: listHidden, toggleFolder, setFilter }} toggleList={toggleList} compact={compact.matches} listOpen={listOpen} narrow={narrow.matches} read={read} refresh={refresh} wait={wait} split={split} chooseView={chooseView} {...actions} />, root); }
+function update() { render(<Viewer view={view} reading={reading} list={{ closed: closedFolders, filter: fileFilter, hidden: listHidden, toggleFolder, setFilter }} toggleList={toggleList} compact={compact.matches} listOpen={listOpen} narrow={narrow.matches} read={read} refresh={refresh} wait={wait} split={split} chooseView={chooseView} places={view.session?.scopes.includes("review:send") ? places : undefined} start={start} {...actions} />, root); }
 update();

@@ -1,5 +1,5 @@
 // The dedicated viewer channel is independent of Preact and UI state.
-import { exact, validReply, createListAssembly, createDetailAssembly, joinPage, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply, type ShownDetail, type RefreshOutcome, type RefreshReply, type ContextReply, type Edge } from "./contract";
+import { exact, validReply, validComments, createListAssembly, createDetailAssembly, joinPage, type Request, type Session, type Comparison, type ListPage, type Progress, type DetailReply, type ShownDetail, type RefreshOutcome, type RefreshReply, type ContextReply, type Edge, type Place } from "./contract";
 import { addLines, failLines, findGaps, nextLines, type Lines } from "./context";
 
 /** What a person asks for. It goes before the files that load by themselves. */
@@ -34,6 +34,8 @@ export type ViewerEvents = {
   changed(state: ChannelState, ended?: Ended): void;
   /** No unchanged lines can be shown for so many seconds, in any file, or again. */
   waiting(seconds?: number): void;
+  /** The lines that have a comment now, in a review. */
+  commented(places: Place[]): void;
   closed(message: string): void;
 };
 
@@ -165,6 +167,14 @@ export function createViewerChannel(events: ViewerEvents) {
     changed();
   }
 
+  const reviews = () => session?.scopes.includes("review:send") === true;
+
+  /** Names the lines that a person chose for a comment. The host decides what to
+   * do, and there is no reply. */
+  function choose({ fileId, side, first, last }: Place) {
+    if (state === "connected" && reviews()) port!.postMessage({ v: 1, kind: "choose", fileId, side, first, last });
+  }
+
   /** Replaces the files that load by themselves. They change no button. */
   function want(files: readonly string[]) {
     if (state !== "connected") return;
@@ -199,6 +209,11 @@ export function createViewerChannel(events: ViewerEvents) {
       state = "connected";
       start({ op: "read" });
       changed();
+      return;
+    }
+    // It can come at any time, also between a request and its reply.
+    if (state === "connected" && event.ports.length === 0 && reviews() && validComments(data)) {
+      events.commented(data.places);
       return;
     }
     const asked = pending && "fileId" in pending ? pending.fileId : undefined;
@@ -305,5 +320,5 @@ export function createViewerChannel(events: ViewerEvents) {
     if (event.source === parent) close("Viewer initialization denied.");
   });
   window.addEventListener("pagehide", () => close("Viewer closed."));
-  return { act, want };
+  return { act, want, choose };
 }

@@ -5,7 +5,7 @@ import test from "node:test";
 import { build } from "esbuild";
 
 const built = await build({ entryPoints: ["src/contract.ts"], bundle: true, write: false, platform: "node", format: "esm" });
-const { validPage, createListAssembly, createDetailAssembly, joinPage, validSession, validDetail, validRequest, validReply, displayText, displayBytes, limits } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+const { validPage, createListAssembly, createDetailAssembly, joinPage, validSession, validDetail, validRequest, validReply, validChoose, validComments, displayLine, displayText, displayBytes, limits } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
 const files = JSON.parse(await readFile(new URL("./test-fixture.json", import.meta.url), "utf8"));
 const demo = () => ({ id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: files.length, after: 0, files: files.map(({ detail, ...file }) => structuredClone(file)) });
 // One complete single-page list: the page rules plus the assembly rules.
@@ -602,7 +602,7 @@ test("a comparison description of 512 bytes is the longest", () => {
 });
 
 // US-033, SR-17, SR-40.
-test("a session has at most the four known scopes, once each", () => {
+test("a session without a review has at most the four known scopes, once each", () => {
   const session = scopes => validSession({ comparison: "demo-a", generation: 1, scopes });
   const all = ["session:read", "diff:read", "context:read", "diff:refresh"];
   assert.ok(session(all) && session(all.slice(0, 2)) && session([]));
@@ -610,6 +610,40 @@ test("a session has at most the four known scopes, once each", () => {
 });
 
 const refresh = (generation = 1) => ({ v: 11, id: 4, op: "diff:refresh", resource: "demo-a", generation });
+
+// US-073. SR-44, SR-47; TR-01.
+test("only a session that can send feedback says how long it lasts", () => {
+  const scopes = ["session:read", "diff:read", "context:read", "review:send"];
+  const session = change => validSession({ comparison: "demo-a", generation: 1, scopes, review: { remaining: 7200 }, ...change });
+  assert.ok(session({}) && session({ review: { remaining: 0 } }) && session({ review: { remaining: limits.sessionSeconds } }));
+  for (const review of [undefined, null, {}, 7200, [], { remaining: -1 }, { remaining: 1.5 }, { remaining: "1" }, { remaining: limits.sessionSeconds + 1 }, { remaining: 1, more: 1 }]) {
+    assert.equal(session({ review }), false, JSON.stringify(review));
+  }
+  assert.equal(validSession({ comparison: "demo-a", generation: 1, scopes }), false, "without the time");
+  assert.equal(session({ scopes: scopes.slice(0, 3) }), false, "without the scope");
+  assert.equal(session({ scopes: [...scopes, "diff:refresh"] }), false, "never with a refresh");
+});
+
+test("the messages about comments have only lines, within the limits", () => {
+  const place = { fileId: "f1", side: "new", first: 5, last: 5 };
+  const choose = change => validChoose({ v: 1, kind: "choose", ...place, ...change });
+  const comments = (...places) => validComments({ v: 1, kind: "comments", places });
+  assert.ok(choose({}) && choose({ side: "old", last: 4 + limits.commentLines }) && comments() && comments(place));
+  for (const change of [{ v: 2 }, { kind: "comments" }, { fileId: "f0" }, { fileId: "f1 " }, { fileId: null }, { side: "both" }, { first: 0 }, { first: 6 }, { first: 5.5 },
+    { last: 5 + limits.commentLines }, { last: "5" }, { first: limits.line + 1, last: limits.line + 1 }, { text: "a comment" }]) {
+    assert.equal(choose(change), false, JSON.stringify(change));
+    if (!("v" in change || "kind" in change)) assert.equal(comments({ ...place, ...change }), false, JSON.stringify(change));
+  }
+  assert.ok(comments(...Array(limits.comments).fill(place)));
+  assert.equal(comments(...Array(limits.comments + 1).fill(place)), false);
+  assert.equal(validComments({ v: 1, kind: "comments", places: [place], text: "" }), false);
+  assert.equal(validComments({ v: 1, kind: "comments", places: { length: 0 } }), false);
+});
+
+test("a line that is shown as text has its hidden characters written out", () => {
+  assert.equal(displayLine("a\tb\u202e\u001b[2J\r"), "a\tb\\u{202e}\\u{1b}[2J\\u{d}");
+  assert.equal(displayLine("a \\ é 한"), "a \\ é 한");
+});
 
 test("a refresh request has only the current generation", () => {
   assert.ok(validRequest(refresh()) && validRequest(refresh(limits.generation - 1)));

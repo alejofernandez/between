@@ -12,7 +12,7 @@ const marker = "12345678-1234-1234-1234-123456789abc";
 
 function setup() {
   const handlers = {}, posted = [], callbacks = [], progresses = [], delays = [];
-  const timers = new Map(), waits = [];
+  const timers = new Map(), waits = [], commented = [];
   let currentData, port, during, lastTimer = 0;
   const parent = { postMessage() {} };
   const ctx = {
@@ -41,6 +41,7 @@ function setup() {
       else if (another) raw.want(selected ? [selected] : []);
     },
     waiting(seconds) { waits.push(seconds); during?.(); },
+    commented(places) { commented.push(places); },
     closed() { callbacks.push("closed"); currentData = undefined; },
   });
   const channel = {
@@ -62,7 +63,7 @@ function setup() {
     const request = posted.at(-1), file = fixture.find(file => file.id === request.fileId);
     reply({ v: 11, id: request.id, result: { id: "demo-a", generation: request.generation, fileId: request.fileId, detail: file.detail, ...overrides } });
   }
-  return { channel, port, posted, callbacks, progresses, delays, timers, waits, refreshed, reply, summary, manifest, detail, set during(action) { during = action; }, get currentData() { return currentData; } };
+  return { channel, port, posted, callbacks, progresses, delays, timers, waits, commented, refreshed, reply, summary, manifest, detail, set during(action) { during = action; }, get currentData() { return currentData; } };
 }
 
 test("viewer loads the list and then the wanted files one by one, and clears on a malformed reread", () => {
@@ -1097,4 +1098,43 @@ test("generated clicks, places, waits and refreshes never send a wrong request o
   }
   t.diagnostic(JSON.stringify(totals));
   for (const [name, value] of Object.entries(totals)) assert.ok(value > 50, `${name}: ${value}`);
+});
+
+// US-073. SR-47; TR-01.
+const reviewed = { v: 11, id: 1, result: { comparison: "demo-a", generation: 1, scopes: ["session:read", "diff:read", "review:send"], review: { remaining: 7200 } } };
+const commentedLine = { fileId: "f1", side: "new", first: 1, last: 2 };
+
+test("a choice of lines needs the scope, waits for nothing and has only the lines", () => {
+  const without = setup();
+  without.summary(); without.manifest();
+  const before = without.posted.length;
+  without.channel.raw.choose(commentedLine);
+  assert.equal(without.posted.length, before);
+
+  const viewer = setup();
+  viewer.reply(reviewed); viewer.manifest();
+  assert.equal(viewer.posted.at(-1).op, "diff:detail");
+  viewer.channel.raw.choose({ ...commentedLine, text: "never sent" });
+  assert.deepEqual(JSON.parse(JSON.stringify(viewer.posted.at(-1))), { v: 1, kind: "choose", ...commentedLine });
+  viewer.posted.pop();
+  viewer.detail();
+  assert.equal(viewer.callbacks.includes("closed"), false, "the request that ran is still answered");
+});
+
+test("the lines with a comment come at any time, but only with the scope and in their shape", () => {
+  const message = { v: 1, kind: "comments", places: [commentedLine] };
+  const viewer = setup();
+  viewer.reply(reviewed); viewer.manifest();
+  viewer.reply(message);
+  assert.deepEqual(JSON.parse(JSON.stringify(viewer.commented)), [[commentedLine]]);
+  viewer.detail();
+  assert.equal(viewer.callbacks.includes("closed"), false);
+  viewer.reply({ ...message, places: [{ ...commentedLine, text: "x" }] });
+  assert.equal(viewer.callbacks.at(-1), "closed");
+
+  const without = setup();
+  without.summary(); without.manifest();
+  without.reply(message);
+  assert.equal(without.commented.length, 0);
+  assert.equal(without.callbacks.at(-1), "closed");
 });

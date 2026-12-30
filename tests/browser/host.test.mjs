@@ -25,7 +25,7 @@ function jsonResponse(result) {
   }) } };
 }
 
-async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", rpc, globals = {}, session, historyState = null } = {}) {
+async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", rpc, globals = {}, session, historyState = null, panels } = {}) {
   const handlers = {};
   const frameHandlers = {};
   const sent = [];
@@ -44,12 +44,13 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
   const frameWindow = { postMessage: (data, origin) => sent.push({ data, origin }) };
   const page = {
     addEventListener: (name, handler) => { handlers[name] = handler; },
+    removeEventListener: (name, handler) => { if (handlers[name] === handler) delete handlers[name]; },
   };
   const container = { append(value) { frame = value; } };
   const ctx = {
     document: {
-      getElementById: name => name === "status" ? status : name === "shared" ? shared : form[name] ?? container,
-      createElement: () => ({
+      getElementById: name => name === "status" ? status : name === "shared" ? shared : panels && name !== "viewer" ? panels[name] ??= panelElement() : form[name] ?? container,
+      createElement: name => name !== "iframe" ? panelElement() : ({
         contentWindow: frameWindow,
         setAttribute(name, value) { this[name] = value; },
         addEventListener(name, handler) { frameHandlers[name] = handler; },
@@ -102,6 +103,7 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
     message: (data, ports = [], source = frameWindow, origin = "null") =>
       handlers.message({ data, ports, source, origin }),
     unload: () => handlers.pagehide(),
+    get asksBeforeLeaving() { return handlers.beforeunload !== undefined; },
     changeHash: () => { location.hash = "#ticket=" + ticket; handlers.hashchange?.(); },
     show: persisted => handlers.pageshow?.({ persisted }),
     // Only the latest timer, which is the pause while a request has a limit.
@@ -118,6 +120,9 @@ async function setup({ fragment = "#ticket=" + ticket, hostname = "127.0.0.1", r
     },
   };
 }
+
+// An element of the panels of a review. It keeps only what the page sets.
+const panelElement = () => ({ hidden: true, textContent: "", value: "", setAttribute(name, value) { this[name] = value; }, getAttribute(name) { return this[name] ?? null; }, focus() {}, append() {}, replaceChildren(...items) { this.items = items; } });
 
 function port() {
   const messages = [];
@@ -326,10 +331,10 @@ async function respond(detail, ...pages) {
   return connected({ detail, pages });
 }
 const both = ["session:read", "diff:read"];
-async function connected({ detail, pages, scopes = both, refreshes = [], context }) {
-  const host = await setup({ rpc: options => {
+async function connected({ detail, pages, scopes = both, refreshes = [], context, review, panels, globals, session }) {
+  const host = await setup({ panels, globals, session, rpc: options => {
     const call = JSON.parse(options.body);
-    const result = call.op === "session:read" ? { comparison: "demo-a", generation: 1, scopes } :
+    const result = call.op === "session:read" ? { comparison: "demo-a", generation: 1, scopes, ...review && { review } } :
       call.op === "diff:manifest" ? pages.shift() : call.op === "diff:refresh" ? refreshes.shift() :
       call.op === "context:read" ? { id: "demo-a", generation: call.generation, fileId: call.fileId, start: call.start, context: context(call) } :
       { id: "demo-a", generation: call.generation, fileId: call.fileId, detail: detail(call) };
@@ -1747,4 +1752,187 @@ test("the field for the code is no form and is hidden at the start", async () =>
   assert.match(html, /<input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" /);
   assert.match(html, /<p id="code-note" role="alert"><\/p>/);
   assert.equal(/<form|\bname="code"/.test(html), false);
+});
+
+// US-073: comments of a reviewer. SR-44, SR-47; TR-01 to TR-03. The browsers check
+// the panels themselves in review.mjs.
+const reviewScopes = [...both, "review:send"];
+async function reviewing({ remaining = 7200, answer = () => jsonResponse({ received: true }) } = {}) {
+  const panels = {}, asked = [];
+  const run = await connected({
+    panels, scopes: reviewScopes, review: { remaining }, detail: () => fixture[0].detail,
+    pages: [{ id: "demo-a", text: "Synthetic comparison A", generation: 1, listed: true, total: demoFiles.length, after: 0, files: demoFiles }],
+    session: async (path, body, options) => {
+      if (path === "/api/session/redeem") return jsonResponse({ token });
+      asked.push({ path, body, headers: options.headers });
+      return answer(body, options);
+    },
+  });
+  await run.manifest(0);
+  await run.detail("f1");
+  const rows = fixture[0].detail.hunks.flatMap(hunk => hunk.rows);
+  const line = rows.find(row => row.new !== null).new;
+  const place = { fileId: "f1", side: "new", first: line, last: line };
+  return { ...run, panels, asked, rows, place,
+    choose: (change = {}) => run.channel.request({ v: 1, kind: "choose", ...place, ...change }),
+    press: id => panels[id].onclick({ currentTarget: panels[id] }),
+    write(id, text) { panels[id].value = text; panels[id].oninput(); },
+    async save(text) { this.write("comment-text", text); this.press("comment-save"); await tick(); },
+  };
+}
+
+test("a choice of lines opens the panel, and the viewer gets only places", async () => {
+  const run = await reviewing();
+  assert.equal(run.panels["review-bar"].hidden, false);
+  const before = run.channel.messages.length;
+  await run.choose();
+  assert.equal(run.panels["comment-panel"].hidden, false);
+  assert.ok(run.panels["comment-place"].textContent.endsWith(`new line ${run.place.first}`));
+  assert.equal(run.channel.messages.length, before, "a choice has no reply");
+  // A valid choice while a panel is open is ignored, however many come.
+  for (let at = 0; at < 1000; at++) await run.choose();
+  await run.save("Secret words");
+  assert.deepEqual(JSON.parse(JSON.stringify(run.channel.messages.slice(before))), [{ v: 1, kind: "comments", places: [run.place] }]);
+  assert.equal(run.channel.closed, false);
+  assert.equal(run.asked.length, 0, "nothing is sent without the person");
+});
+
+test("a choice that no person can have made ends the page", async () => {
+  const attempts = [{ v: 2 }, { fileId: "f2" }, { fileId: "f999" }, { fileId: "x" }, { side: "both" }, { first: 0 }, { first: 99999, last: 99999 }, { last: 99999 }, { last: 0 }, { text: "I approve" }, { kind: "comments" }, { kind: "send" }];
+  for (const change of attempts) {
+    const run = await reviewing();
+    await run.choose(change);
+    denied(run, 4, JSON.stringify(change));
+    assert.equal(run.panels["comment-panel"].hidden, true);
+  }
+  // Also while a panel is open, and also with a port.
+  const open = await reviewing();
+  await open.choose();
+  await open.choose({ first: 99999, last: 99999 });
+  denied(open, 4);
+  const transferred = await reviewing();
+  await transferred.channel.onmessage({ data: { v: 1, kind: "choose", ...transferred.place }, ports: [{ close() {} }] });
+  denied(transferred, 4);
+});
+
+test("without the scope there is no panel, and a choice is a violation", async () => {
+  const run = await paged(page(0, 2, 2));
+  await run.manifest(0);
+  await run.detail("f1");
+  await run.channel.request({ v: 1, kind: "choose", fileId: "f1", side: "new", first: 1, last: 1 });
+  denied(run, 4);
+});
+
+test("a session that says the scope without the time, or the time without the scope, is refused", async () => {
+  for (const [scopes, review] of [[reviewScopes, undefined], [both, { remaining: 5 }], [[...reviewScopes, "diff:refresh"], { remaining: 5 }]]) {
+    const run = await connected({ detail: () => ({}), pages: [], scopes, review, panels: {} });
+    denied(run, 2);
+  }
+});
+
+test("Send makes one request with the comments, and a request of the viewer waits for it", async () => {
+  let release;
+  const run = await reviewing({ answer: () => new Promise(resolve => { release = () => resolve(jsonResponse({ received: true })); }) });
+  await run.choose();
+  await run.save("One \ud800");
+  run.press("review-open");
+  run.write("general-text", "  \n");
+  run.press("send-button");
+  run.press("send-button");
+  await tick();
+  assert.deepEqual(run.asked, [{ path: "/api/review", headers: run.asked[0].headers, body: { v: 11, resource: "demo-a", generation: 1, comments: [{ ...run.place, text: "One \ufffd" }], general: null } }]);
+  assert.equal(run.asked[0].headers.Authorization === "Bearer " + token, true);
+  const calls = run.host.calls.length;
+  const reading = run.detail("f1");
+  await tick();
+  assert.equal(run.host.calls.length, calls, "the backend has one request at a time");
+  release();
+  await reading;
+  await tick();
+  assert.equal(run.host.calls.length, calls, "after the end nothing is read");
+  assert.equal(run.panels["ended-title"].textContent, "Feedback sent");
+  assert.ok(run.panels["ended-text"].value.includes("One"));
+});
+
+test("each answer to the feedback has its own words, and nothing is sent again by itself", async () => {
+  const status = code => () => ({ ok: false, status: code });
+  for (const [answer, note, title] of [
+    [status(400), /refused the feedback/], [status(413), /refused the feedback/], [status(503), /still busy/],
+    [() => { throw new TypeError("network"); }, /not known whether/], [status(500), /not known whether/],
+    [() => jsonResponse({ received: false }), /not known whether/], [() => jsonResponse({ received: true, more: 1 }), /not known whether/],
+    [status(403), undefined, "The feedback was not sent"],
+  ]) {
+    const run = await reviewing({ answer });
+    await run.choose();
+    await run.save("Kept");
+    run.press("review-open");
+    run.press("send-button");
+    await tick(); await tick();
+    assert.equal(run.asked.length, 1);
+    if (title) {
+      assert.equal(run.panels["ended-title"].textContent, title);
+      assert.ok(run.panels["ended-text"].value.endsWith("Kept"));
+    } else {
+      assert.match(run.panels["send-note"].textContent, note);
+      assert.equal(run.host.removed, false);
+      run.press("send-button");
+      await tick(); await tick();
+      assert.equal(run.asked.length, 2, "the person can send again");
+    }
+  }
+});
+
+test("the page asks before a reload only while something unsent exists", async () => {
+  const run = await reviewing();
+  const asks = () => run.host.asksBeforeLeaving;
+  assert.equal(asks(), false);
+  await run.choose();
+  assert.equal(asks(), false, "an open panel is nothing to lose");
+  run.write("comment-text", "x");
+  assert.equal(asks(), true);
+  run.write("comment-text", " ");
+  assert.equal(asks(), false);
+  await run.save("Saved");
+  assert.equal(asks(), true);
+  await run.choose();
+  run.press("comment-remove");
+  assert.equal(asks(), false);
+  run.press("review-open");
+  run.write("general-text", "General");
+  assert.equal(asks(), true);
+  run.host.unload();
+  assert.equal(asks(), false, "not after the end");
+  assert.ok(run.panels["ended-text"].value.endsWith("General"));
+});
+
+test("the warning comes ten minutes before the end", async () => {
+  for (const [remaining, delay] of [[7200, 6600_000], [601, 1000], [600, 0], [5, 0]]) {
+    const run = await reviewing({ remaining });
+    assert.ok(run.host.delays.includes(delay) && run.host.delays.includes(remaining * 1000), String(remaining));
+  }
+});
+
+test("a comment and the whole request have their limits", async () => {
+  const run = await reviewing();
+  await run.choose();
+  run.write("comment-text", "x".repeat(4000));
+  assert.equal(run.panels["comment-save"]["aria-disabled"], "false");
+  run.write("comment-text", "x".repeat(4001));
+  assert.equal(run.panels["comment-save"]["aria-disabled"], "true");
+  assert.equal(run.panels["comment-room"].textContent, "1 byte too long");
+  // JSON writes this character with six bytes, so three texts fill the request.
+  const long = "\u0001".repeat(4000);
+  await run.save(long);
+  const old = run.rows.find(row => row.old !== null).old;
+  await run.choose({ side: "old", first: old, last: old });
+  await run.save(long);
+  run.press("review-open");
+  run.write("general-text", long);
+  assert.match(run.panels["general-room"].textContent, /^[\d,]+ bytes too long$/);
+  assert.equal(run.panels["send-button"]["aria-disabled"], "true");
+  run.press("send-button");
+  await tick();
+  assert.equal(run.asked.length, 0);
+  run.write("general-text", long.slice(0, 2000));
+  assert.equal(run.panels["send-button"]["aria-disabled"], "false");
 });

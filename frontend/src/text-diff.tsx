@@ -1,8 +1,9 @@
 // The rows of a text diff, unified or side by side.
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText } from "./contract";
+import { byteLength, displayText, linePieces, type ChangedFunction, type Edge, type Outline, type Reason, type Row, type Cut, type JoinedText, type Place } from "./contract";
 import { choicesOf, findGaps, nextLines, type Choice, type Gap, type ShownContext } from "./context";
+import { buttonName, keepStop, markLines, type Line } from "./line-choice";
 import { createMarker, type PageMarks, type Range } from "./marks";
 import { countWords, covers, innermost, loadedFunctions, nameGaps } from "./outline";
 import { lineNumbers, shownRows, visibleTop } from "./panel";
@@ -56,15 +57,21 @@ function FunctionName({ value }: { value: ChangedFunction }) {
   return <span class="function-name">{displayText(value.name)}(){value.container && <> <span class="function-container">{displayText(value.container)}</span></>}</span>;
 }
 
+// In a review, a number is a button. Its listener is that of the panel.
+function lineNumber(side: "old" | "new", line: number | null | undefined, review: boolean) {
+  if (!line) return "";
+  return review ? <button type="button" class="line-button" tabIndex={-1} aria-label={buttonName(side, line)}>{line}</button> : line;
+}
+
 // The rows that stand where one page stands. A loaded page never changes, so it
 // is rendered again only when the order or marks of its rows change.
-function Rows({ rows, marks }: { rows: Row[]; marks?: PageMarks }) {
+function Rows({ rows, marks, review }: { rows: Row[]; marks?: PageMarks; review: boolean }) {
   return useMemo(() => <>{rows.map((row, index) => <div key={rowKey(row)} role="row" class={`diff-row ${row.kind}`}>
-    <span role="cell" class="line-number old-number">{row.old ?? ""}</span>
-    <span role="cell" class="line-number new-number">{row.new ?? ""}</span>
+    <span role="cell" class="line-number old-number">{lineNumber("old", row.old, review)}</span>
+    <span role="cell" class="line-number new-number">{lineNumber("new", row.new, review)}</span>
     <span role="cell" class="line-mark" aria-label={row.kind}>{rowMarks[row.kind]}</span>
     <code role="cell" class="line-text"><LineText row={row} marks={marks?.[index]} /></code>
-  </div>)}</>, [rows, marks]);
+  </div>)}</>, [rows, marks, review]);
 }
 
 const sides = ["old", "new"] as const;
@@ -73,12 +80,12 @@ const changes = { context: undefined, addition: "added", deletion: "removed" } a
 const columns = ["Old line number", "Old change", "Old code", "New line number", "New change", "New code"];
 
 // The three cells of one side. A side without a row here is shown as empty.
-function SideCells({ side, cell }: { side: Side; cell?: Cell }) {
+function SideCells({ side, cell, review }: { side: Side; cell?: Cell; review: boolean }) {
   const row = cell?.row;
   const kind = row ? row.kind : "empty";
   const column = side === "old" ? 1 : 4;
   return <>
-    <span role="cell" aria-colindex={column} data-side={side} class={`line-number ${side}-number ${kind}`}>{row?.[side] ?? ""}</span>
+    <span role="cell" aria-colindex={column} data-side={side} class={`line-number ${side}-number ${kind}`}>{lineNumber(side, row?.[side], review)}</span>
     <span role="cell" aria-colindex={column + 1} data-side={side} class={`line-mark ${kind}`} aria-label={row && changes[row.kind]}>{row && rowMarks[row.kind]}</span>
     <code role="cell" aria-colindex={column + 2} data-side={side} class={`line-text ${kind}`}>{cell && <LineText {...cell} />}</code>
   </>;
@@ -86,12 +93,12 @@ function SideCells({ side, cell }: { side: Side; cell?: Cell }) {
 
 // Rows of the side by side view that change together. A unit that stays the same
 // is not rendered again.
-function SplitUnit({ unit }: { unit: Unit }) {
+function SplitUnit({ unit, review }: { unit: Unit; review: boolean }) {
   return useMemo(() => <>
     {unit.lines.map(line => line.full ?
-      <div key={rowKey(line.full.row)} role="row" class="split-row full"><SideCells side={line.full.row.kind === "deletion" ? "old" : "new"} cell={line.full} /></div> :
-      <div key={`${line.old ? rowKey(line.old.row) : ""}|${line.new ? rowKey(line.new.row) : ""}`} role="row" class="split-row">{sides.map(side => <SideCells key={side} side={side} cell={line[side]} />)}</div>)}
-  </>, [unit]);
+      <div key={rowKey(line.full.row)} role="row" class="split-row full"><SideCells side={line.full.row.kind === "deletion" ? "old" : "new"} cell={line.full} review={review} /></div> :
+      <div key={`${line.old ? rowKey(line.old.row) : ""}|${line.new ? rowKey(line.new.row) : ""}`} role="row" class="split-row">{sides.map(side => <SideCells key={side} side={side} cell={line[side]} review={review} />)}</div>)}
+  </>, [unit, review]);
 }
 
 const failures: Record<Reason, string> = {
@@ -155,7 +162,7 @@ function GapRow({ gap, name, value, whole, allowed, loading, wait, show }: { gap
 
 // The rows of the diff with the gaps around its hunks. Every part has a key that
 // stays the same when lines or pages are added, so only new parts are rendered.
-type Gaps = { gaps: (Gap | undefined)[]; names: (number | undefined)[]; functions: ChangedFunction[]; showing: Omit<Showing, "span"> & { span: (gap: number, first: number, last: number) => void } };
+type Gaps = { review: boolean; gaps: (Gap | undefined)[]; names: (number | undefined)[]; functions: ChangedFunction[]; showing: Omit<Showing, "span"> & { span: (gap: number, first: number, last: number) => void } };
 
 function withGaps({ gaps, names, functions, showing: { span, ...showing } }: Gaps, hunks: ComponentChildren[], lines: (rows: Row[]) => ComponentChildren) {
   // What shows the whole function that a row names, on the new side.
@@ -179,7 +186,7 @@ function withGaps({ gaps, names, functions, showing: { span, ...showing } }: Gap
 }
 
 function UnifiedRows({ pieces, ...gaps }: { pieces: Piece[][] } & Gaps) {
-  const part = ({ key, rows, marks }: Piece) => <Rows key={rowKey(key)} rows={rows} marks={marks} />;
+  const part = ({ key, rows, marks }: Piece) => <Rows key={rowKey(key)} rows={rows} marks={marks} review={gaps.review} />;
   return <div class="diff-table"><div class="diff-rows" role="table" aria-label="Unified diff lines">
     {withGaps(gaps, pieces.map(pieces => pieces.map(part)), rows => part({ key: rows[0], rows }))}
   </div></div>;
@@ -189,7 +196,7 @@ function SplitRows({ detail: { hunks, rest }, units, ...gaps }: { detail: Joined
   // Numbers from 10,000 need wider columns.
   const last = hunks[hunks.length - 1];
   const wide = Math.max(last.oldStart + last.oldCount, last.newStart + last.newCount) + rest > 10000;
-  const part = (unit: Unit) => <SplitUnit key={rowKey(unit.first)} unit={unit} />;
+  const part = (unit: Unit) => <SplitUnit key={rowKey(unit.first)} unit={unit} review={gaps.review} />;
   return <div class={wide ? "diff-table split wide-numbers" : "diff-table split"}>
     <div class="diff-rows" role="table" aria-label="Side by side diff lines" aria-colcount={columns.length}>
       <div role="row" class="column-names">{columns.map(name => <span key={name} role="columnheader">{name}</span>)}</div>
@@ -294,11 +301,15 @@ function useGapFocus(gaps: (Gap | undefined)[], loading: boolean, { show, span }
 }
 
 // `whole` is for an added or deleted file.
-type Props = { id: string; detail: JoinedText; context?: ShownContext; loading: boolean; more: (event: MouseEvent) => void; split: boolean; whole: boolean } & Omit<Showing, "loading">;
+type Props = { id: string; detail: JoinedText; context?: ShownContext; loading: boolean; more: (event: MouseEvent) => void; split: boolean; whole: boolean } & Omit<Showing, "loading"> & Reviewing;
+
+/** `places` are the commented lines of this file, only in a review. A range can
+ * begin at `start`. */
+export type Reviewing = { places?: readonly Place[]; start?: Line };
 
 // The shown unchanged lines are only joined here. Everything that belongs to the
 // diff, such as its marks and counts, comes from the diff alone.
-export function TextDiff({ id, detail, context, loading, more, split, whole, allowed, wait, show, span }: Props) {
+export function TextDiff({ id, detail, context, loading, more, split, whole, allowed, wait, show, span, places, start }: Props) {
   const marker = useMemo(createMarker, []);
   const layout = useMemo(createSplitLayout, []);
   const marks = useMemo(() => marker(detail), [detail]);
@@ -308,8 +319,15 @@ export function TextDiff({ id, detail, context, loading, more, split, whole, all
   const gaps = useMemo(() => findGaps(detail, context), [detail, context]);
   const { names, loaded } = useMemo(() => ({ names: nameGaps(detail, gaps), loaded: loadedFunctions(detail, gaps) }), [detail, gaps]);
   const { content, ...asking } = useGapFocus(gaps, loading, { show, span });
+  const review = places !== undefined;
+  // Also for rows that were added or replaced.
+  useLayoutEffect(() => {
+    if (!places || !content.current) return;
+    keepStop(content.current);
+    markLines(content.current, places, start);
+  }, [places, start, pieces, units, gaps]);
   if (detail.hunks.length === 0) return <div class="notice"><h3>Empty file</h3><p>No text lines to display.</p></div>;
-  const shared = { gaps, names, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, ...asking } };
+  const shared = { review, gaps, names, functions: detail.outline?.functions ?? noFunctions, showing: { allowed, loading, wait, ...asking } };
   return <>
     {detail.outline && <FunctionList outline={detail.outline} loaded={loaded} />}
     <div ref={content}>{units ? <SplitRows detail={detail} units={units} {...shared} /> : <UnifiedRows pieces={pieces!} {...shared} />}</div>

@@ -1,5 +1,6 @@
-import { exact, validRequest, validReply, createListAssembly, createDetailAssembly, limits } from "./contract";
+import { exact, validRequest, validReply, validChoose, createListAssembly, createDetailAssembly, limits } from "./contract";
 import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } from "./device-key";
+import { createReview } from "./review";
 
 (() => {
   "use strict";
@@ -35,6 +36,13 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
   let pending;
   let session;
   let list;
+  // Only in a session that can send feedback.
+  let review;
+  // The request of the viewer that runs, and the one that sends the feedback. The
+  // backend works on one at a time, so each waits for the other.
+  let working;
+  let sending;
+  let held = false;
   // Gives the typed code to the page while it waits for one.
   let giveCode;
   // "code" from the question for the code until it was accepted. The browser keeps
@@ -73,6 +81,7 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
     confirmation.hidden = true;
     giveCode?.();
     status.textContent = message;
+    review?.ended();
   }
 
   // For an end that a reload can repair, if this page has a key.
@@ -172,9 +181,59 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
     return true;
   }
 
+  // Only the panels of this page call this. No message of the viewer does.
+  async function sendFeedback(body) {
+    try {
+      await working;
+    } catch {
+      // Whoever asked for it ends the page.
+    }
+    if (state !== "connected") return "denied";
+    try {
+      const reply = await post("/api/review", body, "Bearer " + token);
+      if (reply === null) return "denied";
+      return exact(reply, ["received"]) && reply.received === true ? "received" : "unknown";
+    } catch (error) {
+      return error?.status === 503 ? "busy" : [400, 413].includes(error?.status) ? "refused" : "unknown";
+    }
+  }
+
+  function startReview() {
+    const channel = port;
+    review = createReview({
+      session,
+      // A shared session cannot send feedback yet (US-074).
+      continues: false,
+      post: body => sending = sendFeedback(body).finally(() => { sending = undefined; }),
+      mark: places => { if (port === channel) channel.postMessage({ v: 1, kind: "comments", places }); },
+      focusViewer: () => iframe?.focus(),
+      end: message => revoke(message),
+    });
+  }
+
+  // What the page of a review keeps from a reply that goes to the viewer.
+  function learn(request, result) {
+    if (request.op === "session:read" && !review && result.scopes.includes("review:send")) startReview();
+    if (!review) return;
+    if (request.op === "diff:manifest") review.list(result.files);
+    if (request.op === "diff:detail" && result.detail.kind === "text") for (const { rows } of result.detail.hunks) review.learn(request.fileId, rows);
+    if (request.op === "context:read" && result.context.kind === "lines") review.learn(request.fileId, result.context.rows);
+  }
+
   async function onRequest(event, channel) {
     for (const unexpected of event.ports) unexpected.close();
     if (state !== "connected" || port !== channel) return;
+    // Lines that a person chose for a comment. Every other message is a request.
+    if (review && event.ports.length === 0 && validChoose(event.data)) {
+      if (!review.choose(event.data)) revoke("Viewer request denied. Start a new Between invocation.");
+      return;
+    }
+    if (sending && !held) {
+      held = true;
+      await sending;
+      held = false;
+      if (state !== "connected" || port !== channel) return;
+    }
     if (event.ports.length !== 0 || pending || !validRequest(event.data)) {
       revoke("Viewer request denied. Start a new Between invocation.");
       return;
@@ -215,13 +274,15 @@ import { claimKey, deleteKey, deleteKeys, loadKey, obtainKey, signChallenge } fr
     else if (op === "diff:detail" && after === 0) positions.set(fileId, { open, pages: createDetailAssembly() });
     try {
       // The viewer waits a second longer than this limit, which covers every attempt.
-      const reply = await post("/api/rpc", request, "Bearer " + token, { limit: request.op === "diff:refresh" ? refreshTimeoutMs : timeoutMs, patient: shared });
+      working = post("/api/rpc", request, "Bearer " + token, { limit: request.op === "diff:refresh" ? refreshTimeoutMs : timeoutMs, patient: shared });
+      const reply = await working;
       if (state !== "connected" || port !== channel) return;
       if (reply === null) {
         // Also when another page of this browser continued the session.
         revoke("Request denied or session expired. Start a new Between invocation.", deleteOwn);
       } else if (validReply(reply, request, file || undefined, gap) && follows(request, reply.result)) {
         if (request.op === "session:read") session = reply.result;
+        learn(request, reply.result);
         channel.postMessage(reply);
       } else {
         revoke("Invalid backend response. Start a new Between invocation.");
