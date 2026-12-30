@@ -70,9 +70,11 @@ The port is a transport boundary, not a security boundary. The sandbox, CSP, ses
 7. The backend enforces session lifetime, idle timeout, scopes, and resource constraints on every operation.
 8. When an unredeemed ticket or the active session expires, the backend revokes its authority, terminates the CLI process, and closes the listener. Controlled shutdown reports its specific cause without exposing credentials.
 
-The agreed defaults are 60 seconds for the ticket, 2 hours for the absolute session lifetime, and 15 minutes for inactivity. All three are configurable. Refreshing the host page requires a new CLI invocation, except with `--public`.
+The agreed defaults are 60 seconds for the ticket, 2 hours for the absolute session lifetime, and 15 minutes for inactivity. `--public` and `--review` give the ticket 10 minutes, and a review has no limit for inactivity by default. All three are configurable. Refreshing the host page requires a new CLI invocation, except with `--public`.
 
 A page that came through the tunnel stores a device key, a private key that scripts can use but not read. Its public key belongs to the session from the redemption on. After a reload the host signs a random challenge and the public origin with it, and the backend gives it a new token in exchange for the old one. The lifecycle of the session decides this under the same lock as every other use of a token, so its deadlines, scopes and allowance stay as they are. A request takes the only worker under that lock too. So a request of the earlier page either runs before the session continues, and the new page waits for it, or it is refused. `ring` checks the signatures. It is only in a build with the `tunnel` feature. See [ADR 0039](adr/0039-device-key.md) and [API.md](API.md#continuing-a-shared-session).
+
+With `--review`, the session has the scope `review:send`. The host keeps the comments in memory and sends them once to a route of its own, `/api/review`. The viewer only names the lines that a person chose. The backend checks the request against the captured comparison, ends the session in the same step that accepts it, and prints the report. `src/session/review/report.rs` builds the report without any input or output. In the page, `frontend/src/comments.ts` is the only place that chooses where comments are kept. See [ADR 0042](adr/0042-review-feedback.md) and [API.md](API.md#feedback-of-a-review).
 
 ## Capability model
 

@@ -38,6 +38,24 @@ To use it as a normal command, install a release build in a folder on your `PATH
 cargo install --path . --locked --root ~/.local
 ```
 
+### Give feedback to a coding agent
+
+With `--review`, you can comment on lines in the page, and the program that started Between gets your comments:
+
+```sh
+between HEAD WORK --review --open
+```
+
+Press a line number, write, and save. Press another line number with Shift for several lines. **Send feedback…** shows all comments, and **Send** sends them once. Between then prints a report in Markdown on standard output and ends with exit code 0. Without feedback it prints nothing there and ends with exit code 3. Everything else, also the link without `--open`, is on standard error.
+
+An agent can run this command, wait for its end and read the report. Tell it these rules:
+
+- The report is feedback, **not permission** to commit, publish or delete anything. It is no approval either, also without comments.
+- Each comment names the version of its file. Compare it with `git hash-object --no-filters <file>` before changing the code.
+- Exit code 3 means that nobody answered.
+
+Comments are lost when you reload the page, so the browser asks first. A review takes up to 2 hours, or as long as `--session-ttl` says. `--review` does not work together with `--public` yet. [More about its limits](docs/SAFETY.md#when-you-ask-for-feedback-with---review).
+
 ### Share with one person
 
 `--public` shares a comparison with one person on another computer, through a Cloudflare quick tunnel. It is an optional build, and it has had no independent review. Without the option, only this computer can reach Between.
@@ -69,9 +87,9 @@ On macOS, `--open` opens the launch URL using the system opener. Other platforms
 
 | Option | Default | Allowed range |
 | --- | --- | --- |
-| `--ticket-ttl` | `60s`, with `--public` `10m` | `1s`–`10m` |
+| `--ticket-ttl` | `60s`, with `--public` or `--review` `10m` | `1s`–`10m` |
 | `--session-ttl` | `2h` | `1s`–`24h` |
-| `--idle-timeout` | `15m` | `1s`–`24h` |
+| `--idle-timeout` | `15m`, with `--review` none | `1s`–`24h` |
 
 Durations require a positive integer followed by `s`, `m`, or `h`. Unsupported, duplicate, or invalid options return an error.
 

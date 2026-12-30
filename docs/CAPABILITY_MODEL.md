@@ -22,7 +22,7 @@ Selecting a comparison grants the standard read capabilities supported by the vi
 | `diff:read` | Read the authorized comparison, including its changed files and hunks. | M0 synthetic, M1–M2 real |
 | `diff:refresh` | Re-capture an authorized mutable comparison within its existing resource constraints. | M1 backend, M3 viewer |
 | `context:read` | Read hidden unchanged lines of a changed text file of the authorized comparison, within a rate limit. | M2 |
-| `review:send` | Send comments on lines of the authorized comparison once, within size limits. Only with `--review`. Being built. | [US-073](stories/US-073.md) |
+| `review:send` | Send comments on lines of the authorized comparison once, within size limits. Only with `--review`, for a local comparison of a repository, and never together with `diff:refresh`. | [US-073](stories/US-073.md) |
 
 The agreed default grant policy covers these standard viewer operations as each becomes available. Their requests must remain within the selected comparison and current session.
 

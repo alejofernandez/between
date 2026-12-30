@@ -668,6 +668,8 @@ mod tests {
                     assert!(matches!(result, Err(Error::Denied)), "{json}");
                 }
                 "refresh_reply" | "context_reply" => {}
+                // Not an RPC. Parsed in review/tests.rs.
+                "review" => {}
                 other => panic!("unknown example: {other}"),
             }
         }

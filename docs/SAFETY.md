@@ -11,6 +11,8 @@ A short explanation for people who use Between. The [threat model](THREAT_MODEL.
 
 The page first receives the changed lines and three lines around them. When you press a button to show more, it also receives those unchanged lines, only from files that changed.
 
+With `--review`, the page can also send comments back once. Between prints them and ends. See [below](#when-you-ask-for-feedback-with---review).
+
 It never changes your repository. It does not run Git, hooks, filters or any other program from the repository. Between itself has no telemetry. It makes no connections to the internet, except when you [share with `--public`](#when-you-share-with---public).
 
 `WORK` includes new files that Git does not ignore. Such a file can contain something you never meant to commit, such as a password.
@@ -21,16 +23,23 @@ Repository content is treated as hostile, even in a repository you trust.
 
 | Risk | Protection |
 | --- | --- |
-| Another website or device reaches Between | It listens only on this computer, at a random port. The link works once and expires after a minute if it is not used. Every later read needs a secret that the diff viewer never receives. `--public` is different, see below |
+| Another website or device reaches Between | It listens only on this computer, at a random port. The link works once and expires after a minute if it is not used, with `--review` after 10 minutes. Every later read needs a secret that the diff viewer never receives. `--public` is different, see below |
 | Code in a file runs in the page | Content is inserted as text only. The browser is told to refuse any script that is not part of Between |
 | A script runs anyway | It is confined to the viewer, which can ask only for the comparison you opened. It cannot read other files, change the repository or reach other websites' data |
 | A link in the repository points to another file | It is shown as text and never followed |
 | A script collects the rest of your changed files | Unchanged lines are sent only on request and at a limited rate: 2,000 at once and then 5 each second. After repeated attempts the waits grow, and the session can end. This slows a script down. It does not stop one that is patient |
 | A damaged or enormous repository | Sizes, counts and times are limited. Between stops with an error instead of guessing |
 
-A session ends when you press Ctrl+C, after 15 minutes without use, or after 2 hours.
+A session ends when you press Ctrl+C, after 15 minutes without use, or after 2 hours. With `--review` it ends when the feedback was sent, and not because of a pause.
 
 Automated tests cover these protections with invented repositories, in the engines behind Chrome, Firefox and Safari. Tests can show that a known attack fails. They cannot prove that no attack exists.
+
+## When you ask for feedback with `--review`
+
+- **Feedback is not permission.** The report says so, but Between does not control the program that reads it. If a coding agent reads it, the permissions of the agent are your protection.
+- **Text can still persuade.** Between marks what is a quotation, and writes hidden characters visibly. A comment or a line of code can still contain instructions, and an agent may follow them.
+- **The code can have changed since.** The report has the version of each file and quotes its lines, so that the reader can compare.
+- **Comments are only in the open page.** Reloading or closing it loses them, and the browser asks first. When the session ends, the page keeps the text so that you can copy it.
 
 ## When you share with `--public`
 

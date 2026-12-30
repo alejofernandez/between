@@ -28,22 +28,23 @@ The server listens on a random port of `127.0.0.1`, over HTTP/1.1, and closes ea
 | `GET /viewer` | Viewer page, loaded in the sandboxed iframe |
 | `GET /host.js`, `/viewer.js`, `/style.css` | Embedded assets |
 | `POST /api/session/redeem` | Exchange the launch ticket for a session token |
-| `POST /api/rpc` | Every other operation |
+| `POST /api/rpc` | Every operation of the viewer |
+| `POST /api/review` | [Send feedback](#feedback-of-a-review) once, only in a session with `--review` |
 
-Every request must have the exact `Host` of the server and no query string. Both `POST` routes also need:
+Every request must have the exact `Host` of the server and no query string. All `POST` routes also need:
 
 - `Origin` equal to the server's own origin;
 - `Content-Type: application/json`, without parameters;
-- a JSON object of at most 16 KiB with exactly the documented fields. Unknown or missing fields are rejected.
+- a JSON object of at most 16 KiB, or 64 KiB for `/api/review`, with exactly the documented fields. Unknown or missing fields are rejected.
 
-`/api/rpc` also needs `Authorization: Bearer <token>`.
+`/api/rpc` and `/api/review` also need `Authorization: Bearer <token>`.
 
 ### Public mode
 
 `--public` exists only in a build with the `tunnel` feature. It is optional until an independent review. Between then listens on no port. Requests arrive through a tunnel from Cloudflare over HTTP/2, and pass through the same checks as above, with these differences:
 
 - The only authority is the name of the tunnel, `<label>.trycloudflare.com`, and the only origin is `https://` with that name. Loopback names are refused. Headers that the edge adds give no authority.
-- The session never has `diff:refresh`, for any endpoints.
+- The session never has `diff:refresh`, for any endpoints. It never has `review:send` either, so `/api/review` always answers `403`.
 - A page can [continue its session](#continuing-a-shared-session) after a reload. Two more routes, `POST /api/session/challenge` and `POST /api/session/continue`, exist only here. A local session answers `404` to them, and its policy does not list them.
 - Every `POST` proves itself in its headers before its body is read, see below.
 - The answer to a request for a static file never waits for a body. If a body is announced with `Content-Length`, or a part of it is already there, the answer is `400`. Otherwise the file is sent, and a body that comes later is not read. A loopback connection knows whether there is a body, and always refuses it.
@@ -87,9 +88,42 @@ Errors carry no detail, so that they reveal nothing about the session or the rep
 | `413`, `431` | Body or headers too large |
 | `429` | With `--public` only: too many requests for the static files. `Retry-After` has the seconds to wait |
 | `500` | Internal error while building a response |
-| `503` | With `--public` only: no place for the request, no session yet, a session that stopped, or a valid request to [continue](#continuing-a-shared-session) while another request still runs |
+| `503` | For `/api/review`: another request still runs. With `--public` only: no place for the request, no session yet, a session that stopped, or a valid request to [continue](#continuing-a-shared-session) while another request still runs |
 
-The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. There are two exceptions, both only in a shared session. While the host continues a session, it asks again a few times, as described there. And after a `503` with exactly the body above, which means that nothing was done with the request, it sends the request again: a redemption after 1 second, at most 35 times in all, and an RPC after 250 ms, 500 ms and then each second, all within the 5 seconds that one RPC may take. A `503` with another body can come from Cloudflare and is final. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
+The host treats any error as final. It ends the session in the page and asks for a new `between` invocation. Feedback is different: after an error other than `403`, the text stays, and only the person can send it again. For other requests there are two exceptions, both only in a shared session. While the host continues a session, it asks again a few times, as described there. And after a `503` with exactly the body above, which means that nothing was done with the request, it sends the request again: a redemption after 1 second, at most 35 times in all, and an RPC after 250 ms, 500 ms and then each second, all within the 5 seconds that one RPC may take. A `503` with another body can come from Cloudflare and is final. A file that cannot be shown is not an error. It is a normal reply with an [`unavailable`](#unavailable) detail.
+
+### Feedback of a review
+
+Only a session of `--review` has the scope `review:send` ([ADR 0042](adr/0042-review-feedback.md)). The policy of the host page names `/api/review` only then. The scope is no operation of `/api/rpc`, and no message of the viewer reaches this route.
+
+```json review
+{
+  "v": 11,
+  "resource": "0123456789abcdef0123456789abcdef",
+  "generation": 1,
+  "comments": [
+    {"fileId": "f1", "side": "new", "first": 41, "last": 43, "text": "Which code reads this?"}
+  ],
+  "general": null
+}
+```
+
+All fields are required. `side` is `old` or `new`, and `first` and `last` are line numbers of that side of the captured file. `general` is a text or `null`. A request without comments and without a general text is valid. No text can be empty or have only white space. The request has no path, no code and no version: Between takes them from the captured comparison.
+
+The answer to the first good request is `200` with `{"received":true}`. The session ends in the same step. Of two requests at the same time, only one can succeed.
+
+The checks run in this order:
+
+1. Host, method, origin, content type and form of the token, as for `/api/rpc`.
+2. The token and the scope. Without both, the answer is `403`, and the body is not read.
+3. The size: `413` above 64 KiB.
+4. A free worker: `503` while a request to `/api/rpc` still runs. Nothing was done, and the host lets the person try again.
+5. The fields, their limits and the lines: `400` for the whole request if anything is wrong. Nothing is shortened or left out.
+6. Once more the token and the scope, together with the end of the session.
+
+Refusals in steps 3 and 5 count. The fifth one ends the session, and its answer can be lost with the connection. The limits are listed [below](#limits): `reviewBytes`, `comments`, `commentBytes` and `commentLines`.
+
+Between prints the report after the answer was delivered or the connection is gone, at most 5 seconds later. See the [command](CLI_REQUIREMENTS.md#feedback-with---review).
 
 ## Session
 
@@ -99,8 +133,8 @@ The host treats any error as final. It ends the session in the page and asks for
 
 | Default lifetime | Value |
 | --- | --- |
-| Unused ticket | 60 seconds, with `--public` 10 minutes |
-| Session without successful activity | 15 minutes |
+| Unused ticket | 60 seconds, with `--public` or `--review` 10 minutes |
+| Session without successful activity | 15 minutes, with `--review` no limit of its own |
 | Session in total | 2 hours |
 
 `--ticket-ttl`, `--idle-timeout` and `--session-ttl` change these. The process exits when any of them ends.
@@ -168,7 +202,7 @@ A request has the protocol version `v`, an `id` chosen by the caller (a positive
 | [`context:read`](#contextread) | `context:read` | Comparison ID | `generation`, `fileId`, `open`, `start`, `count`, `edge` |
 | [`diff:refresh`](#diffrefresh) | `diff:refresh` | Comparison ID | `generation` |
 
-Each scope allows only its own operations. Every comparison of a repository has the scope `context:read`, and the demo does not. Only a comparison with staged or working copy changes has the scope `diff:refresh`. Two commits cannot change, and neither can the demo, so their sessions do not get `diff:refresh`.
+Each scope allows only its own operations. Every comparison of a repository has the scope `context:read`, and the demo does not. Only a comparison with staged or working copy changes has the scope `diff:refresh`. Two commits cannot change, and neither can the demo, so their sessions do not get `diff:refresh`. A session of `--review` never gets it, because the comments belong to what was captured. It has [`review:send`](#feedback-of-a-review) instead.
 
 The backend works on one request at a time, and the viewer waits for each reply before sending the next request. The usual order is `session:read`, then `diff:manifest` until the list is complete, then `diff:detail` for each file shortly before the reader gets to it, with more pages of a long diff or unchanged lines when the user asks for them.
 
@@ -193,6 +227,8 @@ Returns what this session may read.
   "result": {"comparison": "demo-a", "generation": 1, "scopes": ["session:read", "diff:read"]}
 }
 ```
+
+In a session with `review:send`, and only there, `result` also has `"review": {"remaining": <seconds>}`: the whole seconds until the session ends, from 0 to 86,400. The page warns 10 minutes before that time.
 
 ### diff:manifest
 
@@ -926,6 +962,11 @@ These are the values the browser checks, in the names used by `frontend/src/cont
   "responseBytes": 262144,
   "contextLines": 500,
   "contextWait": 300,
+  "reviewBytes": 65536,
+  "comments": 100,
+  "commentBytes": 4000,
+  "commentLines": 200,
+  "sessionSeconds": 86400,
   "line": 131072,
   "field": 4096,
   "cutText": 512,
@@ -940,6 +981,7 @@ These are the values the browser checks, in the names used by `frontend/src/cont
 - `hunks`, `rows`, `textBytes`: one page of a detail. `detailRows` is the most rows in all pages together, and `after` is always below it.
 - `functions`, `functionName`, `outlineBytes`: the [functions that changed](#changed-functions) in one detail, the bytes of one name or container, and the encoded bytes of all together.
 - `contextLines`, `contextWait`: unchanged lines in one request, and the most seconds to wait.
+- `reviewBytes`, `comments`, `commentBytes`, `commentLines`: the body of a [review](#feedback-of-a-review), its comments on lines, the UTF-8 bytes of one text, and the lines of one comment. `sessionSeconds` is the longest session.
 - `line`: the highest line number, and so the most lines on one side.
 - `field`, `path`: bytes in one complete line or hexadecimal field, and in one hexadecimal path.
 - `cutText`: bytes shown of a [shortened line](#shortened-lines). The complete line is above `field` and at most `openBytes`.
@@ -961,7 +1003,16 @@ The viewer runs in an iframe with `sandbox="allow-scripts"`, so its origin is op
 | 3 | Viewer | Creates a `MessageChannel`, and answers `{"v": 1, "kind": "ready", "nonce": "<nonce>"}` with one port |
 | 4 | Host | `{"v": 1, "kind": "connected"}` through that port |
 
-From then on, the viewer sends RPC requests through the port and receives RPC replies. No other messages exist. Any unexpected message, extra port, invalid value or timeout ends the session in the page.
+From then on, the viewer sends RPC requests through the port and receives RPC replies. With `review:send`, there are two more messages, which need no reply and can come while a request runs:
+
+| Sender | Message | Meaning |
+| --- | --- | --- |
+| Viewer | `{"v": 1, "kind": "choose", "fileId": "f1", "side": "new", "first": 41, "last": 43}` | The person chose these lines. At most 200 |
+| Host | `{"v": 1, "kind": "comments", "places": [{"fileId": "f1", "side": "new", "first": 41, "last": 43}]}` | All places that have a comment now. At most 100 |
+
+The host opens a panel for a choice, and ignores a valid choice while one is open. Every line of a choice must have been sent to the viewer before. The viewer never receives the text of a comment, and has no message to write, change or send one.
+
+No other messages exist. Any unexpected message, extra port, invalid value or timeout ends the session in the page.
 
 In addition to checking each message, both sides check the sequence:
 

@@ -7,6 +7,7 @@ cargo build --locked --offline
 npm --prefix tests/browser ci --ignore-scripts
 npm --prefix tests/browser run unit
 npm --prefix tests/browser test
+npm --prefix tests/browser run review
 npm --prefix tests/browser run shared
 npm --prefix tests/browser run isolation
 ```
@@ -28,6 +29,14 @@ Two checks show names from many scripts and names with hidden characters. Their 
 The application suite runs one engine after another. `npm --prefix tests/browser test -- --engine=firefox` runs only one, so three terminals can run the three engines at the same time.
 
 Use `npm --prefix tests/browser test -- --visual` to capture synthetic application states in fixed-size Chromium and compare immediate repeat captures. These ignored local images are review evidence. A stable versioned baseline harness remains future work. See the [frontend guide](../../frontend/README.md).
+
+## Review suite
+
+`review` tests `--review` with a synthetic repository: from a press on a line number to the report on standard output, in both views and with lines shown on request. It checks the exit codes, that standard output has nothing but the report, and that the version is that of `git hash-object --no-filters`. More checks: the keyboard, the question before a reload or a closed tab, an interruption, a session that ends while someone writes, a lost answer, the limits, 640 and 390 pixels of width, and a session without `--review`.
+
+One check puts another script in the place of the viewer. It names lines that it never received, sends a comment text, tries to send feedback and repeats a choice 4,000 times.
+
+It takes less than a minute for each engine. It accepts `--engine=`, `--only=` with the name of a check, and `--visual`, which keeps Chromium images in `test-results/us-073/`.
 
 ## Shared page suite
 

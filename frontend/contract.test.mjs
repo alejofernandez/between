@@ -566,6 +566,9 @@ test("API document: the examples are valid and the limits are the real ones", as
     } else if (label === "context_reply") {
       assert.ok(validReply(value, request, undefined, { start: 1, end: 600, offset: 0, last: false }), JSON.stringify(value));
       contexts++;
+    } else if (label === "review") {
+      assert.ok(value.v === 11 && value.comments.length <= limits.comments && new TextEncoder().encode(JSON.stringify(value)).length <= limits.reviewBytes);
+      for (const { text, ...place } of value.comments) assert.ok(validChoose({ v: 1, kind: "choose", ...place }) && text !== "");
     } else if (label === "unavailable") {
       const file = listed.find(file => file.id === "f7");
       assert.ok(validDetail(detailReply(file, value), "demo-a", 1, file, false, 0));
@@ -577,7 +580,7 @@ test("API document: the examples are valid and the limits are the real ones", as
   }
   assert.equal(checked, 12);
   assert.deepEqual([refreshes, contexts], [2, 2]);
-  assert.equal(blocks.length, 34);
+  assert.equal(blocks.length, 35);
 });
 
 test("a comparison ID is a demo name or 32 lowercase hexadecimal digits", () => {

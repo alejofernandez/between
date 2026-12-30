@@ -18,9 +18,9 @@ The demo selects a predefined comparison and grants its `session:read` and `diff
 
 | Proposed option | Agreed default | Purpose |
 | --- | --- | --- |
-| `--ticket-ttl <duration>` | `60s` | Time allowed to redeem the ticket. |
+| `--ticket-ttl <duration>` | `60s`, with `--public` or `--review` `10m` | Time allowed to redeem the ticket. |
 | `--session-ttl <duration>` | `2h` | Maximum session duration after redemption. |
-| `--idle-timeout <duration>` | `15m` | Maximum time without qualifying session activity. |
+| `--idle-timeout <duration>` | `15m`, with `--review` as long as the session | Maximum time without qualifying session activity. |
 
 M0 accepts positive integers with explicit units (`s`, `m`, `h`). The ticket lifetime ranges from 1 second to 10 minutes. The session lifetime and idle timeout each range from 1 second to 24 hours. Reject zero, negative, malformed, overflowing and out-of-range values before starting the server.
 
@@ -61,6 +61,35 @@ With `--confirm`, the visitor must also type a code ([US-061](stories/US-061.md)
 Standard error shows a random code of 6 digits before the link, and says to send it another way than the link. Standard output still has only the link. The link stays unused until the right code was typed, and the ticket lifetime is also the time for that. The fifth wrong code ends the session, and the reason on standard error is `too many wrong codes`.
 
 Without `--confirm`, one line before the link says that whoever opens it first gets in, and names the option.
+
+## Feedback with `--review`
+
+Implemented for local comparisons of a repository ([US-073](stories/US-073.md), [ADR 0042](adr/0042-review-feedback.md)).
+
+```sh
+between HEAD WORK --review --open > feedback.md
+```
+
+The reviewer writes comments on lines in the page and sends them once. Between then prints one report in Markdown and ends. `--review` is refused with `--demo`, and with `--public` until [US-074](stories/US-074.md). The session has no `diff:refresh`.
+
+| Output | Content |
+| --- | --- |
+| Standard output | Only the report, after the feedback arrived. Otherwise nothing |
+| Standard error | The launch URL if `--open` is not used, notes, and why Between ended. Never the text of a comment |
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Feedback arrived, and the report was written |
+| `1` | An error, for example the comparison cannot be captured or standard output cannot be written |
+| `3` | No feedback: the link was not used, a time limit ended, the user interrupted, or five requests were refused |
+
+A caller that reads standard error gets the launch URL there. It is a credential, as described above.
+
+The time limit for inactivity is off, because writing a comment sends nothing. An explicit `--idle-timeout` still counts, and then the page cannot warn of it.
+
+The report starts with `# Review feedback` and the sentence that it does not authorize any action. Then come the two compared versions, one section for each comment and the general comment. A section has the path, the side, the lines, the version and the code from the captured comparison, and the comment as a quotation. The version is the Git ID of the bytes that were compared, the same as `git hash-object --no-filters <file>` for a file of the working copy.
+
+At most 20 lines and 4,000 bytes of code are quoted for one comment, and the report says how much is missing. Outside of quoted code, only Between writes lines that start with `#`. Control characters, characters that change the direction of text, invisible ones and invalid bytes are written as escapes such as `\u{1b}`. If a file cannot be read again for the quotation, the comment is printed without its lines, and the report says so.
 
 ## Standalone comparison commands (M1 and later)
 

@@ -149,3 +149,25 @@ fn a_malformed_request_is_refused_as_a_whole() {
     }
     assert!(parse(b"\xff").is_none());
 }
+
+#[test]
+fn the_example_and_the_limits_of_the_api_document_are_the_real_ones() {
+    let document = include_str!("../../../docs/API.md");
+    let block = |label: &str| {
+        let (_, rest) = document
+            .split_once(&format!("\n```json {label}\n"))
+            .unwrap();
+        rest.split_once("\n```").unwrap().0
+    };
+    let review = parse(block("review").as_bytes()).expect("a valid example");
+    assert_eq!(review.comments.len(), 1);
+    let limits: serde_json::Value = serde_json::from_str(block("limits")).unwrap();
+    for (name, value) in [
+        ("reviewBytes", MAX_BODY),
+        ("comments", MAX_COMMENTS),
+        ("commentBytes", MAX_TEXT),
+        ("commentLines", MAX_RANGE),
+    ] {
+        assert_eq!(limits[name], value, "{name}");
+    }
+}

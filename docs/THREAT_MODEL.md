@@ -107,11 +107,11 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 
 ## Feedback from a review
 
-Being built for `--review` ([US-073](stories/US-073.md), [ADR 0042](adr/0042-review-feedback.md)). The adversary can now try to write, not only to read: the report often goes to a coding agent.
+`--review` lets the page send comments once ([US-073](stories/US-073.md), [ADR 0042](adr/0042-review-feedback.md)). It exists only for local comparisons of a repository. The adversary can now try to write, not only to read: the report often goes to a coding agent.
 
-| ID | New threat | Expected control | What remains |
+| ID | New threat | Control | What remains |
 | --- | --- | --- | --- |
-| TR-01 | A compromised viewer writes, changes or sends a comment | The host keeps the comments and builds the request, on a route that no message of the viewer reaches. Sending needs a second press in the host | It can name other lines than the person pressed. The host shows path, numbers and code |
+| TR-01 | A compromised viewer writes, changes or sends a comment | The host keeps the comments and builds the request, on a route that no message of the viewer reaches. Sending needs a second press in the host | It can name other lines than the person pressed, and open the panel when nobody pressed. The host shows path, numbers and code |
 | TR-02 | Someone with only a reading session sends feedback | The scope `review:send`, checked before the body is read | None known |
 | TR-03 | Very large or many requests | Limits for the body, comments, ranges and quotations, one success, and the end of the session after 5 refusals | Up to 64 KiB for each of these requests |
 | TR-04 | Text in a comment, path or line imitates the report or controls the terminal | Quotations, fences and visible escapes | An agent may still follow instructions that are clearly quoted |
