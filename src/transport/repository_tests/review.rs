@@ -375,7 +375,8 @@ async fn a_closed_standard_output_is_an_error() {
     );
 }
 
-// The page is gone, or never reads the reply. The session has the feedback.
+// The page never reads the reply and then is gone. The session has the feedback.
+// A page that is gone before Between has read the request has sent nothing.
 #[tokio::test]
 async fn a_lost_reply_does_not_lose_the_report() {
     let mut stdout = Vec::new();
@@ -388,11 +389,16 @@ async fn a_lost_reply_does_not_lose_the_report() {
             let mut socket = std::net::TcpStream::connect(authority).unwrap();
             write!(socket, "POST {REVIEW} HTTP/1.1\r\nHost: {authority}\r\nOrigin: {origin}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
             // An idle connection, as browsers open them, holds nothing up.
-            std::net::TcpStream::connect(authority).ok()
+            let idle = std::net::TcpStream::connect(authority).unwrap();
+            // The listener is closed when the session took the feedback.
+            let limit = Instant::now() + Duration::from_secs(10);
+            while std::net::TcpStream::connect(authority).is_ok() {
+                assert!(Instant::now() < limit, "the feedback was not taken");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop((socket, idle));
         });
-        let idle = gone.await.unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        drop(idle);
+        gone.await.unwrap();
     };
     let limits = TimeLimits::default();
     let (result, _) = command(client, std::future::pending(), limits, &mut stdout).await;

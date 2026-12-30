@@ -1038,10 +1038,20 @@ mod tests {
         .await;
         assert_eq!(result, Err("browser launch failed"));
         assert!(output.is_empty());
-        assert!(
-            std::net::TcpStream::connect_timeout(&address.unwrap(), Duration::from_secs(1))
-                .is_err()
-        );
+        // A child process that another test starts at this moment holds a copy of
+        // the listener until it runs its own program.
+        let listens = || {
+            let limit = Duration::from_secs(1);
+            std::net::TcpStream::connect_timeout(&address.unwrap(), limit).is_ok()
+        };
+        let released = (0..100).any(|_| {
+            let released = !listens();
+            if !released {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            released
+        });
+        assert!(released);
     }
 }
 
