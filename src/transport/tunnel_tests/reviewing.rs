@@ -9,6 +9,7 @@ use crate::transport::review::{Kept, finish};
 use crate::transport::{Ended, Mode, RepositoryOptions, UserEnvironment};
 use gix_object::Kind;
 use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
 
 const CHALLENGE: &str = "/api/session/challenge";
 const CONTINUE: &str = "/api/session/continue";
@@ -425,25 +426,38 @@ async fn accepted_feedback_is_printed_once_however_the_command_ends() {
     assert_eq!(refusing.end(never(), never()).await, (reason, nothing));
 }
 
-/// SR-49: the worker goes on after the time limit of the request answered it. So
-/// that answer says nothing about the feedback.
-#[tokio::test]
-async fn feedback_can_arrive_after_the_answer_of_a_time_limit() {
-    let reviewer = Reviewer::new(true).await;
-    let manager = Arc::clone(reviewer.kept.get().unwrap());
-    let body = reviewer.feedback("Late");
-    let token = reviewer.bearer["Bearer ".len()..].to_owned();
-    let sent = answer(&reviewer.gate, whole(REVIEW, &reviewer.bearer, &body));
-    // The request ends here, as after its time limit, before it did anything.
-    drop(sent);
-    let worker = tokio::task::spawn_blocking(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        manager.send_review(&token, body.as_bytes())
+/// Let a request go as far as it can, and then drop it, as the edge does when the
+/// requester is gone.
+async fn dropped(request: impl Future<Output = libcfd::Response>) {
+    let mut request = Box::pin(request);
+    let ready = std::future::poll_fn(|context| {
+        std::task::Poll::Ready(request.as_mut().poll(context).is_ready())
     });
-    let (ended, report) = reviewer.end(never(), never()).await;
-    assert_eq!(worker.await.unwrap(), Ok(()));
+    assert!(!ready.await, "answered before it was dropped");
+}
+
+/// SR-49: nobody is there for the answer, or the time of the request ended. Before
+/// the end of its body nothing is taken, and after it the feedback is.
+#[tokio::test]
+async fn a_requester_who_is_gone_loses_only_an_incomplete_request() {
+    let reviewer = Reviewer::new(true).await;
+    let gate = &reviewer.gate;
+    let server = Arc::clone(gate.server.get().unwrap());
+    let (send, receive) = oneshot::channel();
+    let body = libcfd::Body::from_reader(places::Later::new(receive));
+    dropped(answer(gate, post(REVIEW, Some(&reviewer.bearer), body))).await;
+    assert!(send.send(Vec::new()).is_err(), "the body is gone too");
+    assert_eq!(gate.visitor.available_permits(), 8);
+    assert!(!server.busy.load(Ordering::Acquire));
+    assert_eq!(server.sessions.poll(), Ok(None));
+
+    let body = reviewer.feedback("Nobody waits");
+    dropped(answer(gate, whole(REVIEW, &reviewer.bearer, &body))).await;
+    // `end` waits until the session took it.
+    let ended = timeout(Duration::from_secs(10), reviewer.end(never(), never()));
+    let (ended, report) = ended.await.expect("the feedback was not taken");
     assert_eq!(ended, Ok(Ended::Feedback));
-    assert!(printed(&report, "Late"));
+    assert!(printed(&report, "Nobody waits"));
 }
 
 // Standard output is for the report. The terminal says what the visitor can do.
