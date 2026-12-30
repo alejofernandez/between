@@ -233,16 +233,21 @@ fn without_the_option_nobody_can_send_feedback() {
 }
 
 #[test]
-fn a_review_is_refused_for_the_demo_and_with_public() {
-    let folder = Folder::new();
-    for (args, message) in [
-        (vec!["--demo", "--review"], "--review needs a repository"),
+fn a_review_is_refused_for_the_demo_and_through_a_tunnel_that_is_not_there() {
+    let demo = "--review needs a repository";
+    let refused = [
+        (&["--demo", "--review"][..], demo),
+        (&["--demo", "--review", "--public"], demo),
+        // With the feature, this would share. No test may do that.
+        #[cfg(not(feature = "tunnel"))]
         (
-            vec!["HEAD", "WORK", "--review", "--public"],
-            "not available together",
+            &["HEAD", "WORK", "--review", "--public"],
+            "--public is not in this build",
         ),
-    ] {
-        let refused = output(&mut between(&folder.0, &args));
+    ];
+    let folder = Folder::new();
+    for (args, message) in refused {
+        let refused = output(&mut between(&folder.0, args));
         assert_eq!(refused.status.code(), Some(1));
         assert!(refused.stdout.is_empty());
         let error = String::from_utf8(refused.stderr).unwrap();
