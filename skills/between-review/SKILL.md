@@ -35,7 +35,7 @@ With `WORK`, look at `git status --short` first. **New files that Git does not i
 
 If you do not know where the person is, ask that too. If nobody can answer, do not open a tunnel.
 
-If somebody else can read the chat, suggest `--confirm`. Between then also prints a code of 6 digits that the visitor must type. Ask the person how to get the code to them another way. In the same chat as the link it protects nothing.
+If somebody else can read the chat, suggest `--confirm`. Between then also prints a code of 6 digits that the visitor must type. Ask the person how to get the code to them another way. In the same chat as the link it protects nothing. The code is then in `DIR/notices.txt` of step 3, next to the link. If you have no other way than the chat, do not use `--confirm`, and say why.
 
 ## 3. Start it in the background
 

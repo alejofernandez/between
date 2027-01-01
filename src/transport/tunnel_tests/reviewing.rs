@@ -66,7 +66,7 @@ pub(super) fn create(
     };
     assert_eq!(captured.notice(review).review, review);
     match review {
-        true => captured.review_session(TimeLimits::default(), kept, crate::session::Reach::Link),
+        true => captured.review_session(TimeLimits::default(), kept, reach(false)),
         false => captured.shared_session(TimeLimits::default()),
     }
 }
@@ -203,8 +203,17 @@ impl Reviewer {
 
 fn printed(report: &str, text: &str) -> bool {
     report.starts_with("# Review feedback\n")
+        && report.contains("from an untrusted source")
         && report.contains("`--confirm`")
         && report.ends_with(&format!("\n> {text}\n"))
+}
+
+// SR-46: the report of a public link is never that of a local review.
+#[test]
+fn a_public_link_is_not_trusted_with_or_without_a_code() {
+    use crate::session::Reach;
+    assert_eq!(reach(false), Reach::Link);
+    assert_eq!(reach(true), Reach::LinkAndCode);
 }
 
 #[tokio::test]

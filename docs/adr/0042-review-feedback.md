@@ -36,7 +36,7 @@ The page shows how much room is left, and never cuts a comment.
 
 ## Costs accepted
 
-- Whoever has the session can write to the reader of the report. The sentence at its start cannot stop an agent that follows a comment too far. The permissions of the agent are the protection.
+- Whoever has the session can write to the reader of the report. What the report says at its start ([US-076](../stories/US-076.md)) cannot stop an agent that follows a comment too far. The permissions of the agent are the protection.
 - A compromised viewer can name other lines than the person pressed. The host shows path, numbers and code before the person writes.
 - The host has a second panel of its own, and must read the code of the chosen lines from the replies that pass through it.
 
