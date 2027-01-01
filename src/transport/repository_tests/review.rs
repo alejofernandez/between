@@ -416,6 +416,7 @@ async fn an_interruption_after_the_feedback_still_prints_it() {
         String::new(),
         EndpointNames::default(),
         TimeLimits::default(),
+        false,
     )
     .unwrap();
     let token = manager.redeem(&ticket.to_hex()).unwrap().to_hex();

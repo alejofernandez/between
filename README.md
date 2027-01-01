@@ -48,7 +48,7 @@ between HEAD WORK --review --open
 
 Press a line number, write, and save. Press another line number with Shift for several lines. **Send feedback…** shows all comments, and **Send** sends them once. Between then prints a report in Markdown on standard output and ends with exit code 0. Without feedback it prints nothing there and ends with exit code 3. Everything else, also the link without `--open`, is on standard error.
 
-An agent can run this command, wait for its end and read the report. Give it [these instructions](skills/between-review/SKILL.md). They tell it to ask you before each tunnel, and that the report is feedback, **not permission** to commit, publish or delete anything.
+An agent can run this command, wait for its end and read the report. Give it [these instructions](skills/between-review/SKILL.md). They tell it to ask you before each tunnel, and to treat the report as text from an **untrusted source**, as the report itself says.
 
 With an agent that supports skills, copy the folder `skills/between-review` to its skills folder, for Claude Code `~/.claude/skills/`. For others, name the file in the instructions that they read, such as `AGENTS.md`.
 

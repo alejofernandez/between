@@ -66,7 +66,7 @@ pub(super) fn create(
     };
     assert_eq!(captured.notice(review).review, review);
     match review {
-        true => captured.review_session(TimeLimits::default(), kept),
+        true => captured.review_session(TimeLimits::default(), kept, true),
         false => captured.shared_session(TimeLimits::default()),
     }
 }
@@ -202,7 +202,9 @@ impl Reviewer {
 }
 
 fn printed(report: &str, text: &str) -> bool {
-    report.starts_with("# Review feedback\n") && report.ends_with(&format!("\n> {text}\n"))
+    report.starts_with("# Review feedback\n")
+        && report.contains("`--confirm`")
+        && report.ends_with(&format!("\n> {text}\n"))
 }
 
 #[tokio::test]

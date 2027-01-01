@@ -30,12 +30,14 @@ impl From<Error> for ReviewError {
 
 impl RepositorySessionManager {
     /// A session whose reviewer can send feedback. It never has `diff:refresh`,
-    /// so all comments belong to one captured state.
+    /// so all comments belong to one captured state. `unconfirmed` if anybody who
+    /// has the link can open it, which the report then says.
     pub fn create_review(
         owner: SnapshotOwner,
         text: String,
         names: EndpointNames,
         limits: TimeLimits,
+        unconfirmed: bool,
     ) -> Result<(Self, Credential), Error> {
         let scopes = [
             Scope::SessionRead,
@@ -45,6 +47,7 @@ impl RepositorySessionManager {
         ];
         let (mut manager, ticket) = Self::create(owner, text, &scopes, limits)?;
         manager.names = names;
+        manager.unconfirmed = unconfirmed;
         Ok((manager, ticket))
     }
 
@@ -173,7 +176,13 @@ impl RepositorySessionManager {
         }
         let [old, new] = self.versions(snapshot.comparison());
         let general = review.general.as_deref();
-        Ok(report::report(&old, &new, &notes, general))
+        Ok(report::report(
+            &old,
+            &new,
+            &notes,
+            general,
+            self.unconfirmed,
+        ))
     }
 
     /// The real endpoints. A merge base is not one of the names.

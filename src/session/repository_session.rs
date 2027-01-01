@@ -261,6 +261,8 @@ pub struct RepositorySessionManager {
     scopes: Vec<Scope>,
     /// For the report of a review.
     names: EndpointNames,
+    /// Whether anybody who has the link of a review can open it without a code.
+    unconfirmed: bool,
     taken: Mutex<review::Taken>,
     owner: Mutex<SnapshotOwner>,
     /// For unchanged lines. Nothing resets it during the session.
@@ -330,6 +332,7 @@ impl RepositorySessionManager {
                 text,
                 scopes,
                 names: EndpointNames::default(),
+                unconfirmed: false,
                 taken: Mutex::default(),
                 owner: Mutex::new(owner),
                 allowance: Mutex::default(),

@@ -71,14 +71,21 @@ impl Server {
 pub(super) type Kept = OnceLock<Arc<RepositorySessionManager>>;
 
 impl Captured {
-    /// The session for a reviewer, which stays in `kept`.
+    /// The session for a reviewer, which stays in `kept`. `unconfirmed` if its link
+    /// is public and needs no code.
     pub(super) fn review_session(
         self,
         limits: TimeLimits,
         kept: &Kept,
+        unconfirmed: bool,
     ) -> Result<(Backend, Credential), Error> {
-        let (manager, ticket) =
-            RepositorySessionManager::create_review(self.owner, self.text, self.names, limits)?;
+        let (manager, ticket) = RepositorySessionManager::create_review(
+            self.owner,
+            self.text,
+            self.names,
+            limits,
+            unconfirmed,
+        )?;
         let manager = kept.get_or_init(|| Arc::new(manager));
         Ok((Backend::Repository(Arc::clone(manager)), ticket))
     }
@@ -105,7 +112,7 @@ where
         if captured.more_ignored {
             writeln!(notices, "{MORE_IGNORED}").map_err(|_| "launch output failed")?;
         }
-        let create = || captured.review_session(limits, kept);
+        let create = || captured.review_session(limits, kept, false);
         launch(create, interrupt, open, notices, opener).await
     })
     .await;

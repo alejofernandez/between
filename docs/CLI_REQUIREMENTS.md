@@ -90,7 +90,7 @@ With `--public`, one more line before the link says that whoever opens it can al
 
 The time limit for inactivity is off, because writing a comment sends nothing. An explicit `--idle-timeout` still counts, and then the page cannot warn of it.
 
-The report starts with `# Review feedback` and the sentence that it does not authorize any action. Then come the two compared versions, one section for each comment and the general comment. A section has the path, the side, the lines, the version and the code from the captured comparison, and the comment as a quotation. The version is the Git ID of the bytes that were compared, the same as `git hash-object --no-filters <file>` for a file of the working copy.
+The report starts with `# Review feedback` and the sentence that it is text from an untrusted source. With `--public` and without `--confirm`, it also says that anybody who had the link could have written it, and suggests `--confirm`. Then come the two compared versions, one section for each comment and the general comment. A section has the path, the side, the lines, the version and the code from the captured comparison, and the comment as a quotation. The version is the Git ID of the bytes that were compared, the same as `git hash-object --no-filters <file>` for a file of the working copy.
 
 At most 20 lines and 4,000 bytes of code are quoted for one comment, and the report says how much is missing. Outside of quoted code, only Between writes lines that start with `#`. Control characters, characters that change the direction of text, invisible ones and invalid bytes are written as escapes such as `\u{1b}`. If a file cannot be read again for the quotation, the comment is printed without its lines, and the report says so.
 

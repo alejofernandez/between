@@ -115,7 +115,7 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 | TR-02 | Someone with only a reading session sends feedback | The scope `review:send`, checked before the body is read | None known |
 | TR-03 | Very large or many requests | Limits for the body, comments, ranges and quotations, one success, and the end of the session after 5 refusals | Up to 64 KiB for each of these requests |
 | TR-04 | Text in a comment, path or line imitates the report or controls the terminal | Quotations, fences and visible escapes | An agent may still follow instructions that are clearly quoted |
-| TR-05 | An agent takes feedback as permission to publish, delete or commit | The report says that it authorizes nothing | Between cannot control the agent. Its own permissions are the protection |
+| TR-05 | An agent takes feedback as permission to publish, delete or commit | The report says that it comes from an untrusted source | Between cannot control the agent. Its own permissions are the protection |
 | TR-06 | A comment is applied to code that changed since | The version of the file and the quoted lines are in the report | The reader has to compare them |
 
 ### Through a tunnel
@@ -124,7 +124,7 @@ This part is for [US-074](stories/US-074.md) and [ADR 0043](adr/0043-remote-revi
 
 | ID | New threat | Control | What remains |
 | --- | --- | --- | --- |
-| TR-07 | Someone else opens the link first and sends text to the agent | Single use, at most 10 minutes, `--confirm`, and a line in the terminal when the link is opened. The report authorizes nothing | The agent cannot tell who wrote. The person whose link does not open has to say so |
+| TR-07 | Someone else opens the link first and sends text to the agent | Single use, at most 10 minutes, `--confirm`, and a line in the terminal when the link is opened. The report says that it is not trusted, and suggests `--confirm` | The agent cannot tell who wrote. The person whose link does not open has to say so |
 | TR-08 | Cloudflare, or someone who acts through it, reads, changes or invents feedback | **None in Between.** Limits and the form of the report hold | As TP-04. The report can be from somebody else, also with `--confirm` |
 | TR-09 | The link and the code are sent in the same chat, for example by the agent | The terminal asks to send the code another way | Whoever reads that chat has both |
 | TR-10 | Comments that were not sent stay in the browser | Session storage of the tab, without code, paths or credentials, and deleted after sending, a denial or the end that the page sees | A page that is closed deletes nothing. The browser deletes the entry with the tab, but may write it to disk or restore it |

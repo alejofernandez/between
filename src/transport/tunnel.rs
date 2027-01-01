@@ -203,7 +203,7 @@ pub(super) async fn share_repository(
         |captured, interrupt| {
             let notice = captured.notice(review);
             let create = move || match review {
-                true => captured.review_session(limits, kept),
+                true => captured.review_session(limits, kept, !confirm),
                 false => captured.shared_session(limits),
             };
             run(notice, create, interrupt, open, confirm)
