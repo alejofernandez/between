@@ -115,7 +115,7 @@ Since [US-051](stories/US-051.md), the host keeps the position in the diff of ea
 | TR-02 | Someone with only a reading session sends feedback | The scope `review:send`, checked before the body is read | None known |
 | TR-03 | Very large or many requests | Limits for the body, comments, ranges and quotations, one success, and the end of the session after 5 refusals | Up to 64 KiB for each of these requests |
 | TR-04 | Text in a comment, path or line imitates the report or controls the terminal | Quotations, fences and visible escapes | An agent may still follow instructions that are clearly quoted |
-| TR-05 | An agent takes feedback as permission to publish, delete or commit | The report says that it comes from an untrusted source | Between cannot control the agent. Its own permissions are the protection |
+| TR-05 | An agent takes feedback as permission to publish, delete or commit | The report of a public link says that it comes from an untrusted source. That of a local review does not: whoever controls this computer needs no report | Between cannot control the agent. Its own permissions are the protection |
 | TR-06 | A comment is applied to code that changed since | The version of the file and the quoted lines are in the report | The reader has to compare them |
 
 ### Through a tunnel

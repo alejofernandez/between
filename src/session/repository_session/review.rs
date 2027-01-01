@@ -4,7 +4,7 @@ use crate::session::review::{
     self, MAX_REFUSALS, Position, Review,
     report::{self, Note, Side, Version},
 };
-pub use crate::session::review::{EndpointNames, ReviewError};
+pub use crate::session::review::{EndpointNames, ReviewError, report::Reach};
 
 /// Changed only while the lifecycle is locked, so that a count or a report is
 /// one step with the state of the session.
@@ -30,14 +30,13 @@ impl From<Error> for ReviewError {
 
 impl RepositorySessionManager {
     /// A session whose reviewer can send feedback. It never has `diff:refresh`,
-    /// so all comments belong to one captured state. `unconfirmed` if anybody who
-    /// has the link can open it, which the report then says.
+    /// so all comments belong to one captured state.
     pub fn create_review(
         owner: SnapshotOwner,
         text: String,
         names: EndpointNames,
         limits: TimeLimits,
-        unconfirmed: bool,
+        reach: Reach,
     ) -> Result<(Self, Credential), Error> {
         let scopes = [
             Scope::SessionRead,
@@ -47,7 +46,7 @@ impl RepositorySessionManager {
         ];
         let (mut manager, ticket) = Self::create(owner, text, &scopes, limits)?;
         manager.names = names;
-        manager.unconfirmed = unconfirmed;
+        manager.reach = reach;
         Ok((manager, ticket))
     }
 
@@ -176,13 +175,7 @@ impl RepositorySessionManager {
         }
         let [old, new] = self.versions(snapshot.comparison());
         let general = review.general.as_deref();
-        Ok(report::report(
-            &old,
-            &new,
-            &notes,
-            general,
-            self.unconfirmed,
-        ))
+        Ok(report::report(&old, &new, &notes, general, self.reach))
     }
 
     /// The real endpoints. A merge base is not one of the names.

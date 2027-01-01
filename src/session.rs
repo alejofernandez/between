@@ -583,6 +583,6 @@ mod tests;
 mod repository_session;
 #[cfg(unix)]
 pub use repository_session::{
-    Edge, EndpointNames, RefreshOutcome, RepositoryRequest, RepositoryResponse,
+    Edge, EndpointNames, Reach, RefreshOutcome, RepositoryRequest, RepositoryResponse,
     RepositorySessionError, RepositorySessionManager, ReviewError,
 };

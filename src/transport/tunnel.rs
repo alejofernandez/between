@@ -202,8 +202,13 @@ pub(super) async fn share_repository(
         interrupt,
         |captured, interrupt| {
             let notice = captured.notice(review);
+            use crate::session::Reach;
+            let reach = match confirm {
+                true => Reach::LinkAndCode,
+                false => Reach::Link,
+            };
             let create = move || match review {
-                true => captured.review_session(limits, kept, !confirm),
+                true => captured.review_session(limits, kept, reach),
                 false => captured.shared_session(limits),
             };
             run(notice, create, interrupt, open, confirm)

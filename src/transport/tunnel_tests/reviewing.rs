@@ -66,7 +66,7 @@ pub(super) fn create(
     };
     assert_eq!(captured.notice(review).review, review);
     match review {
-        true => captured.review_session(TimeLimits::default(), kept, true),
+        true => captured.review_session(TimeLimits::default(), kept, crate::session::Reach::Link),
         false => captured.shared_session(TimeLimits::default()),
     }
 }

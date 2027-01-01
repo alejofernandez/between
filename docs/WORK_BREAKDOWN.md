@@ -141,7 +141,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-073](stories/US-073.md) | Send feedback from a review | Decisions of the maintainer | `landed` | Claude Opus agent, Lead review |
 | [US-074](stories/US-074.md) | Review from another device | US-073, decisions of the maintainer | `landed` | Claude Opus agent, Lead review |
 | [US-075](stories/US-075.md) | Instructions for an agent that asks for a review | US-073, US-074 | `landed` | Lead |
-| [US-076](stories/US-076.md) | Say in the report, not in the page, that feedback is not trusted | US-073, US-074 | `assigned` | Lead, Claude Sonnet review |
+| [US-076](stories/US-076.md) | Say in the report, not in the page, who could have written the feedback | US-073, US-074 | `assigned` | Lead, Claude Sonnet review |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 

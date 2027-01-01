@@ -36,7 +36,7 @@ Automated tests cover these protections with invented repositories, in the engin
 
 ## When you ask for feedback with `--review`
 
-- **Feedback is text from an untrusted source.** The report says so to whoever reads it, but Between does not control that program. If a coding agent reads it, the permissions of the agent are your protection.
+- **Between does not control the program that reads the feedback.** If a coding agent reads it, the permissions of the agent are your protection.
 - **Text can still persuade.** Between marks what is a quotation, and writes hidden characters visibly. A comment or a line of code can still contain instructions, and an agent may follow them.
 - **The code can have changed since.** The report has the version of each file and quotes its lines, so that the reader can compare.
 - **Comments are only in the open page.** Reloading or closing it loses them, and the browser asks first. When the session ends, the page keeps the text so that you can copy it. With `--public` this is different, see below.

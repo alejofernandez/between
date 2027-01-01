@@ -3,7 +3,7 @@
 use super::repository::{Captured, INTERRUPTED, MORE_IGNORED, capture_then};
 use super::{Backend, Ended, Permit, Reply, Server, error, json_reply, launch};
 use crate::session::{
-    Credential, Error, RepositorySessionManager, ReviewError, TimeLimits, review::MAX_BODY,
+    Credential, Error, Reach, RepositorySessionManager, ReviewError, TimeLimits, review::MAX_BODY,
 };
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Bytes};
@@ -71,20 +71,15 @@ impl Server {
 pub(super) type Kept = OnceLock<Arc<RepositorySessionManager>>;
 
 impl Captured {
-    /// The session for a reviewer, which stays in `kept`. `unconfirmed` if its link
-    /// is public and needs no code.
+    /// The session for a reviewer, which stays in `kept`.
     pub(super) fn review_session(
         self,
         limits: TimeLimits,
         kept: &Kept,
-        unconfirmed: bool,
+        reach: Reach,
     ) -> Result<(Backend, Credential), Error> {
         let (manager, ticket) = RepositorySessionManager::create_review(
-            self.owner,
-            self.text,
-            self.names,
-            limits,
-            unconfirmed,
+            self.owner, self.text, self.names, limits, reach,
         )?;
         let manager = kept.get_or_init(|| Arc::new(manager));
         Ok((Backend::Repository(Arc::clone(manager)), ticket))
@@ -112,7 +107,7 @@ where
         if captured.more_ignored {
             writeln!(notices, "{MORE_IGNORED}").map_err(|_| "launch output failed")?;
         }
-        let create = || captured.review_session(limits, kept, false);
+        let create = || captured.review_session(limits, kept, Reach::Local);
         launch(create, interrupt, open, notices, opener).await
     })
     .await;

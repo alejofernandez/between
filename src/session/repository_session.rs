@@ -261,8 +261,8 @@ pub struct RepositorySessionManager {
     scopes: Vec<Scope>,
     /// For the report of a review.
     names: EndpointNames,
-    /// Whether anybody who has the link of a review can open it without a code.
-    unconfirmed: bool,
+    /// Also for the report.
+    reach: Reach,
     taken: Mutex<review::Taken>,
     owner: Mutex<SnapshotOwner>,
     /// For unchanged lines. Nothing resets it during the session.
@@ -332,7 +332,7 @@ impl RepositorySessionManager {
                 text,
                 scopes,
                 names: EndpointNames::default(),
-                unconfirmed: false,
+                reach: Reach::Local,
                 taken: Mutex::default(),
                 owner: Mutex::new(owner),
                 allowance: Mutex::default(),
@@ -690,6 +690,6 @@ impl RepositorySessionManager {
 mod review;
 mod rpc;
 pub use super::diff_wire::{Edge, RefreshOutcome};
-pub use review::{EndpointNames, ReviewError};
+pub use review::{EndpointNames, Reach, ReviewError};
 #[cfg(test)]
 mod tests;
