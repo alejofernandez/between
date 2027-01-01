@@ -233,7 +233,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-061:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-061-confirm`, `6395ac3` to `ef96fd5`. The maintainer decided that it is a switch, and that the visitor types the code. The maintainer tried it and it worked. The fifth wrong code through a real tunnel is not checked.
 - **US-072:** written by the Lead, reviewed by a Claude Sonnet agent. Branch `us-072-steady-scrolling`. The maintainer reported the jump. One failure of a random check, seen before its last correction, is not explained.
 - **US-073:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-073-review`, `fc43692` to `530fcc1`. The Lead checked the scope and each limit against the running program, and corrected two tests with a race. Not tried by the maintainer yet.
-- **US-074:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-074-remote-review`, `bdeda18` to `b09295a`. The maintainer decided to merge it before the check through a real tunnel, which was not possible.
+- **US-074:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-074-remote-review`, `bdeda18` to `b09295a`. The maintainer decided to merge it before the check through a real tunnel, which was not possible then and passed on 2027-01-01.
 
 ## Later milestones
 
