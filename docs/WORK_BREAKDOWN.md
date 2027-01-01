@@ -140,6 +140,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 | [US-072](stories/US-072.md) | The jump when scrolling up fast, and two rare movements in WebKit | None | `landed` | Lead, Claude Sonnet review |
 | [US-073](stories/US-073.md) | Send feedback from a review | Decisions of the maintainer | `landed` | Claude Opus agent, Lead review |
 | [US-074](stories/US-074.md) | Review from another device | US-073, decisions of the maintainer | `landed` | Claude Opus agent, Lead review |
+| [US-075](stories/US-075.md) | Instructions for an agent that asks for a review | US-073, US-074 | `landed` | Lead |
 
 - **US-015:** Implementer, Codex sub-agent (GPT-6, `/root/us_015`). Branch `feat/m2-us-015-diff-engine`, dedicated worktree `between-us-015/Code diff tool`, base `3cefbb1`. Reviewed and fast-forwarded `2b0690e`. Preliminary Lead review requested direct large additions/deletions, trimmed matching edges, whole-script validation and combined symlink output budgeting. The Implementer covered these in the handback. The Lead independently passed all 162 Rust tests and four verification stages in the worktree and on integrated `main`. The locked normal/build dependency graph remained at 98 packages.
 
@@ -234,6 +235,7 @@ See [M2 requirements](M2_REQUIREMENTS.md). Initial work uses synthetic data whil
 - **US-072:** written by the Lead, reviewed by a Claude Sonnet agent. Branch `us-072-steady-scrolling`. The maintainer reported the jump. One failure of a random check, seen before its last correction, is not explained.
 - **US-073:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-073-review`, `fc43692` to `530fcc1`. The Lead checked the scope and each limit against the running program, and corrected two tests with a race. Not tried by the maintainer yet.
 - **US-074:** Claude Opus agent, reviewed by the Lead. Branch `feat/us-074-remote-review`, `bdeda18` to `b09295a`. The maintainer decided to merge it before the check through a real tunnel, which was not possible then and passed on 2027-01-01. The maintainer tried it on a phone and it worked well.
+- **US-075:** written by the Lead, documentation only. Checked against the running program. No agent has followed the instructions in real work yet.
 
 ## Later milestones
 

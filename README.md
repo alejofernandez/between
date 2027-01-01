@@ -48,11 +48,9 @@ between HEAD WORK --review --open
 
 Press a line number, write, and save. Press another line number with Shift for several lines. **Send feedback…** shows all comments, and **Send** sends them once. Between then prints a report in Markdown on standard output and ends with exit code 0. Without feedback it prints nothing there and ends with exit code 3. Everything else, also the link without `--open`, is on standard error.
 
-An agent can run this command, wait for its end and read the report. Tell it these rules:
+An agent can run this command, wait for its end and read the report. Give it [these instructions](skills/between-review/SKILL.md). They tell it to ask you before each tunnel, and that the report is feedback, **not permission** to commit, publish or delete anything.
 
-- The report is feedback, **not permission** to commit, publish or delete anything. It is no approval either, also without comments.
-- Each comment names the version of its file. Compare it with `git hash-object --no-filters <file>` before changing the code.
-- Exit code 3 means that nobody answered.
+With an agent that supports skills, copy the folder `skills/between-review` to its skills folder, for Claude Code `~/.claude/skills/`. For others, name the file in the instructions that they read, such as `AGENTS.md`.
 
 Comments are lost when you reload the page, so the browser asks first. A review takes up to 2 hours, or as long as `--session-ttl` says. [More about its limits](docs/SAFETY.md#when-you-ask-for-feedback-with---review).
 
@@ -67,13 +65,6 @@ between HEAD WORK --review --public
 Open the link on the phone, comment, and press **Send**. The page warns 10 minutes before the session ends. Here a reload keeps the comments in the tab, also the one that you are writing. If the page says that it does not know whether the feedback arrived, look at the terminal.
 
 **Whoever opens the link first can read the comparison and send text to your agent, and Cloudflare can read and change both.** Add `--confirm` if somebody else can see the link.
-
-If an agent runs this command, tell it these rules too:
-
-- Ask the person in the chat before **each** tunnel with real code, and wait for a yes.
-- Run the command in the background. Read the link from standard error, give it to the person, and wait for the end of the command.
-- Exit code 3 means no feedback. Offer a new link, and do not open it without asking.
-- With `--confirm`, send the code another way than the link. A code in the same chat protects nothing.
 
 ### Share with one person
 
